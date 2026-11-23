@@ -1,0 +1,1040 @@
+"""v2 repair passes on top of the pause-constrained decode (analysis2.analyze2). Every pass is evidence based: a candidate is
+accepted only if its letters are found in the CTC posteriors (token spotting, probe.py) with a score above an absolute gate
+AND a z-score above the null distribution of random Quran letter sequences. Passes (flags in PASSES):
+  B  probe unexplained sound (not covered by decoded words) for repeats / restarts / missing words        (RC1,RC2,RC8)
+  C1 letter-name openings (Ya-Seen, Ta-Ha, Alif-Lam-Mim ...) before the first span of the surah          (RC5)
+  C2 basmala / isti'adha that the greedy transcript missed                                               (RC6)
+  D  arbitration of short wrong-verse stretches (back-jump to a sound-alike while the true words are skipped) (RC7b)
+The result keeps the v1 structure: an['spans'] = list of dict(words=[dict(g,id,start,end)], ...); an['diag'] logs insertions.
+"""
+import sys,os,numpy as np,unicodedata
+from collections import Counter as collections_Counter
+sys.path.insert(0,'/home/ubuntu/quran_exp/engine1-fork/tools')
+import probe as PB,ctcdec as C,retrieve as R,voiceflow as VFM
+from qtext import WORDS,VERSE_START,Q,FORMULA_TEXT
+NQ=77429
+GATE_S=-2.8; GATE_Z=3.5; GATE_Z_LONG=4.0; GATE_Z_PRIOR=2.5; FR=0.02
+PASSES=dict(B=True,C=True,D=True,A=False,E=True,W=True,U=True)
+NOM_REL=float(os.environ.get('QURAN_NOM_REL','0.6')); NOM_K=int(os.environ.get('QURAN_NOM_K','4'))      # pass W: verses within NOM_REL of the top vote count (max NOM_K) are all confirmed acoustically
+def zapp_edge(lpw,base_ws,add_g,side):
+    """z of APPENDING the true letters of word add_g at the edge of the run base_ws vs appending random Quran letters there (ctcll.append_z): the relative marginal evidence of one more word"""
+    import ctcll as CL
+    bt=list(run_tokens(base_ws)[0]); at=list(PB.word_letters(add_g))
+    return CL.append_z(lpw,bt,at,side)[0] if len(at)>=2 and len(bt)>=2 and len(lpw)>=len(bt)+len(at) else -9.0
+NOM_ZTIE=float(os.environ.get('QURAN_NOM_ZTIE','0.3'))
+ALT_MARGIN=float(os.environ.get('QURAN_ALT_MARGIN','1.0'))
+_WNG={}
+def word_ngram_occurrences(ws):
+    """global indices where the same sequence of (letter-identical) words starts anywhere in the Quran (index over word trigrams, built once)"""
+    if not _WNG:
+        keys=[PB.word_letters(g).tobytes() for g in range(NQ)]
+        for g in range(NQ-2):
+            if WORDS[g][0]>0 and WORDS[g+1][0]==WORDS[g][0] and WORDS[g+2][0]==WORDS[g][0]: _WNG.setdefault((keys[g],keys[g+1],keys[g+2]),[]).append(g)
+        _WNG['_k']=keys
+    k=_WNG['_k']; return _WNG.get((k[ws[0]],k[ws[1]],k[ws[2]]),[])
+W_GATE=dict(z=1.0,score=-5.0,min_piece=0.8,hold=0.5,pad=0.15,ctx=1.5,maxlen=10,max_regions=24,min_hits=9,min_frac=0.6,rate_min=1.0,rate_max=14.0)
+E_GATE=dict(plain=2.5,mirror=1.8,score=-3.5,maxlen=4,maxwin=4.5,bridge_z=1.0,bridge_score=-5.5,bridge_max_gap=8.0,bridge_max_miss=6,prior_maxlen=0,prior_min_sound=0.4,prior_min_z=0.0,prior_word=0.9)   # edge completion thresholds (z, absolute score, run length, window s)
+# ---------------------------------------------------------------- helpers
+def flat(an):
+    out=[]
+    for si,sp in enumerate(an['spans']):
+        for w in sp['words']: out.append(dict(g=w['g'],start=w['start'],end=w['end'],src=sp.get('formula','q')))
+    return sorted(out,key=lambda w:w['start'])
+def regroup(words,max_gap=6.0):
+    """words (time sorted) -> spans; new span when not contiguous (g==prev+1), a formula changes, or a long time gap"""
+    spans=[]; cur=None
+    for w in words:
+        ww=dict(g=w['g'],id=WORDS[w['g']],start=w['start'],end=w['end'],src=w.get('src','q'))
+        if cur is not None:
+            pg=cur[-1]['g']; same=(w['g']==pg+1) and (WORDS[w['g']][0]>0)==(WORDS[pg][0]>0) and w['start']-cur[-1]['end']<=max_gap
+            if WORDS[w['g']][0]<=0 and WORDS[pg][0]==WORDS[w['g']][0] and w['g']==pg+1: same=True
+            if not same: spans.append(cur); cur=None
+        if cur is None: cur=[]
+        cur.append(ww)
+    if cur: spans.append(cur)
+    out=[]
+    for ws in spans:
+        sp=dict(qw0=ws[0]['g'],qw1=ws[-1]['g'],frac=1.0,score=0.0,words=ws,rt0=ws[0]['start'],rt1=ws[-1]['end'])
+        if WORDS[ws[0]['g']][0]<=0: sp['formula']='istiadha' if WORDS[ws[0]['g']][0]==-1 else 'basmala'
+        out.append(sp)
+    return out
+def covered(words,pad=0.12):
+    return [(w['start']-pad,w['end']+pad) for w in words]
+def free_pieces(units,cov,min_len):
+    """sound units minus covered intervals -> list of (a,b)"""
+    out=[]
+    for (u0,u1) in units:
+        pieces=[(u0,u1)]
+        for (c0,c1) in cov:
+            if c1<=u0 or c0>=u1: continue
+            nxt=[]
+            for (a,b) in pieces:
+                if c1<=a or c0>=b: nxt.append((a,b)); continue
+                if c0>a: nxt.append((a,c0))
+                if c1<b: nxt.append((c1,b))
+            pieces=nxt
+        out+= [(a,b) for a,b in pieces if b-a>=min_len]
+    return sorted(out)
+def run_words(a,L):
+    ws=list(range(a,a+L))
+    if a<0 or ws[-1]>=NQ: return None
+    s=WORDS[ws[0]][0]
+    if s<=0 or any(WORDS[g][0]!=s for g in ws): return None
+    return ws
+def run_tokens(ws,off=0):
+    parts=[PB.word_letters(g) for g in ws]
+    if off: parts[0]=parts[0][off:]
+    parts=[p for p in parts if len(p)]
+    return (np.concatenate(parts) if parts else np.zeros(0,np.int32)),[len(p) for p in parts]
+def best_run(lp,t0,t1,starts,max_len=8,m=24,gate_s=GATE_S,gate_z=GATE_Z,offsets=(0,2,3),fixed=None,anchors=(),long_rules=True):
+    """search contiguous runs; returns dict(z,score,words,times,off) or None.  fixed = explicit list of (words,off) to try"""
+    f0=max(0,int((t0)/FR)); f1=min(len(lp),int((t1)/FR)+1); lpw=lp[f0:f1]; T=len(lpw)
+    if T<8: return None
+    cap=int(22*(T*FR))+3; nullc={}; best=None
+    cands=[]
+    if fixed is None:
+        for a in sorted(starts):
+            for L in range(1,max_len+1):
+                ws=run_words(a,L)
+                if ws is None: break
+                for off in offsets:
+                    if off and len(PB.word_letters(ws[0]))<5: continue
+                    cands.append((ws,off))
+    else: cands=fixed
+    for ws,off in cands:
+        toks,cnt=run_tokens(ws,off); n=len(toks)
+        if n<3 or n>cap: continue
+        sc,fr=PB.spot(lpw,toks)
+        gs=gate_s if (T*FR<=4.0 or not long_rules) else max(gate_s,-2.2)       # long windows give random letters more chances: stricter
+        if sc<gs: continue
+        nb=int(round(n/2.0))*2
+        if nb not in nullc: nullc[nb]=PB.null_stats(lpw,nb,m)
+        mu,sd=nullc[nb]; z=(sc-mu)/max(sd,0.25)
+        gz=gate_z if (n<=8 or not long_rules) else max(gate_z,GATE_Z_LONG)
+        dist=min([abs(ws[0]-x) for x in anchors]+[abs(ws[-1]-x) for x in anchors]) if anchors else 0
+        key=z-0.12*min(dist,20)
+        if z>=gz and (best is None or key>best['key']):
+            best=dict(z=float(z),score=float(sc),words=ws,off=off,n=n,frames=[f0+x for x in fr],cnt=cnt,key=key)
+    return best
+def times_from(best):
+    """per word (g,start,end) from the matched letter frames"""
+    out=[]; i=0
+    ws=best['words']; cnt=best['cnt']; fr=best['frames']
+    for g,c in zip(ws,cnt):
+        if c==0: continue
+        a=fr[i]*FR; b=fr[i+c-1]*FR+0.06; out.append((g,a,b)); i+=c
+    return out
+# ---------------------------------------------------------------- invariant: no word (from any source) spans a real pause
+def clamp_pauses(words,vf,min_dur=0.45):
+    out=[]
+    for w in words:
+        w=dict(w)
+        for p in vf.pauses:
+            if p['dur']<min_dur: continue
+            if w['start']<p['t0']-0.05 and w['end']>p['t0']+0.05: w['end']=max(w['start']+0.06,p['t0'])         # word cannot run on into the pause
+            elif p['t0']-0.05<=w['start']<p['t1'] and w['end']>p['t1']: w['start']=min(w['end']-0.06,p['t1'])   # word cannot start inside a pause
+        out.append(w)
+    return out
+import os as _os
+def cap_holds(words,base=float(_os.environ.get('V2_CAP_BASE','1.0')),per_letter=float(_os.environ.get('V2_CAP_PER','0.3')),floor=float(_os.environ.get('V2_CAP_FLOOR','2.5'))):
+    """no word is held longer than a plausible hold; the rest of the sound is unexplained and is examined by the later passes"""
+    out=[]
+    for w in words:
+        w=dict(w)
+        if WORDS[w['g']][0]>0:
+            cap=max(floor,base+per_letter*len(PB.word_letters(w['g'])))
+            if w['end']-w['start']>cap: w['end']=w['start']+cap
+        out.append(w)
+    return out
+# ---------------------------------------------------------------- pass B
+def pass_B(an,lp,diag,min_piece=0.5,iters=4):
+    vf=an['vf']; words=flat(an); units=vf.units(0.25)
+    for it in range(iters):
+        cov=covered(words); pieces=free_pieces(units,cov,min_piece); added=False
+        for (a,b) in pieces:
+            prev=[w for w in words if w['end']<=a+0.5]; nxt=[w for w in words if w['start']>=b-0.5]
+            starts=set(); anc=[]
+            if prev and WORDS[prev[-1]['g']][0]>0: g=prev[-1]['g']; starts|=set(range(g-7,g+2)); anc.append(g+1)
+            if nxt and WORDS[nxt[0]['g']][0]>0: g=nxt[0]['g']; starts|=set(range(g-8,g)); anc.append(g-1)
+            if not starts: continue
+            best=best_run(lp,a-0.1,b+0.1,starts,anchors=anc); wa,wb=a,b
+            if not best:                       # blurred by short dips/blips: try the sound runs between pauses >=0.12 s (longest first)
+                cuts=[a]+[x for p_ in vf.pauses_in(a,b,0.12) for x in (p_['t0'],p_['t1'])]+[b]
+                subs=sorted([(cuts[i],cuts[i+1]) for i in range(0,len(cuts)-1,2) if cuts[i+1]-cuts[i]>=0.5],key=lambda x:-(x[1]-x[0]))
+                subs=[x for x in subs if (x[1]-x[0])<(b-a)-0.05]
+                for (sa,sb) in subs:
+                    best=best_run(lp,sa-0.05,sb+0.1,starts,anchors=anc)
+                    if best: wa,wb=sa,sb; break
+            if best:
+                a,b=wa,wb
+                tw=times_from(best)
+                tw=[(g,max(s,a-0.1),min(e,b+0.1)) for g,s,e in tw]
+                # restart after a pause: the word is sounded from the onset of the sound, not from its first spotted letter
+                pz=vf.pause_at(a-0.05) or any(abs(p['t1']-a)<0.15 for p in vf.pauses if p['dur']>=0.25)
+                if pz and tw and tw[0][1]-a<=1.3: tw[0]=(tw[0][0],a,tw[0][2])
+                for g,s,e in tw: words.append(dict(g=g,start=s,end=max(e,s+0.06),src='B'))
+                diag.append(dict(p='B',win=(round(a,2),round(b,2)),z=round(best['z'],1),score=round(best['score'],2),words=[WORDS[g][:3] for g,_,_ in tw],t=[round(s,2) for _,s,_ in tw]))
+                words=sorted(words,key=lambda w:w['start']); added=True; break      # recompute pieces after each insertion
+        if not added: break
+    return words
+# ---------------------------------------------------------------- pass E: edge completion of sung chains
+def pass_E(an,lp,words,diag,G=None):
+    """Words at the edges of a sung chain are weak (held/melismatic): the tail after the last decoded word and the lead-in before the
+    first one.  Probe the continuation (tail) / the preceding words (head) in the sound that belongs to the chain's unit.
+    Priors: a tail that the NEXT pass (a repeat after a pause) also contains, and a head that the PREVIOUS pass already recited, are
+    likely  -> relaxed z gate (mirror class); everything else uses the plain gate."""
+    G=G or E_GATE; vf=an['vf']; out=list(words); spans=regroup(words); added=[]
+    def add(best,t0,t1,tag,cls):
+        tw=times_from(best); tw=[(g,max(a_,t0),min(b_,t1)) for g,a_,b_ in tw]
+        for g,a_,b_ in tw: out.append(dict(g=g,start=a_,end=max(b_,a_+0.06),src='E'))
+        diag.append(dict(p='E',side=tag,cls=cls,z=round(best['z'],1),score=round(best['score'],2),words=[WORDS[g][:3] for g,_,_ in tw],t=[round(a_,2) for _,a_,_ in tw]))
+        added.append(1)
+    # ---- bridges: words between two consecutive chains must have been recited (strong structural prior)
+    bridged_tail=set(); bridged_head=set()
+    for si in range(len(spans)-1):
+        A,B=spans[si],spans[si+1]; la,fb=A['words'][-1],B['words'][0]
+        if WORDS[la['g']][0]<=0 or WORDS[fb['g']][0]<=0 or WORDS[la['g']][0]!=WORDS[fb['g']][0]: continue
+        if la.get('src','q') in ('W','E') or fb.get('src','q') in ('W','E'): continue      # never bridge onto an inserted word
+        m=fb['g']-la['g']-1
+        if not (1<=m<=G['bridge_max_miss']): continue
+        t0=la['end']+0.02; t1=fb['start']-0.02
+        if not (0.15*m<=t1-t0<=G['bridge_max_gap']): continue
+        miss=list(range(la['g']+1,fb['g']))
+        if run_words(miss[0],len(miss)) is None: continue
+        # voiced sound available in the gap?
+        snd=sum(max(0.0,min(b_,t1)-max(a_,t0)) for a_,b_ in [(u0,u1) for (u0,u1) in vf.units(0.12)])
+        if snd<0.12*m: continue
+        best=None
+        for off in (0,2,3):
+            if off and len(PB.word_letters(miss[0]))<5: continue
+            b=best_run(lp,t0,t1,None,fixed=[(miss,off)],gate_z=G['bridge_z'],gate_s=G['bridge_score'])
+            if b and (best is None or b['z']>best['z']): best=b
+        if best:
+            tw=times_from(best); tw=[(g,max(a_,t0),min(b_,t1)) for g,a_,b_ in tw]; mode='probe'
+        else:                                   # interpolate over the voiced sound of the gap
+            us=[(max(a_,t0),min(b_,t1)) for a_,b_ in vf.units(0.12) if min(b_,t1)-max(a_,t0)>0.05]; tot=sum(b_-a_ for a_,b_ in us); tw=[]; cum=0.0; dt=tot/len(miss)
+            def at(x):
+                acc=0.0
+                for a_,b_ in us:
+                    if x<=acc+(b_-a_): return a_+(x-acc)
+                    acc+=b_-a_
+                return us[-1][1]
+            tw=[(g,at(i*dt),at((i+1)*dt)) for i,g in enumerate(miss)]; mode='interp'
+        for g,a_,b_ in tw: out.append(dict(g=g,start=a_,end=max(b_,a_+0.06),src='E'))
+        diag.append(dict(p='E',side='bridge',cls=mode,z=round(best['z'],1) if best else None,score=round(best['score'],2) if best else None,words=[WORDS[g][:3] for g,_,_ in tw],t=[round(a_,2) for _,a_,_ in tw]))
+        bridged_tail.add(si); bridged_head.add(si+1)
+    for si,sp in enumerate(spans):
+        ws=sp['words']
+        if WORDS[ws[0]['g']][0]<=0: continue
+        prv=spans[si-1] if si>0 else None; nxt=spans[si+1] if si+1<len(spans) else None
+        last,first=ws[-1],ws[0]
+        # ---- tail
+        t0=last['end']+0.05; lim=t0+G['maxwin']
+        pe=vf.first_pause_after(last['end']-0.05,0.25); lim=min(lim,pe['t0'] if pe else lim)
+        if nxt is not None: lim=min(lim,nxt['words'][0]['start']-0.1)
+        if lim-t0>=0.5 and WORDS[last['g']][0]>0 and si not in bridged_tail and last.get('src','q') in ('q','B'):
+            cands=[]; mirror=set()
+            for L in range(1,G['maxlen']+1):
+                run=run_words(last['g']+1,L)
+                if run is None: break
+                cands.append((run,0))
+            if nxt is not None and WORDS[nxt['words'][0]['g']][0]>0 and nxt['words'][0]['g']<=last['g']<nxt['words'][-1]['g']:
+                tgt=list(range(last['g']+1,min(nxt['words'][-1]['g'],last['g']+G['maxlen'])+1)); mirror={tuple(tgt[:L]) for L in range(1,len(tgt)+1)}
+            best=None
+            for c in cands:
+                gz=G['mirror'] if tuple(c[0]) in mirror else G['plain']
+                b=best_run(lp,t0,lim,None,fixed=[c],gate_z=gz,gate_s=G['score'])
+                if b and (best is None or b['z']>best['z']): best=b; best['cls']='mirror' if tuple(c[0]) in mirror else 'plain'
+            if best: add(best,t0,lim+0.1,'tail',best['cls'])
+            elif G['prior_maxlen']>0 and mirror and (lim-t0)>=G['prior_min_sound']:                         # structural prior without acoustic proof
+                tgt=sorted(mirror,key=len)[0] if False else None
+                mt=max(mirror,key=len)[:G['prior_maxlen']]
+                if mt:
+                    toks,cnt=run_tokens(list(mt)); f0=max(0,int(t0/FR)); lpw=lp[f0:int(lim/FR)+1]
+                    if len(toks)>=2 and len(lpw)>=len(toks):
+                        sc_,fr_=PB.spot(lpw,toks); mu_,sd_=PB.null_stats(lpw,len(toks),24); z_=(sc_-mu_)/max(sd_,0.25)
+                        if z_>=G['prior_min_z']:
+                            d=min(G['prior_word'],(lim-t0-0.1)/len(mt)); tw=[(g,t0+0.1+i*d,t0+0.1+(i+1)*d) for i,g in enumerate(mt)]
+                            for g,a_,b_ in tw: out.append(dict(g=g,start=a_,end=b_,src='E'))
+                            diag.append(dict(p='E',side='tail',cls='prior',z=round(z_,1),score=round(sc_,2),words=[WORDS[g][:3] for g,_,_ in tw],t=[round(a_,2) for _,a_,_ in tw]))
+        # ---- head
+        u=vf.last_pause_before(first['start']+0.05,0.25); hs=(u['t1'] if u else 0.0)
+        h0=max(hs,first['start']-G['maxwin'],(prv['words'][-1]['end']+0.1) if prv else 0.0); h1=first['start']+0.05
+        if h1-h0>=0.5 and WORDS[first['g']][0]>0 and si not in bridged_head and first.get('src','q') in ('q','B'):
+            cands=[]; prev_set=set(w['g'] for w in prv['words']) if prv else set()
+            for L in range(1,G['maxlen']+1):
+                run=run_words(first['g']-L,L)
+                if run is None or run[-1]!=first['g']-1: break
+                cands.append((run,0))
+            best=None
+            for c in cands:
+                mir=all(g in prev_set for g in c[0])
+                gz=G['mirror'] if mir else G['plain']
+                b=best_run(lp,h0,h1,None,fixed=[c],gate_z=gz,gate_s=G['score'])
+                if b and (best is None or b['z']>best['z']): best=b; best['cls']='mirror' if mir else 'plain'
+            if best: add(best,h0,h1,'head',best['cls'])
+            elif G['prior_maxlen']>0 and prv is not None and first['g']<=prv['words'][-1]['g'] and (h1-h0)>=G['prior_min_sound']:     # restart that skips a word the previous pass sang
+                hp=[c[0] for c in cands if all(g in prev_set for g in c[0])]
+                if hp:
+                    ht=max(hp,key=len)[-G['prior_maxlen']:]; toks,cnt=run_tokens(list(ht)); f0=max(0,int(h0/FR)); lpw=lp[f0:int(h1/FR)+1]
+                    if len(toks)>=2 and len(lpw)>=len(toks):
+                        sc_,fr_=PB.spot(lpw,toks); mu_,sd_=PB.null_stats(lpw,len(toks),24); z_=(sc_-mu_)/max(sd_,0.25)
+                        if z_>=G['prior_min_z']:
+                            d=min(G['prior_word'],(h1-h0-0.05)/len(ht)); tw=[(g,h1-0.05-(len(ht)-i)*d,h1-0.05-(len(ht)-i-1)*d) for i,g in enumerate(ht)]
+                            for g,a_,b_ in tw: out.append(dict(g=g,start=max(a_,h0),end=b_,src='E'))
+                            diag.append(dict(p='E',side='head',cls='prior',z=round(z_,1),score=round(sc_,2),words=[WORDS[g][:3] for g,_,_ in tw],t=[round(a_,2) for _,a_,_ in tw]))
+    return sorted(out,key=lambda w:w['start'])
+# ---------------------------------------------------------------- pass W: Whisper as an independent ear for unexplained sound
+import os as _os0,time as _t0
+_WSFX='' if (_os0.environ.get('QURAN_WHISPER_DEVICE','cpu'),_os0.environ.get('QURAN_WHISPER_COMPUTE','int8'))==('cpu','int8') else '_%s_%s'%(_os0.environ.get('QURAN_WHISPER_DEVICE','cpu'),_os0.environ.get('QURAN_WHISPER_COMPUTE','int8'))   # texts depend on device+precision: never mix them in one cache
+_CROOT=_os0.environ.get('QURAN_WHISPER_CACHE','/home/ubuntu/quran_exp/engine1-fork/work')     # cache folders whisper_regions/ and whisper_u1/ live here (default: work/)
+WSTAT=dict(calls=0,sec=0.0,audio=0.0,calls_u=0,calls_w=0)                                  # cache MISSES only: how many Whisper calls / seconds / audio seconds were really run
+_WCACHE={}
+def whisper_text(k,wav,a,b):
+    import json as _j,os as _os
+    key=f"{a:.2f}-{b:.2f}"; fn=f'{_CROOT}/whisper_regions{_WSFX}/{k}.json'
+    d=_WCACHE.get(k)
+    if d is None:
+        d=_j.load(open(fn)) if _os.path.exists(fn) else {}; _WCACHE[k]=d
+    if key in d: return d[key]
+    import soundfile as sf,analyze_video as AV
+    x,sr=sf.read(wav,dtype='float32'); seg=x[int(max(0,a)*sr):int(b*sr)]
+    _t=_t0.time(); segs,_=AV.whisper_model().transcribe(seg,language='ar',beam_size=5,condition_on_previous_text=False)
+    txt=' '.join(sg.text for sg in segs); WSTAT['calls']+=1; WSTAT['calls_w']+=1; WSTAT['sec']+=_t0.time()-_t; WSTAT['audio']+=len(seg)/sr; d[key]=txt; _os.makedirs(_os.path.dirname(fn),exist_ok=True); _j.dump(d,open(fn,'w'),ensure_ascii=False); return txt
+def _interp_times(blk,cnt,vf,ra,rb):
+    """spread the words of a block over the sound of the region (no acoustic confirmation available)"""
+    L=sum(cnt); T=max(0.3,rb-ra)
+    us=[(max(x0,ra),min(x1,rb)) for x0,x1 in vf.units(0.12) if min(x1,rb)-max(x0,ra)>0.05]
+    tot=sum(x1-x0 for x0,x1 in us) or T
+    rate=max(3.0,min(10.0,L/tot)); span=min(tot,L/rate); t_=ra+0.1; tw=[]; sl=sum(c for c in cnt if c>0)
+    for g,c in zip(blk,cnt):
+        if c==0: continue
+        d=span*c/sl; tw.append((g,t_,t_+d)); t_+=d
+    return tw
+def pass_W(an,lp,words,diag,k,wav,G=None):
+    """Whisper as an independent ear for unexplained sound.  Every stretch of sound that no decoded word explains (beyond a normal hold)
+    is transcribed ON ITS OWN (+-ctx s); the text is mapped to Quran runs.
+      anchored   : runs inside the local verse range of the neighbouring words; accepted if >=min_hits letter 3-mers match (>=min_frac of
+                   Whisper's letters), the letter rate is plausible, the run is structurally consistent with the neighbours (continuation /
+                   restart after a pause / lead-in) and words already decoded next to the region are removed.  Timing from the CTC probe
+                   (relaxed gate) if it confirms, otherwise spread over the sound.
+      unanchored : nothing accepted above (or no neighbours, e.g. a montage): Whisper nominates the verse over the whole Quran and the CTC probe
+                   must confirm the words acoustically (z>=2.5, mean log-prob>=-4): there is no structural consistency to lean on."""
+    import fuzzy as FZ
+    G=G or W_GATE; vf=an['vf']; out=list(words); dur=an['dur']
+    cov=[(w['start']-G['pad'],w['end']+G['hold']) for w in out]
+    regs=free_pieces(vf.units(0.25),cov,G['min_piece'])[:G['max_regions']]
+    def anchored(ra,rb,a,b,txt,q):
+        near=[w for w in out if a-4<=w['start']<=b+4 and WORDS[w['g']][0]>0]
+        if not near: return False
+        sur=collections_Counter([WORDS[w['g']][0] for w in near]).most_common(1)[0][0]
+        gs=[w['g'] for w in near if WORDS[w['g']][0]==sur]; gl,gh=min(gs)-14,max(gs)+25
+        v0=VERSE_START[(sur,1)]; vN=VERSE_START[(sur,len(Q[str(sur)]['verses']))]+len(Q[str(sur)]['verses'][-1]['words'])-1
+        gl=max(gl,v0); gh=min(gh,vN)
+        runs=[r for r in FZ.whisper_runs(txt.split(),gl,gh,min_hits=5) if (r[2]>=G['min_hits'] and r[2]/max(1,len(q)-2)>=G['min_frac']) or (r[2]>=6 and r[2]/max(1,len(q)-2)>=0.75) or (r[2]>=12 and r[2]/max(1,len(q)-2)>=0.4)]
+        have={w['g'] for w in out if a-0.2<=w['start']<=b+0.2}
+        for g0,g1,n in sorted(runs,key=lambda r:-r[2])[:2]:
+            run=[g for g in range(g0,g1+1) if g not in have][:G['maxlen']+4]; blk=[]
+            for g in run:
+                if blk and g!=blk[-1]+1: break
+                blk.append(g)
+            if not blk or run_words(blk[0],len(blk)) is None: continue
+            pv=[w for w in out if w['end']<=ra+0.3 and WORDS[w['g']][0]>0]; nx=[w for w in out if w['start']>=rb-0.3 and WORDS[w['g']][0]>0]
+            pg=pv[-1]['g'] if pv else None; ng=nx[0]['g'] if nx else None; ok=False
+            # Whisper's run may start with words that were just decoded (it heard the whole phrase): trim them, keep the continuation
+            while blk and pg is not None and blk[0]<=pg and pg-blk[0]<=4 and not vf.pauses_in(pv[-1]['end']-0.1,ra+0.25,0.2): blk=blk[1:]
+            if not blk or run_words(blk[0],len(blk)) is None: continue
+            if pg is not None and WORDS[pg][0]==WORDS[blk[0]][0] and (blk[0]==pg+1 or pg-10<=blk[0]<=pg):
+                ok=True if blk[0]==pg+1 else bool(vf.pauses_in(pv[-1]['end']-0.1,ra+0.25,0.2))
+            if ng is not None and WORDS[ng][0]==WORDS[blk[0]][0] and (blk[-1]==ng-1 or blk[0]<=ng<=blk[-1]+1): ok=True
+            if not ok: continue
+            # duplicate guard: a word may not be added again shortly after its previous occurrence unless a pause separates the two
+            dup=False
+            for g in blk:
+                prev=[w['end'] for w in out if w['g']==g and w['end']<=ra+0.2 and ra-w['end']<8.0]
+                if prev and not vf.pauses_in(max(prev)-0.1,ra+0.25,0.2): dup=True; break
+                nxt_=[w['start'] for w in out if w['g']==g and w['start']>=rb-0.2 and w['start']-rb<8.0]
+                if nxt_ and not vf.pauses_in(rb-0.25,min(nxt_)+0.1,0.2): dup=True; break
+            if dup: continue
+            toks,cnt=run_tokens(blk); L=len(toks); T=max(0.3,rb-ra)
+            if not (G['rate_min']<=L/T<=G['rate_max']): continue
+            f0=max(0,int((ra-0.1)/FR)); lpw=lp[f0:min(len(lp),int((rb+0.1)/FR)+1)]; mode='interp'; z_=sc_=None
+            if len(lpw)>=L:
+                sc_,fr_=PB.spot(lpw,toks); mu_,sd_=PB.null_stats(lpw,L,24); z_=(sc_-mu_)/max(sd_,0.25)
+                if z_>=G['z'] and sc_>=G['score']:
+                    i=0; tw=[]
+                    for g,c in zip(blk,cnt):
+                        if c==0: continue
+                        a_=(f0+fr_[i])*FR; b_=(f0+fr_[i+c-1])*FR+0.06; i+=c; tw.append((g,a_,b_))
+                    mode='probe'
+            if mode=='interp': tw=_interp_times(blk,cnt,vf,ra,rb)
+            for g,a_,b_ in tw: out.append(dict(g=g,start=a_,end=max(b_,a_+0.06),src='W'))
+            diag.append(dict(p='W',mode=mode,win=(round(ra,2),round(rb,2)),z=round(z_,1) if z_ is not None else None,score=round(sc_,2) if sc_ is not None else None,words=[WORDS[g][:3] for g,_,_ in tw],t=[round(a_,2) for _,a_,_ in tw],hits=n,whisper=txt[:70]))
+            return True
+        return False
+    def unanchored(ra,rb,txt):
+        # Whisper's vote is only a NOMINATION: verses that share a phrase (e.g. "... jannati 'adnin tajri min tahtiha l-anhar") end in near-ties, and a garbled
+        # reading (float32 / GPU / another CPU) can flip the tie.  So every nominated verse within NOM_REL of the top vote count is confirmed acoustically
+        # (CTC probe) and the best confirmed one wins; the top-1 vote alone used to decide (the cause of 98:8 / 55:14 being lost in 26d26dbf when the tie flipped).
+        noms=FZ.nominate(txt.split(),min_votes=8)
+        if not noms: return False
+        top=noms[0][1]; cands=[(v,c) for v,c in noms if c>=NOM_REL*top][:NOM_K]; found=[]
+        for (su,ay),votes in cands:
+            if (su,ay) in ((1,1),(27,30)): continue                           # basmala-equivalent: handled by the formula pass (C)
+            v0=max(VERSE_START[(su,1)],VERSE_START[(su,ay)]-3); vN=VERSE_START[(su,ay)]+len(Q[str(su)]['verses'][ay-1]['words'])+3
+            for g0,g1,n in sorted(FZ.whisper_runs(txt.split(),v0,vN,min_hits=6),key=lambda r:-r[2])[:1]:
+                blk=list(range(g0,g1+1))[:G['maxlen']+4]
+                if len(blk)<3 or run_words(blk[0],len(blk)) is None: continue
+                # the window may hold only PART of the run Whisper mapped into this verse (the rest lies in the next unexplained piece): every contiguous sub-run (>= 3 words) of the run is tried and the best fitting one
+                # represents the verse; the verse-level evidence (votes of the whole text) then decides between verses whose words in THIS window are identical (homophones)
+                best=best_run(lp,ra-0.1,rb+0.1,None,fixed=[(blk,0)],gate_z=2.5,gate_s=-4.0,long_rules=False)
+                if best: found.append((best['z'],votes,n,best))
+                else:                                                  # only when the whole run does not fit the window
+                  subs=[(blk[i:j],0) for i in range(len(blk)) for j in range(i+min(3,len(blk)),len(blk)+1)]
+                  best=best_run(lp,ra-0.1,rb+0.1,None,fixed=subs,gate_z=2.5,gate_s=-4.0,long_rules=False)
+                  if best:
+                    ws_=list(best['words']); f0_=max(0,int((ra-0.2)/FR)); lpw_=lp[f0_:min(len(lp),int((rb+0.2)/FR)+1)]           # a short sub-run fits best on z: extend it by the run's next words while they pass the relative test
+                    while ws_[-1]+1<=blk[-1] and ws_[-1]+1 in blk and zapp_edge(lpw_,ws_,ws_[-1]+1,'tail')>=G_FILL['ext_z']: ws_.append(ws_[-1]+1)
+                    if ws_!=list(best['words']):
+                        b2=best_run(lp,ra-0.1,rb+0.1,None,fixed=[(ws_,0)],gate_z=2.5,gate_s=-4.0,long_rules=False)
+                        if b2: best=b2
+                    found.append((best['z'],votes,n,best))
+        if not found: return False
+        # HOMOPHONE VERSES: Whisper (or the garbling of one device) often hears only the phrase that many verses share ('khalaqa l-insana min ...' 16:4 / 55:14 / 96:2 ...); the nominated verse may be the wrong one
+        # of them although the audio goes on with the other's words.  Every other occurrence of the heard word sequence is therefore tried as a (longer) candidate run and the CTC probe decides (z).
+        z0,v0,n0,b0=max(found,key=lambda f:(f[0],f[1])); bw=list(b0['words'])
+        if len(bw)>=3:
+            for oc in word_ngram_occurrences(bw[:3]):
+                if oc==bw[0]: continue
+                for L in range(len(bw),min(G['maxlen']+4,len(bw)+6)+1):
+                    wsx=run_words(oc,L)
+                    if wsx is None: break
+                    bx=best_run(lp,ra-0.1,rb+0.1,None,fixed=[(wsx,0)],gate_z=2.5,gate_s=-4.0,long_rules=False)
+                    if bx and bx['z']>=z0+ALT_MARGIN: found.append((bx['z'],0,0,bx))
+        zmax=max(f[0] for f in found); z_,votes,n,best=max([f for f in found if f[0]>=zmax-NOM_ZTIE],key=lambda f:(f[1],f[0]))      # z within NOM_ZTIE = tied: the verse with more votes (evidence beyond this window) wins
+        tw=times_from(best)
+        for g,a_,b_ in tw: out.append(dict(g=g,start=max(a_,ra-0.1),end=max(min(b_,rb+0.1),a_+0.06),src='W'))
+        diag.append(dict(p='W',mode='unanchored',win=(round(ra,2),round(rb,2)),z=round(best['z'],1),score=round(best['score'],2),words=[WORDS[g][:3] for g,_,_ in tw],t=[round(a_,2) for _,a_,_ in tw],hits=n,whisper=txt[:70],nominated=len(cands),confirmed=len(found)))
+        return True
+    for (ra,rb) in regs:
+        a=max(0.0,ra-G['ctx']); b=min(dur,rb+G['ctx'])
+        txt=whisper_text(k,wav,a,b); q=FZ.letters_of_text(txt.split())
+        if len(q)<8: continue
+        if not anchored(ra,rb,a,b,txt,q): unanchored(ra,rb,txt)
+    return sorted(out,key=lambda w:w['start'])
+# ---------------------------------------------------------------- pass U: unit completion (Whisper per sound unit)
+_UCACHE={}
+def unit_text(k,wav,a,b):
+    """Whisper (beam 1) on ONE sound unit (+-0.3 s); cached in work/whisper_u1/<id>.json under the unit bounds"""
+    import json as _j,os as _os
+    fn=f'{_CROOT}/whisper_u1{_WSFX}/{k}.json'; d=_UCACHE.get(k)
+    if d is None: d=_j.load(open(fn)) if _os.path.exists(fn) else {}; _UCACHE[k]=d
+    key=f"{a:.2f}-{b:.2f}"
+    if key not in d:
+        import soundfile as sf,analyze_video as AV
+        x,sr=sf.read(wav,dtype='float32'); seg=x[int(max(0,a-0.3)*sr):int((b+0.3)*sr)]
+        _t=_t0.time(); segs,_=AV.whisper_model().transcribe(seg,language='ar',beam_size=1,condition_on_previous_text=False)
+        d[key]=' '.join(sg.text for sg in segs); WSTAT['calls']+=1; WSTAT['calls_u']+=1; WSTAT['sec']+=_t0.time()-_t; WSTAT['audio']+=len(seg)/sr; _os.makedirs(_os.path.dirname(fn),exist_ok=True); _j.dump(d,open(fn,'w'),ensure_ascii=False)
+    return d[key]
+def pass_S(an,words,diag,k,wav,min_dur=1.0,min_side=0.25,ratio=0.7):
+    """Split a long word that is sung twice across a pause.  The decoder joins the end of one pass and the start of the next into ONE long word
+    when a clause is repeated.  A long decoded word (>=1 s) with a pause (>=0.2 s) inside it is split when Whisper, run separately on the sound
+    unit left of the pause AND the unit right of it, hears that same word at the END of the left unit and at the START of the right unit."""
+    import fuzzy as FZ,difflib
+    vf=an['vf']; units=vf.units(0.25); out=list(words); import probe as PB
+    def match(wl,txt,tail):
+        q=[int(t) for t in FZ.letters_of_text(txt.split())]
+        q=q[-(len(wl)+3):] if tail else q[:len(wl)+3]
+        sm=difflib.SequenceMatcher(None,wl,q,autojunk=False); return sum(b.size for b in sm.get_matching_blocks())/max(1,len(wl))
+    for w in list(out):
+        if WORDS[w['g']][0]<=0 or w.get('src','q') not in ('q','B') or w['end']-w['start']<min_dur: continue
+        pz=[q_ for q_ in vf.pauses if q_['dur']>=0.2 and q_['t0']-w['start']>=min_side and w['end']-q_['t1']>=min_side]
+        if not pz: continue
+        pz=max(pz,key=lambda q_:q_['dur'])
+        L=[u for u in units if u[0]<pz['t0']<=u[1]+0.05]; Rr=[u for u in units if u[0]-0.05<=pz['t1']<u[1]]
+        if not L or not Rr: continue
+        L=L[-1]; Rr=Rr[0]
+        if L[1]-L[0]<G_S_MIN or Rr[1]-Rr[0]<G_S_MIN: continue
+        wl=[int(t) for t in PB.word_letters(w['g'])]
+        if len(wl)<4: continue
+        if match(wl,unit_text(k,wav,*L),True)>=ratio and match(wl,unit_text(k,wav,*Rr),False)>=ratio:
+            nw=dict(w,start=pz['t1'],src='U'); w['end']=pz['t0']; out.append(nw)
+            diag.append(dict(p='S',unit=(round(L[0],2),round(Rr[1],2)),added=[('split',[WORDS[w['g']][:3]])],removed=[],whisper=''))
+    return sorted(out,key=lambda x:x['start'])
+G_S_MIN=0.8
+
+def pass_O(an,words,diag,k,wav,ratio=0.75,min_dur=0.4,max_gap=1.2,maxw=3):
+    """Orphan units.  A short sound unit (0.4-2 s) with no word in it, right before (or after) a decoded word, whose Whisper text matches the
+    1-3 words that PRECEDE (follow) that word in the Quran: the clause head (tail) that the decoder dropped, typical for a repeated clause whose
+    first word is sung alone before a pause.  Needs >=4 letters matched at >=ratio; words are spread over the unit by letter count."""
+    import fuzzy as FZ,difflib,probe as PB
+    vf=an['vf']; out=sorted(words,key=lambda x:x['start']); real=[w for w in out if WORDS[w['g']][0]>0]
+    def score(cand,txt):
+        wl=[int(t) for g in cand for t in PB.word_letters(g)]; q=[int(t) for t in FZ.letters_of_text(txt.split())]
+        sm=difflib.SequenceMatcher(None,wl,q,autojunk=False); m=sum(b.size for b in sm.get_matching_blocks()); return m/max(1,len(wl)),m,len(q)
+    for (u0,u1) in vf.units(0.25):
+        if u1-u0<min_dur or u1-u0>2.0: continue
+        if any(w['start']<u1-0.1 and w['end']>u0+0.1 for w in out): continue                    # any word overlapping the unit: not an orphan
+        nxt=[w for w in real if w['start']>=u1-0.05]; prv=[w for w in real if w['end']<=u0+0.05]
+        txt=unit_text(k,wav,u0,u1); nq=len(FZ.letters_of_text(txt.split()))
+        if nq<4: continue
+        best=None
+        if nxt and nxt[0]['start']-u1<=max_gap:
+            g0=nxt[0]['g']
+            for n in range(1,maxw+1):
+                cand=list(range(g0-n,g0))
+                if g0-n<0 or WORDS[cand[0]][0]!=WORDS[g0][0]: continue
+                r,m,_=score(cand,txt)
+                if r>=ratio and m>=4 and abs(m-nq)<=max(2,0.35*nq) and (best is None or (r,n)>(best[0],best[1])): best=(r,n,cand,'head')
+        if best is None and prv and u0-prv[-1]['end']<=max_gap:
+            g0=prv[-1]['g']
+            for n in range(1,maxw+1):
+                cand=list(range(g0+1,g0+1+n))
+                if g0+n>=len(WORDS) or WORDS[cand[-1]][0]!=WORDS[g0][0]: continue
+                r,m,_=score(cand,txt)
+                if r>=ratio and m>=4 and abs(m-nq)<=max(2,0.35*nq) and (best is None or (r,n)>(best[0],best[1])): best=(r,n,cand,'tail')
+        if best is None: continue
+        r,n,cand,side=best; L=[max(1,len(PB.word_letters(g))) for g in cand]; tot=sum(L); t=u0; ws=[]
+        if (u1-u0)<0.12*len(cand): continue
+        for g,l in zip(cand,L):
+            d=(u1-u0)*l/tot; ws.append(dict(g=g,start=round(t,3),end=round(t+d-0.02,3),src='U')); t+=d
+        out.extend(ws); diag.append(dict(p='O',unit=(round(u0,2),round(u1,2)),added=[(side,[WORDS[g][:3] for g in cand])],removed=[],whisper=txt[:60],ratio=round(r,2)))
+    return sorted(out,key=lambda x:x['start'])
+R_GATE=dict(min_room=0.45,ratio=0.5,min_m=2,z=1.5,min_unit=1.0)
+def pass_R(an,lp,words,diag,k,wav,G=None,dry=False):
+    """Room recovery.  A clause edge word that Whisper hears only GARBLED (so the coverage gate of pass U drops it) is still recoverable when three
+    independent things agree: (1) there is unexplained voiced room (>=0.45 s) between the unit edge and the first/last output word,
+    (2) the Whisper text of the unit has leftover letters beyond the matched words that resemble the Quran word that continues the clause
+    (LCS ratio >= 0.5, >=2 letters), (3) the CTC probe finds that word's letters in the room (z >= 1.5 against random Quran letter sequences)."""
+    import fuzzy as FZ,difflib,probe as PB
+    G=G or R_GATE; vf=an['vf']; out=sorted(words,key=lambda x:x['start']); rows=[]
+    real=lambda: sorted([w for w in out if WORDS[w['g']][0]>0],key=lambda w:w['start'])
+    def kpos(q,wl,first):
+        ks=[tuple(wl[i:i+3]) for i in range(len(wl)-2)]; ks=ks if first else ks[::-1]
+        for km in ks:
+            for i in (range(len(q)-2) if first else range(len(q)-3,-1,-1)):
+                if tuple(q[i:i+3])==km: return i if first else i+3
+        return None
+    for (u0,u1) in vf.units(0.25):
+        if u1-u0<G['min_unit']: continue
+        ins=[w for w in real() if w['start']<u1-0.05 and w['end']>u0+0.05]
+        if not ins: continue
+        txt=unit_text(k,wav,u0,u1); q=[int(t) for t in FZ.letters_of_text(txt.split())]
+        if len(q)<6: continue
+        for side in ('head','tail'):
+            seq=ins if side=='head' else ins[::-1]; w=seq[0]; room=(w['start']-u0) if side=='head' else (u1-w['end'])
+            if room<G['min_room']: continue
+            g=w['g']-1 if side=='head' else w['g']+1
+            if g<0 or g>=len(WORDS) or WORDS[g][0]!=WORDS[w['g']][0] or any(x['g']==g and x['start']<u1 and x['end']>u0 for x in ins): continue
+            wl=[int(t) for t in PB.word_letters(g)]
+            if len(wl)<3: continue
+            skipped=0; p=None
+            for x in seq[:4]:                                   # first following word with >=3 letters locates the matched part in the Whisper letters
+                xl=[int(t) for t in PB.word_letters(x['g'])]
+                if len(xl)>=3:
+                    p=kpos(q,xl,side=='head')
+                    if p is not None: break
+                skipped+=len(xl)
+            if p is None: continue
+            left=q[:max(0,p-skipped)] if side=='head' else q[p+skipped:]
+            if len(left)<2: continue
+            sm=difflib.SequenceMatcher(None,wl,left,autojunk=False); m=sum(b.size for b in sm.get_matching_blocks()); ratio=m/max(1,min(len(wl),len(left)+1))
+            t0,t1=(u0,w['start']) if side=='head' else (w['end'],u1)
+            z=PB.probe(lp,t0,t1,[g],m=40)['z']
+            row=dict(video=k[:8],side=side,g=g,word=WORDS[g][1:3],room=round(room,2),ratio=round(ratio,2),m=m,z=round(float(z),1),t=(round(t0,2),round(t1,2)),whisper=txt[:70])
+            rows.append(row)
+            if dry or ratio<G['ratio'] or m<G['min_m'] or z<G['z']: continue
+            d=(t1-t0)-0.02; out.append(dict(g=g,start=round(t0+0.02,3),end=round(t1-0.02,3),src='U'))
+            diag.append(dict(p='R',unit=(round(u0,2),round(u1,2)),added=[(side,[WORDS[g][:3]])],removed=[],whisper=txt[:60],ratio=row['ratio'],z=row['z']))
+            ins=[x for x in real() if x['start']<u1-0.05 and x['end']>u0+0.05]
+    return rows if dry else sorted(out,key=lambda x:x['start'])
+K_GATE=dict(max_skip=3,min_per_word=0.12,min_z=-2.0,pause=0.2)
+def pass_K(an,lp,words,diag,k,wav,G=None,dry=False):
+    """No silent skips.  Two consecutive output words (in time) that are NOT consecutive in the Quran (1-3 Quran words missing between them, same surah)
+    mean that the clause was recited without those words only if the reciter jumped, and a jump inside a clause comes with a pause.  So the missing words
+    are inserted when (1) no pause >=0.2 s lies between the two words, (2) the sound between them can hold every word (>=0.12 s each; when the first word's
+    end is not decoded - pass B/W/E words, which stretch to the next word - the room is counted from its START and shared by letter count), and
+    (3) the CTC probe does not contradict the missing words in their slot (z >= -2)."""
+    import probe as PB
+    G=G or K_GATE; vf=an['vf']; out=sorted(words,key=lambda x:x['start']); rows=[]
+    i=0
+    while i<len(out)-1:
+        a=next((w for w in out[i:i+1] if WORDS[w['g']][0]>0),None)
+        if a is None: i+=1; continue
+        j=i+1
+        while j<len(out) and WORDS[out[j]['g']][0]<=0: j+=1
+        if j>=len(out): break
+        b=out[j]; d=b['g']-a['g']
+        if 2<=d<=G['max_skip']+1 and b['start']>=a['start'] and all(WORDS[g][0]==WORDS[a['g']][0] for g in range(a['g'],b['g']+1)):
+            miss=list(range(a['g']+1,b['g'])); decoded_end=a.get('src','q') in ('q',)
+            t0=a['end'] if decoded_end else a['start']; t1=b['start']
+            ls=[max(1,len(PB.word_letters(g))) for g in ([] if decoded_end else [a['g']])+miss]; tot=sum(ls)
+            ps=vf.pauses_in(t0+0.05,t1-0.02,G['pause'])
+            room=t1-t0; ok=(not ps) and room>=G['min_per_word']*len(ls) and all(room*l/tot>=G['min_per_word'] for l in ls)
+            z=None
+            if ok:
+                # slot of the missing words
+                tt=t0; slots=[]
+                for g,l in zip(([] if decoded_end else [a['g']])+miss,ls): slots.append((g,tt,tt+room*l/tot)); tt+=room*l/tot
+                ms=[x for x in slots if x[0] in miss]; z=PB.probe(lp,ms[0][1],ms[-1][2],miss,m=40)['z']; ok=z>=G['min_z']
+            rows.append(dict(video=k[:8],a=WORDS[a['g']][1:3],b=WORDS[b['g']][1:3],miss=[WORDS[g][1:3] for g in miss],room=round(room,2),pause=bool(ps),z=None if z is None else round(float(z),1),ok=bool(ok)))
+            if ok and not dry:
+                new=[]
+                for g,t_a,t_b in slots:
+                    if g==a['g']: a['end']=round(t_b-0.02,3)
+                    else: new.append(dict(g=g,start=round(t_a+0.02,3),end=round(t_b-0.02,3),src='U'))
+                out.extend(new); out.sort(key=lambda x:x['start'])
+                diag.append(dict(p='K',unit=(round(t0,2),round(t1,2)),added=[('skip',[WORDS[g][:3] for g in miss])],removed=[],whisper='',z=round(float(z),1)))
+                i=out.index(a)+1+len(new)-0; continue
+        i=j if j>i else i+1
+    return rows if dry else sorted(out,key=lambda x:x['start'])
+U_GATE=dict(min_hits=8,min_frac=0.5,strong_hits=12,strong_frac=0.4,maxhead=4,maxtail=3,min_room=0.12,word_dur=0.6,min_unit=1.0,dup_gap=float(_os.environ.get('QURAN_DUP_GAP','0.45')))
+def pass_U(an,lp,words,diag,k,wav,G=None):
+    """Unit completion.  Every sound unit is transcribed on its own; the text is mapped to a Quran run next to the words decoded in the unit.
+    * a run that continues BEFORE the first decoded word / AFTER the last one gives the missing head / tail words (the pattern: a clause sung at
+      the end of one pass and again at the start of the next, where each pass lost its edge word);
+    * words in the unit that were added by other passes (not decoded) but lie outside the run are removed (overshoot).
+    Head/tail words need sound room (>=0.12 s each) inside the unit; at most maxhead/maxtail words."""
+    import fuzzy as FZ
+    G=G or U_GATE; vf=an['vf']; out=list(words); dur=an['dur']
+    for (u0,u1) in vf.units(0.25):
+        if u1-u0<G['min_unit']: continue
+        inside=[w for w in out if WORDS[w['g']][0]>0 and u0-0.05<=(w['start']+w['end'])/2<=u1+0.05]
+        dec=[w for w in inside if w.get('src','q') in ('q','B')]
+        if len(dec)<1: continue
+        txt=unit_text(k,wav,u0,u1); q=FZ.letters_of_text(txt.split())
+        if len(q)<8: continue
+        sur=collections_Counter([WORDS[w['g']][0] for w in dec]).most_common(1)[0][0]; gs=[w['g'] for w in dec if WORDS[w['g']][0]==sur]
+        v0=VERSE_START[(sur,1)]; vN=VERSE_START[(sur,len(Q[str(sur)]['verses']))]+len(Q[str(sur)]['verses'][-1]['words'])-1
+        gl=max(v0,min(gs)-8); gh=min(vN,max(gs)+8)
+        runs=FZ.whisper_runs_cov(txt.split(),gl,gh,min_hits=4)
+        best=None
+        for r0,r1,n,cv in runs:
+            strong=(n>=G['min_hits'] and n/max(1,len(q)-2)>=G['min_frac']) or (n>=G['strong_hits'] and n/max(1,len(q)-2)>=G['strong_frac'])
+            ov=len({g for g in gs if r0<=g<=r1})
+            if ov<2 and not (ov==1 and strong and n>=12): continue      # anchored on >=2 decoded words (1 suffices for a strong run of >=12 matched letters)
+            if not strong:                                       # a weak (garbled) run may still extend the decoded words if the extension words are themselves well matched
+                dmin=min(g for g in gs if r0<=g<=r1); dmax=max(g for g in gs if r0<=g<=r1)
+                r0=max(r0,dmin) if any(cv.get(g,0)<0.6 for g in range(r0,dmin)) else r0
+                r1=min(r1,dmax) if any(cv.get(g,0)<0.6 for g in range(dmax+1,r1+1)) else r1
+                if n<4 or (r0==dmin and r1==dmax): continue
+            if best is None or ov>best[0]: best=(ov,r0,r1,n)
+        if best is None: continue
+        _,r0,r1,n=best; inrun=[w for w in dec if r0<=w['g']<=r1]
+        d0=min(w['g'] for w in inrun); d1=max(w['g'] for w in inrun)
+        first=min((w for w in inrun if w['g']==d0),key=lambda w:w['start']); last=max((w for w in inrun if w['g']==d1),key=lambda w:w['end'])
+        present={w['g'] for w in inside}
+        # a word that straddles the unit edge (decoded across a short pause) is not missing: skip heads/tails that already exist at the edge
+        dg=G.get('dup_gap',0.25)          # a decoded occurrence of the same word within this distance of the unit edge is the SAME occurrence (a dip shorter than PAUSE_MIN=0.45 s is not a pause), not a repeat after a pause
+        edge_head={w['g'] for w in out if WORDS[w['g']][0]>0 and w['end']>u0-dg and w['start']<u0+0.45}
+        edge_tail={w['g'] for w in out if WORDS[w['g']][0]>0 and w['end']>u1-0.45 and w['start']<u1+dg}
+        present_head=present|edge_head; present_tail=present|edge_tail
+        added=[]
+        head=[g for g in range(max(r0,d0-G['maxhead']),d0) if g not in present_head]
+        if r0<d0 and head and len(head)==d0-max(r0,d0-G['maxhead']) and run_words(head[0],len(head)) is not None:
+            room=first['start']-u0
+            steal=0.0
+            if room<G['min_room']*len(head):                          # take the needed time from the first decoded word (its start was set by the first spotted letter)
+                steal=min(0.45*(first['end']-first['start']),G['min_room']*len(head)-room+0.05)
+                if first['end']-first['start']-steal>=0.15: room+=steal; first['start']+=steal
+                else: steal=0.0
+            if room>=G['min_room']*len(head):
+                d=min(G['word_dur'],max(0.12,(room)/len(head))); t=first['start']
+                for g in reversed(head): out.append(dict(g=g,start=max(u0,t-d),end=t,src='U')); t=max(u0,t-d)
+                added.append(('head',head))
+        tail=[g for g in range(d1+1,min(r1,d1+G['maxtail'])+1) if g not in present_tail]
+        if r1>d1 and tail and len(tail)==min(r1,d1+G['maxtail'])-d1 and run_words(tail[0],len(tail)) is not None:
+            room=u1-last['end']
+            if room<G['min_room']*len(tail):
+                steal=min(0.45*(last['end']-last['start']),G['min_room']*len(tail)-room+0.05)
+                if last['end']-last['start']-steal>=0.15: room+=steal; last['end']-=steal
+            if room>=G['min_room']*len(tail):
+                d=min(G['word_dur'],max(0.12,room/len(tail))); t=last['end']
+                for g in tail: out.append(dict(g=g,start=t,end=min(u1,t+d),src='U')); t=min(u1,t+d)
+                added.append(('tail',tail))
+        # overshoot: words added by other passes (not decoded) that lie outside the heard run
+        drop=[w for w in inside if w.get('src','q') in ('W','E','D') and not (r0<=w['g']<=r1) and WORDS[w['g']][0]==sur and w['g']-r1<=4 and r0-w['g']<=4]
+        for w in drop:
+            if w in out: out.remove(w)
+        if added or drop: diag.append(dict(p='U',unit=(round(u0,2),round(u1,2)),run=(WORDS[r0][:3],WORDS[r1][:3],n),added=[(sd,[WORDS[g][:3] for g in gl_]) for sd,gl_ in added],removed=[WORDS[w['g']][:3] for w in drop],whisper=txt[:60]))
+    return sorted(out,key=lambda w:w['start'])
+# ---------------------------------------------------------------- pass G: unexplained sung stretch, by RELATIVE evidence
+G_FILL=dict(min_piece=1.5,z=5.0,z_rep=6.5,prune_z=1.0,ext_z=3.0,max_ext=2,grid_z=2.5,min_n=6,rate_min=1.0,rate_max=14.0,maxlen=8,m=32,min_sub=1.2)
+def pass_G(an,lp,words,diag,k,G=None,dry=False):
+    """A sound stretch that no word covers (>= 1.5 s) next to decoded words.  Candidates = the runs pass B uses (1-8 words continuing the previous word, restarting before it, or ending at / just after
+    the next one); windows = the whole stretch and its prefixes up to every internal pause (the recitation may fill only the first part of it).
+    Pass B's gate is ABSOLUTE (mean log-prob per letter >= -2.8, stricter in long windows) - sung / held recitation scores -3..-5 per letter and is lost, although the right words stand 5-8 sd above random
+    Quran text of the same length in the same window (sequence-level CTC likelihood over all alignments, ctcll.py).  So the candidates are scored RELATIVELY and accepted when
+      * z >= 5   and the run is exactly the CONTINUATION of the previous word (first = prev+1) or the LEAD-IN of the next one (last = next-1)           (structure anchors it)
+      * z >= 6.5 and the run is a REPEAT of the opening of the next chain (ends at next .. next+3, starts at or before next): the reciter sang the phrase before continuing;
+    and the words are not decoded right before / after it (no duplicate)."""
+    import ctcll as CL
+    G=G or G_FILL; vf=an['vf']; out=sorted(words,key=lambda w:w['start']); rows=[]
+    lpfull=an.get('lpraw',lp)
+    for it in range(4):
+        cov=covered(out); pieces=free_pieces(vf.units(0.25),cov,G['min_piece']); added=False
+        for (a,b) in pieces:
+            prev=[w for w in out if w['end']<=a+0.5 and WORDS[w['g']][0]>0]; nxt=[w for w in out if w['start']>=b-0.5 and WORDS[w['g']][0]>0]
+            pg=prev[-1]['g'] if prev else None; ng=nxt[0]['g'] if nxt else None
+            starts=set(); anc=[]
+            if pg is not None: starts|=set(range(pg-7,pg+2)); anc.append(pg+1)
+            if ng is not None: starts|=set(range(ng-8,ng+3)); anc.append(ng-1)
+            if not starts: continue
+            def eval_windows(wins_):
+                best_=None; zwhole=None
+                for (wa,wb) in wins_:
+                    f0=max(0,int((wa-0.1)/FR)); lpw=lpfull[f0:min(len(lpfull),int((wb+0.1)/FR)+1)]; T=len(lpw)*FR
+                    if len(lpw)<10: continue
+                    cands=[]
+                    for s0 in sorted(starts):
+                        for Ln in range(1,G['maxlen']+1):
+                            ws=run_words(s0,Ln)
+                            if ws is None: break
+                            cont=pg is not None and ws[0]==pg+1; lead=ng is not None and ws[-1]==ng-1; rep=ng is not None and ws[0]<=ng<=ws[-1]<=ng+1
+                            kind='cont' if cont else ('lead' if lead else ('repeat' if rep else None))
+                            if kind is None: continue                  # only structurally anchored candidates are scored at all
+                            toks,cnt=run_tokens(ws)
+                            if 3<=len(toks)<=int(22*T)+3: cands.append((ws,toks,kind))
+                    if not cands: continue
+                    lls=CL.ll_batch(lpw,[t for _,t,_ in cands]); nullc={}
+                    for i_,(ws,toks,kind) in enumerate(cands):
+                        n=len(toks); nb=max(4,int(round(n/2.0))*2)
+                        if nb not in nullc: nullc[nb]=CL.null_stats(lpw,nb,G['m'])
+                        mu,sd=nullc[nb]; z_=float((lls[i_]/n-mu)/max(sd,0.05)); need=G['z_rep'] if kind=='repeat' else G['z']
+                        if (wa,wb)==wins_[0] and (zwhole is None or z_>zwhole): zwhole=z_
+                        c_=dict(z=z_,ws=ws,toks=toks,kind=kind,win=(wa,wb),need=need,ok=z_>=need)
+                        if best_ is None or (c_['ok'],z_)>(best_['ok'],best_['z']): best_=c_          # among the hypotheses that pass their OWN threshold the strongest z wins (z-need would favour the kind with the lower bar)
+                return best_,zwhole
+            L_=b-a; best_all,zwhole=eval_windows([(a,b)])
+            if L_>=G['min_sub']+0.6 and zwhole is not None and zwhole>=G['grid_z']:      # something real inside: look for the part of the stretch it fills (prefix / suffix windows on a 0.5-s grid)
+                grid=[round(a+G['min_sub']+0.5*i,2) for i in range(int((L_-G['min_sub'])/0.5)+1) if a+G['min_sub']+0.5*i<=b-0.3]
+                b2,_=eval_windows([(a,e) for e in grid]+[(round(b-(e-a),2),b) for e in grid])
+                if b2 is not None and (best_all is None or (b2['ok'],b2['z'])>(best_all['ok'],best_all['z'])): best_all=b2
+            if best_all is None: continue
+            ws=list(best_all['ws']); toks=best_all['toks']; zb=best_all['z']; wa,wb=best_all['win']
+            # Edge words are judged by RELATIVE evidence too (the lesson of pass B's absolute gate): an edge word stays when APPENDING its true letters beats appending random Quran letters at the same edge
+            # (ctcll.append_z: zapp >= prune_z); an edge word that does not (e.g. the opening of the next verse after a repeat: zapp -0.5) is dropped, and the hypothesis is EXTENDED by its next
+            # Quran word(s) as long as the same test is clearly passed (zapp >= ext_z: a sung stretch holds two sibling words 'mutasaddiqin mutasaddiqat' but the best single-run z cannot tell 1 word from 2).
+            if not dry:
+                f0_=max(0,int((wa-0.1)/FR)); lpw_=lpfull[f0_:min(len(lpfull),int((wb+0.1)/FR)+1)]; kind_=best_all['kind']
+                zapp_of=lambda base_ws,add_g,side_: zapp_edge(lpw_,base_ws,add_g,side_)
+                while len(ws)>1:
+                    z_last=zapp_of(ws[:-1],ws[-1],'tail'); z_first=zapp_of(ws[1:],ws[0],'head')
+                    if z_last<G['prune_z'] and z_last<=z_first: ws=ws[:-1]
+                    elif z_first<G['prune_z']: ws=ws[1:]
+                    else: break
+                if kind_!='lead':
+                    for _ in range(G['max_ext']):
+                        g_=ws[-1]+1
+                        if (kind_=='repeat' and ng is not None and g_>ng+1) or g_>=NQ or WORDS[g_][0]!=WORDS[ws[-1]][0] or len(ws)>=G['maxlen']+G['max_ext']: break
+                        if len(PB.word_letters(g_))+len(run_tokens(ws)[0])>int(22*(wb-wa))+3: break
+                        if zapp_of(ws,g_,'tail')>=G['ext_z']: ws=ws+[g_]
+                        else: break
+                toks,_=run_tokens(ws)
+            rate=len(toks)/max(0.3,wb-wa)
+            row=dict(video=k[:8],piece=(round(a,2),round(b,2)),win=(round(wa,2),round(wb,2)),words=[WORDS[g][:3] for g in ws],n=len(toks),z=round(zb,2),kind=best_all['kind'],rate=round(rate,1))
+            rows.append(row)
+            if dry or zb<best_all['need'] or len(toks)<G['min_n'] or not (G['rate_min']<=rate<=G['rate_max']): continue
+            dup=False
+            for g in ws:
+                if best_all['kind']=='repeat': break              # a repeat is a duplicate by definition; the pause structure decides below
+                pv=[w['end'] for w in out if w['g']==g and w['end']<=wa+0.2 and wa-w['end']<8.0]
+                if pv and not vf.pauses_in(max(pv)-0.1,wa+0.25,0.2): dup=True; break
+                nx=[w['start'] for w in out if w['g']==g and w['start']>=wb-0.2 and w['start']-wb<8.0]
+                if nx and not vf.pauses_in(wb-0.25,min(nx)+0.1,0.2): dup=True; break
+            if dup: continue
+            if best_all['kind']=='repeat':                    # the repeat must be separated from the next chain by a pause or a long gap, not touch it
+                nstart=nxt[0]['start']
+                if nstart-wb<0.3 and not vf.pauses_in(wb-0.1,nstart,0.12): continue
+            best=best_run(lp if lpfull is lp else lpfull,wa-0.1,wb+0.1,None,fixed=[(ws,0)],gate_z=-99,gate_s=-99,long_rules=False)
+            if not best: continue
+            tw=times_from(best)
+            for g,s_,e_ in tw: out.append(dict(g=g,start=max(s_,wa-0.1),end=max(min(e_,wb+0.1),s_+0.06),src='G'))
+            diag.append(dict(p='G',unit=(round(wa,2),round(wb,2)),added=[(best_all['kind'],[WORDS[g][:3] for g in ws])],removed=[],whisper='',z=round(zb,1)))
+            out.sort(key=lambda w:w['start']); added=True; break
+        if not added: break
+    return rows if dry else out
+# ---------------------------------------------------------------- pass H: head / tail words lost by the decode, by RELATIVE evidence (edgecomp.py)
+def pass_H(an,lp,words,diag,k,dry=False,wav=None):
+    """A chain of decoded words lost its first / last Quran word(s) when the CTC likelihood of the chain WITH the extra word(s) is not lower per added letter (dll), the relative
+    z rises (dz), the chain itself is well supported, the extra letters get voiced sound of their own and the word is not already decoded next to the chain (edgecomp.py).
+    No Whisper involved, so the result does not depend on the Whisper precision/device.  The extension and the edge words of the chain are re-timed together by a Viterbi alignment of the whole group."""
+    import edgecomp as EC
+    lp=an.get('lpraw',lp)           # the formula regions (isti'adha / basmala) are masked in lpq; an edge word right after one must be judged on the real posteriors
+    wavp=wav or an.get('wav') or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'
+    ut=(lambda a,b: unit_text(k,wavp,a,b)) if (wav or an.get('wav')) else None          # Whisper's text of a voiced stretch (cached: pass U transcribed it already)
+    out=sorted(words,key=lambda w:w['start']); units=an['vf'].units(0.25); cands=EC.candidates(lp,out,units,dry=dry,utext=ut)
+    if dry: return cands
+    if _os.environ.get('QURAN_EDGE_DEBUG')=='1':
+        print('H words',[(WORDS[w['g']][:3],round(w['start'],2),round(w['end'],2),w.get('src')) for w in out if 20<w['start']<27],flush=True)
+        for r in EC.candidates(lp,out,units,dry=True,utext=ut):
+            if r['dll']>-3.5 or 22<r['chain'][0]<23: print('H row',r['side'],r['k'],[WORDS[g][:3] for g in r['add']],r['chain'],'zb',r['zb'],'dz',r['dz'],'dll',r['dll'],'vf',r['vfrac'],r['why'],'win',r['win'],'ze',r['ze'],'spot',[(a_,b_) for g_,a_,b_ in r['added']],flush=True)
+    used=[]
+    for c in sorted(cands,key=lambda c:-c['dll']):
+        ad=[x for x in c['spot'] if x[0] in c['add']]; t0,t1=ad[0][1],ad[-1][2]
+        _dbg=_os.environ.get('QURAN_EDGE_DEBUG')=='1'
+        if _dbg: print('H cand',c['side'],[WORDS[g][:3] for g in c['add']],c['chain'],'ok',c['ok'],c['dll'],c['dz'],flush=True)
+        if any(t0<b and t1>a for a,b in used): continue                                  # two edges never claim the same sound
+        real=sorted([w for w in out if WORDS[w['g']][0]>0],key=lambda w:w['start'])
+        inch=[next((w for w in real if w['g']==g and c['chain'][0]-0.05<=w['start']<=c['chain'][1]+0.05),None) for g in c['base']]
+        if any(w is None for w in inch):
+            if _dbg: print('  skip: base words not found',c['base'],[ (WORDS[w['g']][:3],round(w['start'],2)) for w in real if w['g'] in c['base']])
+            continue
+        rest=[w for w in real if all(w is not x for x in inch)]
+        nxt=min([w['start'] for w in rest if w['start']>=inch[-1]['start']-0.05]+[1e9]); prv=max([w['end'] for w in rest if w['end']<=inch[0]['end']+0.05]+[0.0])
+        new_t={g:(a,max(b,a+0.06)) for g,a,b in c['spot']}
+        # keep the order with the neighbours: the last edge word may not run into the next word, the first not into the previous one
+        gl=[g for g,_,_ in c['spot']]; a_first=new_t[gl[0]][0]; a_last,b_last=new_t[gl[-1]]
+        if b_last>nxt-0.02: b_last=nxt-0.02; new_t[gl[-1]]=(a_last,b_last)
+        if a_first<prv+0.0 or b_last-a_last<0.06:
+            if _dbg: print('  skip: order',a_first,prv,b_last,a_last)
+            continue
+        for w in inch:
+            a,b=new_t[w['g']]; w['start'],w['end']=a,b
+        # a decoded STUB of the added word (<0.3 s, e.g. 0.08 s inside a pause) right next to the extension is the same word badly timed: replace it, do not duplicate it
+        for g in c['add']:
+            stubs=[w for w in out if w['g']==g and all(w is not x for x in inch) and (new_t[g][0]-1.5<=w['end']<=new_t[g][0]+0.3 if c['side']=='head' else new_t[g][1]-0.3<=w['start']<=new_t[g][1]+1.5) and w['end']-w['start']<0.3]
+            for w in stubs: out.remove(w)
+        out.extend(dict(g=g,start=new_t[g][0],end=new_t[g][1],src='H') for g in c['add']); used.append((t0,t1)); out.sort(key=lambda w:w['start'])
+        diag.append(dict(p='H',unit=tuple(c['win']),added=[(c['side'],[WORDS[g][:3] for g in c['add']])],removed=[],whisper='',z=c['ze'],dz=c['dz'],dll=c['dll'],zapp=round(c['zapp'],2),route=c.get('tier'),vf=round(c['vfrac'],2)))
+    return sorted(out,key=lambda w:w['start'])
+# ---------------------------------------------------------------- pass T: word STUBS (a decoded word that has far too little time for its letters)
+T_STUB=dict(per_letter=0.07,frac=0.6,min_letters=4,reach=0.8,min_hold=0.25)
+def pass_T(an,lp,words,diag,k,G=None):
+    """The decoder places a word where its LAST spotted letters are: a sung / held word then keeps a few ms (a 7-letter word of 0.08 s), the rest of its sound is 'unexplained', and a stub that falls into a
+    pause carries no sound at all.  A decoded word with less than frac x per_letter seconds per letter (a 7-letter word under 0.3 s) is therefore given the sound that belongs to it: the voiced stretch it
+    sits in (or, when it lies in a pause, the next voiced stretch within `reach` s), up to the next word, and never past the third emitted letter (letters again = another word).  The need for time is
+    measured by the word's OWN letters (the slowest plausible recitation is 14 letters/s); no word is added or removed, only its time span changes."""
+    import tail as TL
+    G=G or T_STUB; vf=an['vf']; units=vf.units(0.25); pnb=an.get('pnb'); out=sorted(words,key=lambda w:w['start']); real=[w for w in out if WORDS[w['g']][0]>0]; changed=0
+    for i,w in enumerate(real):
+        nl=len(PB.word_letters(w['g'])); d=w['end']-w['start']
+        if nl<G['min_letters'] or d>=G['frac']*G['per_letter']*nl: continue
+        nxt=real[i+1]['start'] if i+1<len(real) else an['dur']
+        if i+1<len(real) and real[i+1]['g']!=w['g']+1 and nxt-w['end']<G['reach']: continue       # a NON-consecutive word follows right away: the sound between is a jump / restart, not this word's hold (the skip guard must stay able to see it)
+        uin=[u for u in units if u[0]-0.02<=w['start'] and w['end']<=u[1]+0.02]
+        if uin: a0=w['end']; u1=uin[0][1]; start=w['start']
+        else:
+            cand=[u for u in units if u[0]>=w['end']-0.05 and u[0]-w['end']<=G['reach'] and u[0]<nxt-0.2]
+            if not cand: continue
+            start=cand[0][0]; a0=start; u1=cand[0][1]
+        e=min(u1,nxt-0.05)
+        if pnb is not None and e>a0:
+            sp=TL.spikes(pnb,int(a0/0.02),int(e/0.02)+1)
+            if len(sp)/max(e-a0,0.2)>TL.LET_MAX and len(sp)>4: e=min(e,sp[2]*0.02)
+        if e-max(a0,start)<G['min_hold'] or e<=w['end']+0.05: continue
+        diag.append(dict(p='T',unit=(round(start,2),round(e,2)),added=[('stub',[WORDS[w['g']][:3]])],removed=[],whisper='',was=(round(w['start'],2),round(w['end'],2))))
+        w['start']=start; w['end']=e; changed+=1
+    return out
+# ---------------------------------------------------------------- pass C: structure before a recitation start (RC5, RC6)
+LETTER_NAMES={'ا':'ألف','ل':'لام','م':'ميم','ر':'را','ص':'صاد','ك':'كاف','ه':'ها','ي':'يا','ع':'عين','ط':'طا','س':'سين','ح':'حا','ق':'قاف','ن':'نون'}
+MUQATTAAT=[(2,1),(3,1),(7,1),(10,1),(11,1),(12,1),(13,1),(14,1),(15,1),(19,1),(20,1),(26,1),(27,1),(28,1),(29,1),(30,1),(31,1),(32,1),(36,1),(38,1),(40,1),(41,1),(42,1),(42,2),(43,1),(44,1),(45,1),(46,1),(50,1),(68,1)]
+def _letter_word_set():
+    S=set()
+    for (s,a) in MUQATTAAT:
+        u=Q[str(s)]['verses'][a-1]['words'][0]['u']; base=[c for c in u if unicodedata.category(c).startswith('L')]
+        if base and all(c in LETTER_NAMES for c in base): S.add(VERSE_START[(s,a)])
+    return S
+LETTER_WORDS=_letter_word_set()
+def letter_variants(g):
+    s,a,i=WORDS[g]; u=Q[str(s)]['verses'][a-1]['words'][i-1]['u']; base=[c for c in u if unicodedata.category(c).startswith('L')]
+    vs=[' '.join(LETTER_NAMES[c] for c in base),''.join(base),' '.join(base)]
+    if base==['ي','س']: vs.append('ياسين')
+    return vs
+def text_tokens(s):
+    return np.array([C.VOCAB[c] for c in s if c in C.VOCAB and unicodedata.category(c).startswith('L')],np.int32)
+def _spot_win(lp,t0,t1,toks):
+    f0=max(0,int(t0/FR)); f1=min(len(lp),int(t1/FR)+1); lpw=lp[f0:f1]
+    if len(toks)<2 or len(lpw)<len(toks): return None
+    sc,fr=PB.spot(lpw,toks); mu,sd=PB.null_stats(lpw,len(toks),24); return (sc-mu)/max(sd,0.25),sc,fr,f0
+def _formula_words(name,fr,f0,ftxt):
+    g0,nb=R.FORM_IDS[name]; cnt=[len(text_tokens(w)) for w in ftxt]; i0=0; out=[]
+    for wi in range(nb):
+        c=cnt[wi]
+        if c==0: continue
+        ts=(f0+fr[i0])*FR; te=(f0+fr[i0+c-1])*FR+0.06; i0+=c; out.append(dict(g=g0+wi,start=ts,end=max(te,ts+0.06),src='C'))
+    return out
+def _formula_by_whisper(k,wav,lp,us,name,diag):
+    """a unit whose own Whisper transcript matches the formula text (>=70 % of the formula letters, >=70 % of Whisper's letters) is that formula; timing from the CTC probe if it confirms (z>=1.5), else spread over the unit"""
+    import difflib,fuzzy as FZ
+    ftxt=FORMULA_TEXT[name]; fl=[int(t) for t in text_tokens(' '.join(ftxt))]
+    for (u0,u1) in reversed(us):
+        if u1-u0<1.5: continue
+        wl=[int(t) for t in FZ.letters_of_text(unit_text(k,wav,u0,u1).split())]
+        if len(wl)<8: continue
+        sm=difflib.SequenceMatcher(None,fl,wl,autojunk=False); m=sum(b.size for b in sm.get_matching_blocks())
+        if m/len(fl)>=0.7 and m/len(wl)>=0.7:
+            r=_spot_win(lp,u0,u1,text_tokens(' '.join(ftxt)))
+            if r and r[0]>=1.5 and r[1]>=-6.0: z,sc,fr,f0=r; fw=_formula_words(name,fr,f0,ftxt); mode='probe'
+            else:
+                cnt=[len(text_tokens(w)) for w in ftxt]; g0,nb=R.FORM_IDS[name]; tot=sum(cnt); t=u0+0.1; span=(u1-u0)-0.2; fw=[]
+                for wi,c in enumerate(cnt):
+                    d=span*c/tot; fw.append(dict(g=g0+wi,start=t,end=t+d,src='C')); t+=d
+                mode='interp'
+            diag.append(dict(p='C',formula=name,mode='whisper-'+mode,unit=(round(u0,2),round(u1,2)),t=round(fw[0]['start'],2)))
+            return fw,(u0,u1)
+    return None,None
+def pass_C(an,lp,words,diag,k=None,wav=None):
+    """for every recitation start (a substantive span that begins >=3 s after the previous one) explain the sound before it
+    from the back: letter-name opening -> basmala -> isti'adha, each accepted only on probe evidence (or, for the letter-name,
+    a structural fallback: the single sound unit right before the verse)"""
+    vf=an['vf']; units=vf.units(0.25); out=list(words)
+    spans=regroup(words); subs=[sp for sp in spans if WORDS[sp['words'][0]['g']][0]>0 and len(sp['words'])>=3]
+    prev_end=0.0; removed=set()
+    forms=[sp for sp in spans if sp.get('formula')]
+    for S in subs:
+        t_s=S['words'][0]['start']
+        if t_s-prev_end<3.0 and prev_end>0: prev_end=S['words'][-1]['end']; continue
+        s,a,i=WORDS[S['words'][0]['g']]
+        region0=max(prev_end,t_s-45.0); have={sp['formula'] for sp in forms if region0-0.5<=sp['words'][0]['start']<t_s}
+        junk=lambda w: w['end']>region0 and w['start']<t_s-0.05 and WORDS[w['g']][0]>0 and not any(w is x or (w['g']==x['g'] and abs(w['start']-x['start'])<1e-6) for sp in subs for x in sp['words'])
+        # sound units in the region that are not substantive words and not formulas already found
+        fcov=[(sp['words'][0]['start']-0.1,sp['words'][-1]['end']+0.1) for sp in forms if region0-0.5<=sp['words'][0]['start']<t_s]
+        us=[(u0,u1) for (u0,u1) in units if u1>region0+0.2 and u1<=t_s+0.1 and not (u0<=t_s+0.05<=u1+0.1) and not any(f0<=(u0+u1)/2<=f1 for f0,f1 in fcov)]   # not the verse's own unit
+        if not us: prev_end=S['words'][-1]['end']; continue
+        consumed_to=len(us)          # units us[:consumed_to] still unexplained
+        # (1) letter-name opening right before the verse
+        target=None
+        if a>=2 and VERSE_START[(s,a-1)] in LETTER_WORDS and len(Q[str(s)]['verses'][a-2]['words'])==1 and i<=2: target=VERSE_START[(s,a-1)]
+        elif a==1 and i==2 and VERSE_START[(s,1)] in LETTER_WORDS: target=VERSE_START[(s,1)]
+        if target is not None and not any(w['g']==target and region0<=w['start']<t_s for w in out):
+            u0,u1=us[-1]
+            # the verse's own unit may start before t_s: letters unit = last unit that ends before t_s-0.05
+            cand=[u for u in us if u[1]<=t_s+0.1]
+            if cand: u0,u1=cand[-1]; consumed_to=us.index(cand[-1])
+            if u1-u0>=0.5:
+                best=None
+                for v in letter_variants(target):
+                    r=_spot_win(lp,u0,u1,text_tokens(v))
+                    if r and (best is None or r[0]>best[0][0]): best=(r,v)
+                if best and best[0][0]>=2.5 and best[0][1]>=-4.0:
+                    (z,sc,fr,f0),v=best; ts=(f0+fr[0])*FR; te=(f0+fr[-1])*FR+0.1
+                    out.append(dict(g=target,start=min(ts,u0+0.05) if ts-u0<1.0 else ts,end=max(te,ts+0.3),src='C1')); diag.append(dict(p='C1',word=WORDS[target][:3],variant=v,z=round(z,1),score=round(sc,2),t=round(ts,2),mode='probe'))
+                    us=us[:consumed_to]
+                elif u1-u0<=6.0 and t_s-u1<=1.7 and (best is None or best[0][0]>=0.0):
+                    out.append(dict(g=target,start=u0+0.05,end=u1-0.05,src='C1')); diag.append(dict(p='C1',word=WORDS[target][:3],z=round(best[0][0],1) if best else None,t=round(u0,2),mode='structural'))
+                    us=us[:consumed_to]
+        # (2) basmala (not for surah 9; 1:1 is itself the basmala)
+        if 'basmala' not in have and s not in (9,) and not (s==1 and a==1) and us:
+            ftxt=FORMULA_TEXT['basmala']; toks=text_tokens(' '.join(ftxt)); best=None
+            for k0 in range(len(us)):
+                w0=us[k0][0]; w1=us[-1][1]
+                if w1-w0<1.5 or w1-w0>25: continue
+                r=_spot_win(lp,w0,w1,toks)
+                if r and r[1]>=-5.5 and r[0]>=5.0 and (best is None or r[0]>best[0][0]): best=(r,k0,w0,w1)
+            if not best and k is not None:
+                fw,uu=_formula_by_whisper(k,wav,lp,us,'basmala',diag)
+                if fw: out+=fw; us=[u for u in us if u!=uu]
+            if best:
+                (z,sc,fr,f0),k0,w0,w1=best; fw=_formula_words('basmala',fr,f0,ftxt); out+=fw
+                diag.append(dict(p='C2',formula='basmala',z=round(z,1),score=round(sc,2),t=round(fw[0]['start'],2)))
+                for w in list(out):
+                    if WORDS[w['g']][0]>0 and w['src']!='C1' and w0-0.2<=w['start']<=w1 and not any(w is x for sp in subs for x in sp['words']): out.remove(w)
+                us=us[:k0]
+        # (3) isti'adha at the very start of the region
+        if 'istiadha' not in have and us:
+            ftxt=FORMULA_TEXT['istiadha']; toks=text_tokens(' '.join(ftxt)); best=None
+            for k0 in range(len(us)):
+              for k1 in range(len(us),k0,-1):
+                w0=us[k0][0]; w1=us[k1-1][1]
+                if w1-w0<1.5 or w1-w0>25: continue
+                r=_spot_win(lp,w0,w1,toks)
+                if r and r[1]>=-5.5 and r[0]>=5.0 and (best is None or r[0]>best[0][0]): best=(r,k1,w0,w1)
+            if best:
+                (z,sc,fr,f0),k1,w0,w1=best; fw=_formula_words('istiadha',fr,f0,ftxt); out+=fw
+                diag.append(dict(p='C3',formula='istiadha',z=round(z,1),score=round(sc,2),t=round(fw[0]['start'],2)))
+                for w in list(out):
+                    if WORDS[w['g']][0]>0 and w['src']!='C1' and w0-0.2<=w['start']<=w1 and not any(w is x for sp in subs for x in sp['words']): out.remove(w)
+        prev_end=S['words'][-1]['end']
+    return sorted(out,key=lambda w:w['start'])
+# ---------------------------------------------------------------- pass A (optional): long held word with a re-articulation dip
+def pass_A(an,words,diag,min_len=1.8,min_dip=0.12,min_depth=18.0):
+    """a held word (>=min_len s) whose sound is interrupted by a clear dip is sounded in two parts: two occurrences of the word
+    (the same convention the editors use when they break inside a long elongation and show the word in both captions)"""
+    vf=an['vf']; out=[]
+    for w in words:
+        if WORDS[w['g']][0]<=0 or w['end']-w['start']<min_len: out.append(w); continue
+        ps=[p for p in vf.pauses_in(w['start']+0.4,w['end']-0.3,min_dip) if p['depth']>=min_depth]
+        if not ps: out.append(w); continue
+        p=max(ps,key=lambda q:q['dur']*q['depth'])
+        out.append(dict(w,end=p['t0'])); out.append(dict(w,start=p['t1'],src='A'))
+        diag.append(dict(p='A',word=WORDS[w['g']][:3],t=(round(p['t0'],2),round(p['t1'],2))))
+    return sorted(out,key=lambda w:w['start'])
+# ---------------------------------------------------------------- pass D: arbitration of short wrong-verse stretches
+def pass_D(an,lp,words,diag):
+    """A short stretch that jumps back (no pause before it) and is followed by a forward jump over missing words is, a priori,
+    far more likely to be the missing words (verse continuation) than a repeat: compare the stretch with every suffix of the
+    skipped words and accept the continuation unless the back-jump is clearly (>1 z) better supported."""
+    vf=an['vf']; spans=regroup(words); out=list(words); drop=set()
+    def sc(lpw,ws_):
+        toks,cnt=run_tokens(ws_)
+        if len(toks)<2 or len(lpw)<len(toks): return -9.0,-99.0,None
+        s_,fr=PB.spot(lpw,toks); mu,sd=PB.null_stats(lpw,len(toks),24); return (s_-mu)/max(sd,0.25),s_,(fr,cnt)
+    for si in range(1,len(spans)-1):
+        ws=spans[si]['words']
+        if len(ws)>3 or WORDS[ws[0]['g']][0]<=0: continue
+        pv=spans[si-1]['words'][-1]; nx=spans[si+1]['words'][0]
+        if WORDS[pv['g']][0]<=0 or WORDS[nx['g']][0]<=0: continue
+        if not (ws[0]['g']<=pv['g'] and nx['g']>pv['g']+1): continue
+        if vf.pauses_in(pv['end'],ws[0]['start'],0.25): continue                 # after a pause a repeat is plausible: keep
+        miss=list(range(pv['g']+1,nx['g']))
+        if not (1<=len(miss)<=8) or run_words(miss[0],len(miss)) is None: continue
+        t0=ws[0]['start']-0.1; t1=ws[-1]['end']+0.1
+        if t0-pv['end']>3.0 or nx['start']-t1>3.0: continue
+        f0=max(0,int(t0/FR)); f1=min(len(lp),int(t1/FR)+1); lpw=lp[f0:f1]
+        z0,s0,_=sc(lpw,[w['g'] for w in ws]); best=None
+        for L in range(1,len(miss)+1):                                            # suffixes: the words right before the next span
+            z1,s1,info=sc(lpw,miss[-L:])
+            if s1>=GATE_S and z1>=GATE_Z_PRIOR and (best is None or z1>best[0]): best=(z1,s1,info,miss[-L:])
+        if best:                                   # strong structural prior: pauseless back-jump vs verse continuation
+            z1,s1,(fr,cnt),run=best; i=0
+            for g,c in zip(run,cnt):
+                if c==0: continue
+                a_=(f0+fr[i])*FR; b_=(f0+fr[i+c-1])*FR+0.06; i+=c; out.append(dict(g=g,start=a_,end=max(b_,a_+0.06),src='D'))
+            for w in ws: drop.add((w['g'],round(w['start'],3)))
+            diag.append(dict(p='D',replaced=[WORDS[w['g']][:3] for w in ws],by=[WORDS[g][:3] for g in run],z0=round(z0,1),z1=round(z1,1),t=round(t0,2)))
+    out=[w for w in out if (w['g'],round(w['start'],3)) not in drop]
+    return sorted(out,key=lambda w:w['start'])
+# ---------------------------------------------------------------- basmala that is really a verse (same rule as v1)
+def convert_basmala(spans):
+    for i,sp in enumerate(spans):
+        if WORDS[sp['words'][0]['g']][0]!=0: continue
+        nxt=spans[i+1] if i+1<len(spans) else None; prv=spans[i-1] if i>0 else None; base=None
+        if nxt and WORDS[nxt['words'][0]['g']][:3]==(1,2,1) and nxt['words'][0]['start']-sp['words'][-1]['end']<4.0: base=VERSE_START[(1,1)]
+        elif prv and prv['words'][-1]['g']==VERSE_START[(27,30)]+3 and sp['words'][0]['start']-prv['words'][-1]['end']<1.5: base=VERSE_START[(27,30)]+4
+        if base is not None:
+            for j,w in enumerate(sp['words']): w['g']=base+j; w['id']=WORDS[base+j]
+            sp['qw0']=base; sp['qw1']=base+len(sp['words'])-1; sp.pop('formula',None)
+    return spans
+# ---------------------------------------------------------------- entry point
+def repair(an,k,passes=None,wav=None):
+    P=dict(PASSES); P.update(passes or {})
+    lp=an['lpq'] if 'lpq' in an else np.load(f'/home/ubuntu/quran_exp/engine1-fork/work/ctc/{k}.npy').astype(np.float32)
+    diag=[]; words=cap_holds(clamp_pauses(flat(an),an['vf']))
+    TR=[] if os.environ.get('QURAN_TRACE') else None                      # opt-in: word list after every pass (stability analysis: where does a perturbed run first diverge?)
+    def T(name,w):
+        if TR is not None: TR.append((name,sorted((x['g'],round(x['start'],2),round(x['end'],2),x.get('src','q')) for x in w)))
+    T('decode',words)
+    if P['D']: words=pass_D(an,lp,words,diag); T('D',words)
+    if P['B']: words=pass_B(dict(an,spans=regroup(words)),lp,diag); T('B',words)
+    if P['W']: words=pass_W(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('W',words)
+    if P['U']:
+        words=pass_U(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('U',words)
+        words=pass_S(an,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('S',words)
+        words=pass_O(an,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('O',words)
+        words=pass_R(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('R',words)
+        if _os.environ.get('QURAN_PASS_G','1')=='1': words=pass_G(an,lp,words,diag,k); T('G',words)      # sung stretches by relative evidence
+    if P['E']: words=pass_E(an,lp,words,diag); T('E',words)
+    if P['C']: words=pass_C(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('C',words)
+    if P['A']: words=pass_A(an,words,diag); T('A',words)
+    if P['U']: words=pass_K(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('K',words)     # last: only skips that no evidence-based pass could fill
+    import edgecomp as _EC
+    if _EC.ON: words=pass_H(an,lp,words,diag,k,wav=wav); T('H',words)      # head/tail words by relative evidence (needs no Whisper)
+    if _os.environ.get('QURAN_PASS_T','1')=='1': words=pass_T(an,lp,words,diag,k); T('T',words)      # stubs get their own sound
+    words=clamp_pauses(words,an['vf']); T('clamp',words)        # invariant must also hold for words added by the passes (interpolated/probed)
+    if TR is not None: an['trace']=TR
+    spans=regroup(words)
+    # a decoded single word that lasts <80 ms and is not part of a chain is a decoder artefact, not recitation
+    spans=[sp for sp in spans if not (len(sp['words'])==1 and sp['words'][0]['end']-sp['words'][0]['start']<0.08 and not sp.get('formula'))]
+    an['spans']=convert_basmala(spans); an['diag']=diag
+    return an

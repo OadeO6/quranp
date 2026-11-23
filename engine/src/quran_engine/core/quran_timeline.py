@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""quran_timeline: audio/video of (possibly partial) Quran recitation -> JSON of translation phrases with timings (CPU only).
+
+usage: python quran_timeline.py INPUT [-o OUT.json] [--preview PREVIEW.mp4]
+"""
+import sys,os,json,time,argparse,subprocess,tempfile,warnings
+warnings.filterwarnings('ignore')
+ROOT=os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0,ROOT+'/tools')
+import numpy as np
+def log(*a): print(*a,file=sys.stderr,flush=True)
+LAST_EXTRACT=[None]
+def extract_wav(src,wav):
+    """16 kHz mono wav of the input.  Self-checking and version-independent (tools/audio_extract.py: same samples as the ffmpeg-6.1.1 baseline; a decode whose length contradicts the
+    file's own edit list is re-extracted; info incl. warnings is kept in LAST_EXTRACT[0])"""
+    import audio_extract as AE
+    LAST_EXTRACT[0]=AE.extract(src,wav); return LAST_EXTRACT[0]
+_CTC=[None]; _EAGER=[None]
+def get_ctc_model():
+    """the acoustic model is loaded ONCE per process and kept (a service reuses it for every request)"""
+    if _CTC[0] is None:
+        from transformers import Wav2Vec2ForCTC
+        _CTC[0]=_EAGER[0]=Wav2Vec2ForCTC.from_pretrained(ROOT+'/data/models/w2v-quran-large').eval()
+        if os.environ.get('QURAN_CTC_DEVICE','cpu')!='cpu': _CTC[0]=_EAGER[0]=_EAGER[0].to(os.environ['QURAN_CTC_DEVICE'])     # e.g. 'cuda' (GPU backend, plain fp32; default cpu)
+        if os.environ.get('QURAN_CTC_ACCEL') in ('compile','compile_freeze'):   # torch.compile with a dynamic time axis: ONE compile (~1-2 min, cached on disk in work/inductor_cache) serves every window length; -18 % acoustic time, output identical on all 101 samples. ON in the service worker (quran_worker.py), OFF for the one-shot CLI. Needs a C++ compiler; if it fails at run time ctc_logprobs falls back to the plain model.
+            os.environ.setdefault('TORCHINDUCTOR_CACHE_DIR',ROOT+'/work/inductor_cache'); os.environ.setdefault('TORCHINDUCTOR_COMPILE_THREADS','1')
+            import torch
+            if os.environ['QURAN_CTC_ACCEL']=='compile_freeze': import torch._inductor.config as _ic; _ic.freezing=True    # constant-folds / pre-packs the weights
+            _CTC[0]=torch.compile(_CTC[0],dynamic=True)
+        if os.environ.get('QURAN_CTC_QUANT')=='int8':      # EXPERIMENT (default off): dynamic int8 weights for the Linear layers
+            import torch; torch.backends.quantized.engine=os.environ.get('QURAN_QENGINE','onednn')
+            _CTC[0]=torch.quantization.quantize_dynamic(_CTC[0],{torch.nn.Linear},dtype=torch.qint8)
+    return _CTC[0]
+def ctc_logprobs(wav,threads=None):
+    import torch,soundfile as sf,threads as TH
+    torch.set_num_threads(threads or TH.default_threads())
+    m=get_ctc_model()
+    a,sr=sf.read(wav,dtype='float32'); n=len(a)
+    WIN=float(os.environ.get('QURAN_CTC_WIN','40')); HOP=float(os.environ.get('QURAN_CTC_HOP','36')); TRIM=float(os.environ.get('QURAN_CTC_TRIM','2'))   # EXPERIMENT knobs, defaults = the shipped values
+    win=int(WIN*sr); hop=int(HOP*sr)
+    starts=list(range(0,max(1,n-4*sr),hop)) if n>win else [0]
+    parts=[]
+    for s in starts:
+        seg=a[s:s+win]; x=(seg-seg.mean())/(seg.std()+1e-7)
+        try:
+            with torch.inference_mode(): lg=torch.log_softmax(m(torch.from_numpy(x)[None].to(_EAGER[0].device)).logits[0],-1).cpu().numpy()
+        except Exception as e:
+            if _CTC[0] is _EAGER[0]: raise
+            log(f'compiled acoustic model failed ({type(e).__name__}: {str(e)[:120]}); falling back to the plain model'); _CTC[0]=m=_EAGER[0]
+            with torch.inference_mode(): lg=torch.log_softmax(m(torch.from_numpy(x)[None].to(_EAGER[0].device)).logits[0],-1).cpu().numpy()
+        parts.append((s/sr,lg))
+    fr=0.02; total=int(np.ceil(n/sr/fr)); full=np.zeros((total,parts[0][1].shape[1]),np.float32)
+    for j,(t,lg) in enumerate(parts):
+        f0=int(round(t/fr)); f1=f0+len(lg)
+        lo=f0 if j==0 else f0+int(TRIM/fr); hi=f1 if j==len(parts)-1 else f1-int(TRIM/fr)
+        lo=max(lo,0); hi=min(hi,total); full[lo:hi]=lg[lo-f0:hi-f0]
+    return full
+def run_v1(src,out_json=None,preview=None):
+    import analyze_video as AV,boundary_data as BD,phrases as PH,qjson as QJ,model as MD
+    T0=time.time(); name=os.path.basename(src)
+    with tempfile.TemporaryDirectory() as td:
+        wav=td+'/a.wav'; extract_wav(src,wav); t1=time.time(); log(f"audio extracted ({t1-T0:.1f}s)")
+        lp=ctc_logprobs(wav); t2=time.time(); log(f"acoustic model ({t2-t1:.1f}s)")
+        an=AV.analyze_core(lp,wav,name); t3=time.time(); log(f"decoding/alignment ({t3-t2:.1f}s)")
+        seq=BD.seq_of(an); probs=MD.predict(an,seq) if len(seq) else np.zeros(0)
+        ph=PH.segment(seq,probs)
+        J=QJ.build(name,an,ph,video_name=name)
+    log(f"total {time.time()-T0:.1f}s for {an['dur']:.1f}s of audio; recitation {J['summary']['recitation_percent']}%")
+    if out_json: json.dump(J,open(out_json,'w'),ensure_ascii=False,indent=1)
+    if preview:
+        import render_preview as RP; RP.render(src,out_json,preview); log("preview:",preview)
+    return J
+def run(src,out_json=None,preview=None):
+    import pipeline2 as P2
+    return P2.run(src,out_json,preview)
+if __name__=="__main__":
+    ap=argparse.ArgumentParser(); ap.add_argument('input'); ap.add_argument('-o','--output'); ap.add_argument('--preview')
+    a=ap.parse_args(); out=a.output or os.path.splitext(a.input)[0]+'.quran.json'
+    J=run(a.input,out,a.preview); print(out)
