@@ -20,7 +20,9 @@ P=dict(back=2.5,fwd=2.5,chain_gap=1.5,base_words=5,max_head=3,max_tail=4,zb_min=
        #       after a pause 66 % of captions start at the verse's word 1, 0 % at word 2, 1 % at word 3, 2 % at word 4; 59 % end at the verse's last word, 1 % one word before it.  A chain that begins at word 2 is
        #       almost never a deliberate start: its first word was lost.
        #   E3  weak CTC + Whisper:            dll >= -5 and zapp >= 1.5 and Whisper's text of the voiced stretch contains the word beyond the chain (ratio >= 0.7)  -> decoy accepted 3.0 %
-       e1_dll=-3.0,e1_zapp=3.0,e2_dll=-1.0,e2_dz=1.5,e3_dll=-5.0,e3_zapp=1.5,e3_wr=0.7)    # the sound under every accepted word must be voiced, long enough per letter, not squeezed, not a duplicate
+       e1_dll=-3.0,e1_zapp=3.0,e2_dll=-1.0,e2_dz=1.5,e3_dll=-5.0,e3_zapp=1.5,e3_wr=0.7,
+       # E4 = the independent model as a SCORER (tools/wscore.py): Whisper's teacher-forced log P(word | audio, context) must rank the word 1st among LENGTH-MATCHED random words and clear a margin / floor (thresholds: tools/edge_calib_w.py)
+       e4_dll=-15.0,e4_margin=2.0,e4_floor=-12.0,e4_floor2=-16.0,e4_filler=3.0,e4_G=float(__import__('os').environ.get('QURAN_E4_G','4.0')),e4_G_hi=12.0)    # the sound under every accepted word must be voiced, long enough per letter, not squeezed, not a duplicate
 def chains(words,gap=None):
     gap=P['chain_gap'] if gap is None else gap; C=[]; cur=[]
     for w in words:
@@ -76,7 +78,7 @@ def whisper_ratio(utext,chain_edge_words,add,side):
     left=q[:max(0,m.b-m.a)] if side=='head' else q[m.b+m.size+(len(cl)-(m.a+m.size)):]
     if len(left)<2: return 0.0
     mm=sum(b.size for b in difflib.SequenceMatcher(None,wl,left,autojunk=False).get_matching_blocks()); return mm/max(1,min(len(wl),len(left)+1))
-def candidates(lp,words,units,dry=False,utext=None):
+def candidates(lp,words,units,dry=False,utext=None,escore=None):
     """words: decoded words (dicts g,start,end,src), real words only. Returns the list of evaluated candidates (best k per chain edge), each with 'ok' and the reason when rejected."""
     A=sorted(words,key=lambda w:w['start']); W=[w for w in A if WORDS[w['g']][0]>0]; C=chains(W); out=[]; T=len(lp)*FR      # A: all words (formula words limit the window too)
     for ch in C:
@@ -107,15 +109,23 @@ def candidates(lp,words,units,dry=False,utext=None):
                 if r['vfrac']<P['voiced_frac']: why.append('unvoiced')
                 if abut: why.append('abut')
                 route=None
-                if not why:
-                    if r['dll']>=P['e1_dll'] and r['zapp']>=P['e1_zapp']: route='E1'
-                    elif verse_boundary(add,side) and r['dll']>=P['e2_dll'] and r['dz']>=P['e2_dz']: route='E2'
-                    elif utext is not None and r['dll']>=P['e3_dll'] and r['zapp']>=P['e3_zapp']:
+                abut_only=(why==['abut'])           # E4 judges the AUDIO with a scorer, not an alignment: the word of a tail simply ends where the voiced stretch ends, so 'abut' is no veto for it (the other sound gates stay)
+                if not why or abut_only:
+                    if abut_only: pass
+                    elif r['dll']>=P['e1_dll'] and r['zapp']>=P['e1_zapp']: route='E1'
+                    if (not abut_only) and route is None and verse_boundary(add,side) and r['dll']>=P['e2_dll'] and r['dz']>=P['e2_dz']: route='E2'
+                    elif (not abut_only) and route is None and utext is not None and r['dll']>=P['e3_dll'] and r['zapp']>=P['e3_zapp']:
                         ue2=[u for u in units if u[0]-0.05<=edge_t<=u[1]+0.05]; ut=utext(ue2[0][0],ue2[0][1]) if ue2 else None
                         wr=whisper_ratio(ut,(base_w[:3] if side=='head' else base_w[-3:]),add,side) if ut else None
                         r['wr']=wr
                         if wr is not None and wr>=P['e3_wr']: route='E3'
-                    if route is None: why.append('evidence')
+                    if route is None and escore is not None and r['dll']>=P['e4_dll'] and kk<=2:        # E4 for one or two missing words (calibrated for K=1 and K=2 by tools/edge_calib_w.py)
+                        es=escore(side,base_w,add,a,b)
+                        if es is not None:
+                            r['e4']=es
+                            if es['rank']==1 and (es['margin']>=P['e4_margin'] or (es.get('G') is not None and es['G']>=P['e4_G_hi'])) and es['logp']>=(P['e4_floor'] if len(add)==1 else P['e4_floor2']) and es['logp']-es['filler']>=P['e4_filler'] and es.get('G') is not None and es['G']>=P['e4_G']: route='E4'
+                    if route is None and not abut_only: why.append('evidence')
+                    if route=='E4' and abut_only: why=[]
                 tier=route or ''
                 row=dict(tier=tier,side=side,k=kk,add=add,base=[w['g'] for w in base_w],win=(round(a,2),round(b,2)),chain=(round(t0,2),round(t1,2)),ok=not why,why=why,**{k_:(round(v,2) if isinstance(v,float) else v) for k_,v in r.items() if k_ not in ('spot','added')},spot=r['spot'],added=r['added'])
                 if not why: best=row

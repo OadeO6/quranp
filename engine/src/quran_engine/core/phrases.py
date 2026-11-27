@@ -1,9 +1,23 @@
 import numpy as np
 LEN_COUNTS={1:10,2:46,3:66,4:72,5:65,6:32,7:17,8:9,9:3,10:2,11:1,12:2,13:1,14:1,15:1,16:1}
 _tot=sum(LEN_COUNTS.values())+20
+import os as _os
+LEN_PRIOR=_os.environ.get('QURAN_LEN_PRIOR','raw')       # 'raw' (default, the editors' histogram) | 'lognormal' (TRIED AND REJECTED, see docs/ISSUES.md Round 7)
+# The editors' length histogram has a flat plateau (3: 66, 4: 72, 5: 65): wherever nothing else discriminates (15 sung words, no pause) the DP chooses between EQUAL options and a few ms of timing noise decide (5000a54a:
+# {5,5,5} -18.737 vs {4,3,4,4} -16.715 nats = a 0.02 tie).  A discretised log-normal fitted to the same histogram (MLE mu=1.37, sigma=0.47; tails and body kept) replaces the plateau by a smooth peak, so ties are broken by
+# a margin (~0.4 nat) that noise does not cross.   RESULT: rejected - the fitted tail is fatter than the histogram (17a2e493 became ONE 11-word 11.7-s caption) and a 1-word cut word is merged into the previous verse's caption.
+_MU,_SG=1.37,0.47
+def _ln_pmf(n):
+    from math import erf,log,sqrt
+    cdf=lambda x:0.5*(1+erf((x-_MU)/(_SG*sqrt(2))))
+    return cdf(log(n+0.5))-(cdf(log(n-0.5)) if n>1 else 0.0)
 def logprior(n):
+    if LEN_PRIOR=='lognormal' and n<=30: return np.log(_ln_pmf(n)*(_tot-20)/_tot+0.5/_tot)
     return np.log((LEN_COUNTS.get(n,0)+0.5)/_tot)
-def segment(seq,p,lam=1.5,max_words=12,max_dur=14.0,hard=None,min_gap_break=2.0,bias=1.0):
+BAD_PHRASE_PEN=40.0
+SEG_EPS=float(_os.environ.get('QURAN_SEG_EPS','0'))      # near-tie tolerance (nats) of the phrase DP: two segmentations within it are a TIE and the one whose last phrase is closer to SEG_MODE words wins (deterministic); 0 = off
+SEG_MODE=float(_os.environ.get('QURAN_SEG_MODE','4'))
+def segment(seq,p,lam=1.5,max_words=12,max_dur=14.0,hard=None,min_gap_break=2.0,bias=1.0,no_break=None,bad_phrase=None):
     """seq: word dicts (start,end,span); p[i]: prob of break after word i (len n-1). returns list of (i,j) inclusive."""
     n=len(seq)
     if n==0: return []
@@ -20,11 +34,13 @@ def segment(seq,p,lam=1.5,max_words=12,max_dur=14.0,hard=None,min_gap_break=2.0,
             if i<j-1 and any(t in hard for t in range(i,j-1)): break   # cannot span a hard break
             if seq[j-1]['end']-seq[i]['start']>max_dur and j-i>1: continue
             if best[i]==NEG: continue
+            pen=-BAD_PHRASE_PEN if (bad_phrase is not None and bad_phrase(i,j)) else 0.0      # a caption whose words ALL lack English of their own would repeat a neighbour's English: a strong PENALTY (never an exclusion: two forced breaks may leave no other phrase)
             interior=cs[j-1]-cs[i]             # gaps i..j-2 are non-breaks
             endb=(lb[j-1] if (j<n and (j-1) not in hard) else 0.0)
             # boundary before this phrase is accounted when previous phrase ended
-            sc=best[i]+interior+endb+lam*logprior(j-i)
-            if sc>best[j]: best[j]=sc; bp[j]=i
+            sc=best[i]+interior+endb+lam*logprior(j-i)+pen
+            if sc>best[j]+SEG_EPS or (SEG_EPS>0 and abs(sc-best[j])<=SEG_EPS and best[j]>NEG and abs((j-i)-SEG_MODE)<abs((j-bp[j])-SEG_MODE)):
+                best[j]=max(sc,best[j]) if SEG_EPS>0 else sc; bp[j]=i
     out=[];j=n
     while j>0:
         i=bp[j]; out.append((i,j-1)); j=i

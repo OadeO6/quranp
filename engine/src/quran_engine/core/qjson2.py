@@ -1,45 +1,98 @@
 """v2 JSON builder: caption timing from the voice-flow layer (pause/sound-end based), repeat flags from real back-jumps.
 (derived from qjson.py; schema unchanged: quran-translation-timeline/1)"""
-import sys,json,numpy as np
+import sys,os,json,numpy as np
 sys.path.insert(0,'/home/ubuntu/quran_exp/engine1-fork/tools')
 from qtext import WORDS,Q,FORMULA_TEXT,VERSE_START
-import sahih_split2 as SS
+import sahih_split2 as SS,translation as TRN
 import boundary_data as BD
 import tail as TL
-STEXT={'basmala':"In the name of Allah, the Entirely Merciful, the Especially Merciful.",'istiadha':"I seek refuge in Allah from Satan, the expelled [from His mercy]."}
+def _stext(nm,tid=None): tr=TRN.get(tid); return tr.basmala if nm=='basmala' else tr.istiadha
 HOLD_MAX=0.6; HOLD_FRAC=0.5
 END_PAUSE_MIN=0.12      # a dip must last this long to count as the end of the sound (caption end)
 def r2(x): return round(float(x),2)
-def phrase_text(ws):
-    """ws: list of seq word dicts (same type). returns (type, parts, ar, en, ayah_end)"""
+def _balance(t,op='[',cl=']'):
+    """a caption that starts / ends INSIDE one of the translator's bracketed insertions ('[i.e., the Qur'an]'; '(…)' in Yusuf Ali / Pickthall / Indonesian) gets the missing bracket with an ellipsis, so no bracket is left dangling"""
+    o,c=t.count(op),t.count(cl)
+    if c>o and cl in t and (t.find(cl)<t.find(op) if op in t else True): t=op+'…'+t
+    if o>c and op in t and (t.rfind(op)>t.rfind(cl)): t=t+'…'+cl
+    return t
+def _bal(t,tid=None):
+    tr=TRN.get(tid); return t if tr.insert==TRN.NO_INSERT else _balance(t,tr.open,tr.close)
+def phrase_text(ws,tid=None):
+    """ws: list of seq word dicts (same type). returns (type, parts, ar, en, ayah_end); en = the text of translation `tid` (default: the primary one)"""
     g0=WORDS[ws[0]['g']]
     if g0[0]<=0:
         nm='istiadha' if g0[0]==-1 else 'basmala'
-        return nm,None,' '.join(FORMULA_TEXT[nm][WORDS[w['g']][2]-1] for w in ws),STEXT[nm],False
+        return nm,None,' '.join(FORMULA_TEXT[nm][WORDS[w['g']][2]-1] for w in ws),_stext(nm,tid),False
     parts=[]
     for w in ws:
         s,a,i=WORDS[w['g']]
         if parts and parts[-1][0]==s and parts[-1][1]==a and parts[-1][3]+1==i: parts[-1][3]=i
         else: parts.append([s,a,i,i])
-    ar=[];en=[]
+    ar=[' '.join(Q[str(s)]['verses'][a-1]['words'][i-1]['u'] for i in range(i0,i1+1)) for s,a,i0,i1 in parts]
+    last=parts[-1]; nk=len(Q[str(last[0])]['verses'][last[1]-1]['words'])
+    return 'verse',parts,' '.join(ar),part_text(parts,tid),last[3]==nk
+def part_text(parts,tid=None):
+    """the text of translation `tid` for the word ranges `parts` [[s,a,i0,i1],...] of one caption, by the monotone alignment of that source"""
+    en=[]
     for s,a,i0,i1 in parts:
-        v=Q[str(s)]['verses'][a-1]
-        ar.append(' '.join(v['words'][i-1]['u'] for i in range(i0,i1+1)))
-        e_=SS.english_for(s,a,i0,i1); lo=i0
+        e_=SS.english_for(s,a,i0,i1,tid); lo=i0
         while not e_.strip() and lo>1:          # crossing alignment (e.g. 'the former creation'): the word has no English of its own -> use the smallest range that has
-            lo-=1; e_=SS.english_for(s,a,lo,i1)
+            lo-=1; e_=SS.english_for(s,a,lo,i1,tid)
         hi=i1; nk_=len(Q[str(s)]['verses'][a-1]['words'])
         while not e_.strip() and hi<nk_:        # first word without own English: extend to the right instead
-            hi+=1; e_=SS.english_for(s,a,i0,hi)
+            hi+=1; e_=SS.english_for(s,a,i0,hi,tid)
         en.append(e_)
-    last=parts[-1]; nk=len(Q[str(last[0])]['verses'][last[1]-1]['words'])
-    return 'verse',parts,' '.join(ar),' '.join(en),last[3]==nk
-def build(k,an,ranges,duration=None,video_name=None):
-    seq=BD.seq_of(an); dur=an['dur'] if duration is None else duration
+    return _bal(' '.join(en),tid)
+def fill_translations(segs,tids):
+    """sets sg['tr'][tid] and sg['en'] (= the primary source) of every segment (type, parts, tr/en already there for formulas): the one place where the text under the Arabic is chosen, used by build() and by retranslate"""
+    for sg in segs:
+        sg['tr']={}
+        for t_ in tids: sg['tr'][t_]=part_text(sg['parts'],t_) if sg['type']=='verse' else _stext(sg['type'],t_)
+    if EN_BLOCKS:
+        for t_ in tids: assign_english_blocks(segs,t_)
+    for sg in segs: sg['en']=sg['tr'][tids[0]]
+EN_BLOCKS=os.environ.get('QURAN_EN_BLOCKS','1')=='1'      # 0 = the monotone alignment only (every source has one: sahih_split2.align_verse_tr)
+def assign_english_blocks(segs,tid=None):
+    """English of every verse caption from ALL the captions of one recitation pass of the verse at once (sahih_split2.split_blocks): the English follows the order of the captions, not of the words inside a caption
+    (the monotone word alignment cut 18:45 'the vegetation of the earth mingles with it' at the wrong places).  A pass = consecutive parts of one verse with increasing words; a repeat (a word <= the previous one)
+    or another verse starts a new pass.  A caption's English is the join of the pieces of its verse parts; anything that comes out empty keeps the old per-range English."""
+    runs=[]; cur=None
+    for si,sg in enumerate(segs):
+        if sg['type']!='verse': cur=None; continue
+        for pi,(s_,a_,i0,i1) in enumerate(sg['parts']):
+            if cur is not None and cur['key']==(s_,a_) and i0>cur['last']: cur['items'].append((si,pi,i0,i1)); cur['last']=i1
+            else: cur=dict(key=(s_,a_),items=[(si,pi,i0,i1)],last=i1); runs.append(cur)
+    piece={}; done={}              # done: the English an identical range got in an earlier pass (a repeat reads exactly like the first time)
+    spans_done={}; default=(tid or TRN.ids()[0])==TRN.DEFAULT       # other sources: the TOKEN SPAN a repeated block got the first time is imposed on later passes (sahih_split2._apply_fixed): its neighbours then take exactly the rest; the default source keeps its reviewed behaviour
+    for r in runs:
+        s_,a_=r['key']
+        try:
+            if default: pcs,used,_=SS.split_blocks_hybrid(s_,a_,[(i0,i1) for _,_,i0,i1 in r['items']],tid=tid); spans=None
+            else:
+                fx={n:spans_done[(s_,a_,i0,i1)] for n,(_,_,i0,i1) in enumerate(r['items']) if (s_,a_,i0,i1) in spans_done}
+                pcs,used,_,spans=SS.split_blocks_hybrid(s_,a_,[(i0,i1) for _,_,i0,i1 in r['items']],tid=tid,fixed=fx or None,want_spans=True)
+        except Exception: continue
+        if used and any(not (pc or '').strip() for pc in pcs): continue          # a pass is adopted whole or not at all: an empty piece would keep the old English of ONE caption next to its neighbours' new English (duplicated seam)
+        for n,((si,pi,i0,i1),pc) in enumerate(zip(r['items'],pcs)):
+            key=(s_,a_,i0,i1)
+            if spans is not None and key not in spans_done: spans_done[key]=spans[n]
+            if key in done: pc=done[key]; used=True
+            else: done[key]=pc if used else None
+            if used and pc is not None: piece[(si,pi)]=pc          # not used -> the monotone alignment stands for this part
+    for si,sg in enumerate(segs):
+        if sg['type']!='verse': continue
+        ps=[piece.get((si,pi)) for pi in range(len(sg['parts']))]
+        if all(p_ is not None and p_.strip() for p_ in ps): sg['tr'][tid]=_bal(' '.join(ps),tid)
+def build(k,an,ranges,duration=None,video_name=None,translations=None):
+    """translations: ids of the sources to show (a list or a comma string; default env QURAN_TRANSLATION / Sahih International); the first is the PRIMARY one: its text is `en` of every segment, the others
+    (and the primary) are in `tr` {id: text} when more than one is asked for.  The segmentation never depends on them."""
+    tids=TRN.ids(translations); seq=BD.seq_of(an); dur=an['dur'] if duration is None else duration
     segs=[]; seen={}
     for n,(i,j) in enumerate(ranges):
-        ws=seq[i:j+1]; typ,parts,ar,en,aend=phrase_text(ws)
+        ws=seq[i:j+1]; typ,parts,ar,en,aend=phrase_text(ws,tids[0])
         segs.append(dict(i=i,j=j,type=typ,parts=parts,ar=ar,en=en,ayah_end=aend,ws=ws))
+    fill_translations(segs,tids)
     # display times (v2): start = first word onset; end = end of the sound after the last word (floor-relative pauses from the
     # voice-flow layer, so slowly fading holds are not cut early), plus the fitted hold convention
     vf=an.get('vf')
@@ -83,6 +136,7 @@ def build(k,an,ranges,duration=None,video_name=None):
             if rep: d['repeat']=rep
             covered_ranges.append((g0,VERSE_START[(p[-1][0],p[-1][1])]+p[-1][3]-1))
         d.update(start=r2(sg['start']),end=r2(sg['end']),ar=sg['ar'],en=sg['en'])
+        if len(tids)>1: d['tr']={t_:sg['tr'][t_] for t_ in tids}
         if sg['type']=='verse': d['ayah_end']=bool(sg['ayah_end'])
         ww=[[float(w['start']),float(w['end'])] for w in sg['ws']]
         for i_ in range(1,len(ww)):                    # word times must be non-overlapping and increasing
@@ -112,4 +166,6 @@ def build(k,an,ranges,duration=None,video_name=None):
     summary=dict(duration=r2(dur),recitation_seconds=r2(tot),recitation_percent=r2(100*tot/dur) if dur else 0,
         segments=len(out),surahs=surahs,verses=verses,repeated_segments=sum(1 for d in out if d.get('repeat')),
         has_basmala=any(d['type']=='basmala' for d in out),has_istiadha=any(d['type']=='istiadha' for d in out))
-    return dict(schema='quran-translation-timeline/1',input=dict(file=video_name or k,duration=r2(dur)),translation=dict(language='en',edition='Sahih International'),summary=summary,segments=out)
+    J=dict(schema='quran-translation-timeline/1',input=dict(file=video_name or k,duration=r2(dur)),translation=TRN.get(tids[0]).meta(),summary=summary,segments=out)
+    if len(tids)>1: J['translations']=[TRN.get(t_).meta() for t_ in tids]
+    return J

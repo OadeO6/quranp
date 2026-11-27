@@ -7,6 +7,15 @@ import sys,os,json,time,argparse,subprocess,tempfile,warnings
 warnings.filterwarnings('ignore')
 ROOT=os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0,ROOT+'/tools')
+def _load_dotenv(path=ROOT+'/.env'):
+    """optional ROOT/.env (never committed): only HF_TOKEN is taken from it, and only when the environment does not already set one.  A missing file or token changes nothing (the models are local)."""
+    try:
+        if os.environ.get('HF_TOKEN') or not os.path.exists(path): return
+        for ln in open(path):
+            ln=ln.strip()
+            if ln.startswith('HF_TOKEN=') and ln[9:].strip(): os.environ['HF_TOKEN']=ln[9:].strip().strip('"\''); return
+    except Exception: pass
+_load_dotenv()
 import numpy as np
 def log(*a): print(*a,file=sys.stderr,flush=True)
 LAST_EXTRACT=[None]
@@ -70,10 +79,18 @@ def run_v1(src,out_json=None,preview=None):
     if preview:
         import render_preview as RP; RP.render(src,out_json,preview); log("preview:",preview)
     return J
-def run(src,out_json=None,preview=None):
+def run(src,out_json=None,preview=None,translations=None):
     import pipeline2 as P2
-    return P2.run(src,out_json,preview)
+    return P2.run(src,out_json,preview,translations=translations)
 if __name__=="__main__":
-    ap=argparse.ArgumentParser(); ap.add_argument('input'); ap.add_argument('-o','--output'); ap.add_argument('--preview')
-    a=ap.parse_args(); out=a.output or os.path.splitext(a.input)[0]+'.quran.json'
-    J=run(a.input,out,a.preview); print(out)
+    ap=argparse.ArgumentParser(); ap.add_argument('input'); ap.add_argument('-o','--output'); ap.add_argument('--preview'); ap.add_argument('--waqf',default=None,choices=['off','strict'],help="strict = caption boundaries follow the mushaf's stop signs (opt-in; default off: the captions follow the reciter's sound)"); ap.add_argument('--translation',default=None,help='translation source id(s), comma separated, the first is primary (default: env QURAN_TRANSLATION or yusuf_ali; --list-translations shows every source with its copyright status)'); ap.add_argument('--list-translations',action='store_true',help='print the supported translation sources with their status (available / unclear / unavailable) and exit'); ap.add_argument('--force-unverified',action='store_true',help="allow translation sources whose status is 'unavailable' (they need the rights holder's explicit permission): without this flag they are refused"); ap.add_argument('--strict-copyright',action='store_true',help="use ONLY sources whose status is 'available'")
+    a=ap.parse_args()
+    sys.path.insert(0,os.path.join(os.path.dirname(os.path.abspath(__file__)),'tools')); import translation as TRN
+    if a.list_translations: TRN.print_listing(); sys.exit(0)
+    if a.force_unverified: os.environ['QURAN_FORCE_UNVERIFIED']='1'
+    if a.strict_copyright: os.environ['QURAN_STRICT_COPYRIGHT']='1'
+    try: TRN.ids(a.translation)                                    # refuse a forbidden source BEFORE any audio work
+    except TRN.TranslationNotAllowed as e: print('error: '+str(e),file=sys.stderr); sys.exit(2)
+    out=a.output or os.path.splitext(a.input)[0]+'.quran.json'
+    if a.waqf: os.environ['QURAN_WAQF']=a.waqf
+    J=run(a.input,out,a.preview,translations=a.translation); print(out)

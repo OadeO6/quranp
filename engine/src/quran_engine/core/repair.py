@@ -7,7 +7,7 @@ AND a z-score above the null distribution of random Quran letter sequences. Pass
   D  arbitration of short wrong-verse stretches (back-jump to a sound-alike while the true words are skipped) (RC7b)
 The result keeps the v1 structure: an['spans'] = list of dict(words=[dict(g,id,start,end)], ...); an['diag'] logs insertions.
 """
-import sys,os,numpy as np,unicodedata
+import sys,os,json,numpy as np,unicodedata
 from collections import Counter as collections_Counter
 sys.path.insert(0,'/home/ubuntu/quran_exp/engine1-fork/tools')
 import probe as PB,ctcdec as C,retrieve as R,voiceflow as VFM
@@ -32,7 +32,7 @@ def word_ngram_occurrences(ws):
             if WORDS[g][0]>0 and WORDS[g+1][0]==WORDS[g][0] and WORDS[g+2][0]==WORDS[g][0]: _WNG.setdefault((keys[g],keys[g+1],keys[g+2]),[]).append(g)
         _WNG['_k']=keys
     k=_WNG['_k']; return _WNG.get((k[ws[0]],k[ws[1]],k[ws[2]]),[])
-W_GATE=dict(z=1.0,score=-5.0,min_piece=0.8,hold=0.5,pad=0.15,ctx=1.5,maxlen=10,max_regions=24,min_hits=9,min_frac=0.6,rate_min=1.0,rate_max=14.0)
+W_GATE=dict(z=1.0,z_hi=float(__import__('os').environ.get('QURAN_W_ZHI','3.0')),onset_dz=1.0,onset_ds=0.5,score=float(__import__('os').environ.get('QURAN_W_SCORE','-5.0')),min_piece=0.8,hold=0.5,pad=0.15,ctx=1.5,maxlen=10,max_regions=24,min_hits=9,min_frac=0.6,rate_min=1.0,rate_max=14.0)
 E_GATE=dict(plain=2.5,mirror=1.8,score=-3.5,maxlen=4,maxwin=4.5,bridge_z=1.0,bridge_score=-5.5,bridge_max_gap=8.0,bridge_max_miss=6,prior_maxlen=0,prior_min_sound=0.4,prior_min_z=0.0,prior_word=0.9)   # edge completion thresholds (z, absolute score, run length, window s)
 # ---------------------------------------------------------------- helpers
 def flat(an):
@@ -129,6 +129,7 @@ def clamp_pauses(words,vf,min_dur=0.45):
     out=[]
     for w in words:
         w=dict(w)
+        if w.get('span_ok'): out.append(w); continue          # a word the occurrence audit (pass M) MERGED: the CTC likelihood shows its letters on both sides of a breath inside a held word ('u | laa'ika' 40:40, 'wa | n-nahari' 91:3); cutting it at the pause leaves the second half of the sound without a caption
         for p in vf.pauses:
             if p['dur']<min_dur: continue
             if w['start']<p['t0']-0.05 and w['end']>p['t0']+0.05: w['end']=max(w['start']+0.06,p['t0'])         # word cannot run on into the pause
@@ -361,13 +362,70 @@ def pass_W(an,lp,words,diag,k,wav,G=None):
             f0=max(0,int((ra-0.1)/FR)); lpw=lp[f0:min(len(lp),int((rb+0.1)/FR)+1)]; mode='interp'; z_=sc_=None
             if len(lpw)>=L:
                 sc_,fr_=PB.spot(lpw,toks); mu_,sd_=PB.null_stats(lpw,L,24); z_=(sc_-mu_)/max(sd_,0.25)
-                if z_>=G['z'] and sc_>=G['score']:
+                # ONSET in the previous word's HOLD zone (found by 2:254 'ya'tiya | yawmun': the sound within 0.5 s after a decoded word is treated as that word's hold, so the next word was only looked for from the free sound on and
+                # got the unit start 0.44 s late - which made a caption boundary between a verb and its subject).  The window may reach back to the previous word's end; an earlier start is adopted only on RELATIVE evidence: the z-score
+                # of the run against random Quran letter sequences rises by >= onset_dz and the mean log-prob by >= onset_ds.
+                if _os.environ.get('QURAN_W_ONSET','1')=='1' and pv and ra-pv[-1]['end']>0.12:
+                    best_=(z_,sc_,f0,fr_)
+                    lo=ra-0.2; lo_min=max(pv[-1]['end']-0.05,ra-0.1-G['hold']-0.2)
+                    while lo>=lo_min-1e-9:
+                        f0b=max(0,int(lo/FR)); lpb=lp[f0b:min(len(lp),int((rb+0.1)/FR)+1)]
+                        if len(lpb)>=L:
+                            sc2,fr2=PB.spot(lpb,toks); mu2,sd2=PB.null_stats(lpb,L,24); z2=(sc2-mu2)/max(sd2,0.25)
+                            if z2>best_[0]+1e-9: best_=(z2,sc2,f0b,fr2)
+                        lo-=0.1
+                    if best_[2]!=f0 and best_[0]>=z_+G['onset_dz'] and best_[1]>=sc_+G['onset_ds']:
+                        if _os.environ.get('QURAN_W_LEAD_LOG'): open(_os.environ['QURAN_W_LEAD_LOG'],'a').write(json.dumps(dict(k=k[:8],kind='onset',unit=[round(ra,2),round(rb,2)],words=[list(WORDS[g][:3]) for g in blk],z=[round(float(z_),2),round(float(best_[0]),2)],score=[round(float(sc_),2),round(float(best_[1]),2)],start=[round(f0*FR,2),round(best_[2]*FR,2)]),ensure_ascii=False)+'\n')
+                        z_,sc_,f0,fr_=best_; lpw=lp[f0:min(len(lp),int((rb+0.1)/FR)+1)]
+                if z_>=G['z'] and (sc_>=G['score'] or z_>=G['z_hi']):      # RELATIVE evidence decides: a run far above random letter sequences (z >= z_hi) is timed from the sound even when the absolute mean log-prob is low (sung / garbled)
                     i=0; tw=[]
                     for g,c in zip(blk,cnt):
                         if c==0: continue
                         a_=(f0+fr_[i])*FR; b_=(f0+fr_[i+c-1])*FR+0.06; i+=c; tw.append((g,a_,b_))
                     mode='probe'
             if mode=='interp': tw=_interp_times(blk,cnt,vf,ra,rb)
+            # LEAD word (found by 39:55 'min qabli': Whisper heard 'dhir qabli', the matcher kept 'qabli' and threw the leftover away, the interpolation then gave 'qabli' the sound of the word before it).  Whisper letters
+            # left over BEFORE the matched words, of the length of the verse's PREVIOUS word, which is not decoded there, with voiced room for it before the matched words' acoustic onset (joint alignment of the
+            # previous word + the block, relative evidence z >= 1) = that word was recited and mis-heard: it is added, and the whole block is timed from the sound.  Corpus: 4 situations in 101 videos, 3 accepted
+            # (53:23 w5, 10:98 w6, 39:55 w8: room 2.9 / 1.3 / 0.7 s, lengths 9/8, 7/7, 2/2), 1 rejected (2:254: room 0.05 s, lengths 3/7).
+            if _os.environ.get('QURAN_W_LEAD','1')=='1':
+                try:
+                    import difflib
+                    L_blk=[int(t) for g in blk for t in PB.word_letters(g)]; qq=[int(t) for t in q]; mb=[b for b in difflib.SequenceMatcher(None,L_blk,qq,autojunk=False).get_matching_blocks() if b.size]
+                    lead=(mb[0].b-mb[0].a) if mb else 0; gp=blk[0]-1
+                    def _why(x):
+                        if _os.environ.get('QURAN_W_LEAD_LOG'): open(_os.environ['QURAN_W_LEAD_LOG'],'a').write(json.dumps(dict(k=k[:8],unit=[round(ra,2),round(rb,2)],blk=[list(WORDS[g][:3]) for g in blk],pred=list(WORDS[gp][:3]) if gp>=0 else None,lead=int(lead),declined=x),ensure_ascii=False)+'\n')
+                    # the word before the block is 'free' unless an occurrence of it was decoded right next to the region WITHOUT a pause in between (the same occurrence); an occurrence after a pause is a repeat
+                    adj=[w for w in out if w['g']==gp and ((w['end']<=ra+0.2 and ra-w['end']<8.0 and not vf.pauses_in(w['end']-0.1,ra+0.25,0.2)) or (w['start']>=ra and w['start']-ra<0.3))] if (gp>=0 and lead>=2) else []
+                    if lead>=2 and not (gp>=0 and WORDS[gp][:2]==WORDS[blk[0]][:2] and WORDS[gp][0]>0): _why('no predecessor in the verse')
+                    elif lead>=2 and adj: _why('the predecessor is decoded right there (same occurrence)')
+                    elif lead>=2 and pv and pv[-1]['g']==gp and ra-pv[-1]['end']<1.0: _why('the predecessor ends the previous words')
+                    if lead>=2 and gp>=0 and WORDS[gp][:2]==WORDS[blk[0]][:2] and WORDS[gp][0]>0 and not adj and not (pv and pv[-1]['g']==gp and ra-pv[-1]['end']<1.0):
+                        npred=len(PB.word_letters(gp))
+                        if abs(lead-npred)>max(2,int(round(0.3*npred))): _why(f'length: leftover {lead} letters vs predecessor {npred}')
+                        if abs(lead-npred)<=max(2,int(round(0.3*npred))):
+                            tk2=np.concatenate([PB.word_letters(g) for g in [gp]+blk]); f2=max(0,int((ra-0.1)/FR)); lpw2=lp[f2:min(len(lp),int((rb+0.1)/FR)+1)]
+                            if len(lpw2)>=len(tk2):
+                                sc2,fr2=PB.spot(lpw2,tk2); mu2,sd2=PB.null_stats(lpw2,len(tk2),24); z2=(sc2-mu2)/max(sd2,0.25); room=(f2+fr2[npred])*FR-ra
+                                if not (z2>=G['z'] and max(0.2,0.1*npred)<=room<=0.5*npred+0.8): _why(f'evidence: z {z2:.2f} room {room:.2f} s for {npred} letters')
+                                if z2>=G['z'] and max(0.2,0.1*npred)<=room<=0.5*npred+0.8:
+                                    cn2=[len(PB.word_letters(g)) for g in [gp]+blk]; i=0; tw=[]
+                                    for g,c in zip([gp]+blk,cn2):
+                                        a_=(f2+fr2[i])*FR; b_=(f2+fr2[i+c-1])*FR+0.06; i+=c; tw.append((g,a_,b_))
+                                    tw[0]=(tw[0][0],min(tw[0][1],ra+0.1),tw[0][2]); mode='lead'; blk=[gp]+blk
+                except Exception: pass
+            if _os.environ.get('QURAN_W_LEAD_LOG'):      # EVIDENCE LOG ONLY (no behaviour): Whisper letters left over BEFORE the matched words + the verse predecessor that is free + the voiced room before the words' acoustic onset
+                try:
+                    import difflib
+                    L_blk=[int(t) for g in blk for t in PB.word_letters(g)]; qq=[int(t) for t in q]; sm=difflib.SequenceMatcher(None,L_blk,qq,autojunk=False); mb=[b for b in sm.get_matching_blocks() if b.size]
+                    lead=(mb[0].b-mb[0].a) if mb else 0
+                    gp=blk[0]-1
+                    if lead>=2 and WORDS[gp][0]==WORDS[blk[0]][0] and gp not in have:
+                        f0_=max(0,int((ra-0.1)/FR)); lpw_=lp[f0_:min(len(lp),int((rb+0.1)/FR)+1)]; tk_=np.concatenate([PB.word_letters(g) for g in blk])
+                        sc2,fr2=PB.spot(lpw_,tk_) if len(lpw_)>=len(tk_) else (None,[])
+                        spot_t=(f0_+fr2[0])*FR if len(fr2) else None
+                        open(_os.environ['QURAN_W_LEAD_LOG'],'a').write(json.dumps(dict(k=k[:8],unit=[round(ra,2),round(rb,2)],blk=[list(WORDS[g][:3]) for g in blk],pred=list(WORDS[gp][:3]),pred_letters=len(PB.word_letters(gp)),lead_letters=int(lead),whisper=txt[:80],z=None if z_ is None else round(float(z_),2),score=None if sc_ is None else round(float(sc_),2),interp_start=round(tw[0][1],2),spot_start=None if spot_t is None else round(float(spot_t),2),room_spot=None if spot_t is None else round(float(spot_t-ra),2)),ensure_ascii=False)+'\n')
+                except Exception as ex_: pass
             for g,a_,b_ in tw: out.append(dict(g=g,start=a_,end=max(b_,a_+0.06),src='W'))
             diag.append(dict(p='W',mode=mode,win=(round(ra,2),round(rb,2)),z=round(z_,1) if z_ is not None else None,score=round(sc_,2) if sc_ is not None else None,words=[WORDS[g][:3] for g,_,_ in tw],t=[round(a_,2) for _,a_,_ in tw],hits=n,whisper=txt[:70]))
             return True
@@ -763,7 +821,43 @@ def pass_H(an,lp,words,diag,k,dry=False,wav=None):
     lp=an.get('lpraw',lp)           # the formula regions (isti'adha / basmala) are masked in lpq; an edge word right after one must be judged on the real posteriors
     wavp=wav or an.get('wav') or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'
     ut=(lambda a,b: unit_text(k,wavp,a,b)) if (wav or an.get('wav')) else None          # Whisper's text of a voiced stretch (cached: pass U transcribed it already)
-    out=sorted(words,key=lambda w:w['start']); units=an['vf'].units(0.25); cands=EC.candidates(lp,out,units,dry=dry,utext=ut)
+    out=sorted(words,key=lambda w:w['start']); units=an['vf'].units(0.25)
+    def escore(side,base_w,add,a,b):
+        """E4: Whisper (teacher-forced) log P of the single missing word vs 40 LENGTH-MATCHED random words and vs the filler, on the edge window with the neighbouring chain words as context"""
+        if not (wav or an.get('wav')): return None
+        import wscore as WS,zlib
+        nls=[len(PB.word_letters(g)) for g in add]; cand=' '.join(_im(g) for g in add)
+        # STAGED (same decisions as testing everything, a fraction of the cost): the floor and the filler margin are necessary conditions of the rule and need only 2 texts; the 40 random words are scored
+        # only for a candidate that passes them
+        # the one and the two word extensions of the same edge share the audio window: ONE encoder pass scores both (the Whisper encoder always costs ~1.5 s per call, the texts are cheap)
+        g0_,g1_=base_w[0]['g'],base_w[-1]['g']; two=[g0_-2,g0_-1] if side=='head' else [g1_+1,g1_+2]
+        both=[' '.join(_im(g) for g in add)]+([' '.join(_im(g) for g in two)] if (len(add)==1 and all(0<=g<len(WORDS) and WORDS[g][0]==WORDS[g0_][0] for g in two)) else [])
+        if side=='tail':
+            ctxw=base_w[-3:]; ctx=' '.join(_im(w['g']) for w in ctxw); a2=max(0.0,ctxw[0]['start']-0.2)
+            sc0=whisper_scores(k,wavp,a2,b,both+[FILLER_TXT_AR],ctx); lt,lf=sc0[0],sc0[-1]
+        else:
+            fw=base_w[:2]; foll=' '.join(_im(w['g']) for w in fw); a2=max(0.0,a); b2=min(an['dur'],fw[-1]['end']+0.1)
+            sc0=whisper_scores(k,wavp,a2,b2,[foll]+[t+' '+foll for t in both+[FILLER_TXT_AR]]); lt,lf=sc0[1]-sc0[0],sc0[-1]-sc0[0]
+        if lt<(EC.P['e4_floor'] if len(add)==1 else EC.P['e4_floor2']) or lt-lf<EC.P['e4_filler']: return dict(logp=lt,filler=lf,margin=-99.0,rank=99)      # a two-word sequence sums more token log-probs: its floor is lower (calibration K=2: floor -16 -> recall 56 %, decoys 0/80)
+        nul=WS.length_matched_nulls_seq(nls,40,seed=zlib.crc32(k.encode())%100000+add[0],exclude=list(add))
+        if side=='tail':
+            sc=whisper_scores(k,wavp,a2,b,[cand,FILLER_TXT_AR]+nul,ctx); ln=sc[2:]
+        else:
+            sc=whisper_scores(k,wavp,a2,b2,[foll]+[t+' '+foll for t in [cand,FILLER_TXT_AR]+nul]); ln=[q-sc[0] for q in sc[3:]]
+        mg=lt-max(ln); rk=1+sum(q>lt for q in ln); G=None
+        if rk==1:
+            # stage 2, the CONTROL that removes the language prior: the same word scored on the time-REVERSED window (same level and spectrum, no phonetic content); G = what the audio adds.  A natural next word
+            # that is not recited is still likely under the language model, but the audio adds nothing (bcf28189: G 2.0; true words 18-23; natural non-recited neighbours: 90 % below 7.3)
+            if side=='tail':
+                r_=whisper_scores(k,wavp,a2,b,[cand],ctx,rev=True); G=lt-r_[0]
+            else:
+                r_=whisper_scores(k,wavp,a2,b2,[foll,cand+' '+foll],rev=True); G=lt-(r_[1]-r_[0])
+        return dict(logp=lt,filler=lf,margin=mg,rank=rk,G=G)
+    _n4=[0]; _e4cap=int(_os.environ.get('QURAN_E4_MAX','10'))
+    def escore_capped(side,base_w,add,a,b):
+        if _n4[0]>=_e4cap: return None                   # bounded cost per video (each scorer call = one Whisper encoder pass); the cap is the safety net, a typical video uses 3-8
+        _n4[0]+=1; return escore(side,base_w,add,a,b)
+    cands=EC.candidates(lp,out,units,dry=dry,utext=ut,escore=escore_capped if _os.environ.get('QURAN_EDGE_E4','1')=='1' else None)
     if dry: return cands
     if _os.environ.get('QURAN_EDGE_DEBUG')=='1':
         print('H words',[(WORDS[w['g']][:3],round(w['start'],2),round(w['end'],2),w.get('src')) for w in out if 20<w['start']<27],flush=True)
@@ -796,10 +890,252 @@ def pass_H(an,lp,words,diag,k,dry=False,wav=None):
             stubs=[w for w in out if w['g']==g and all(w is not x for x in inch) and (new_t[g][0]-1.5<=w['end']<=new_t[g][0]+0.3 if c['side']=='head' else new_t[g][1]-0.3<=w['start']<=new_t[g][1]+1.5) and w['end']-w['start']<0.3]
             for w in stubs: out.remove(w)
         out.extend(dict(g=g,start=new_t[g][0],end=new_t[g][1],src='H') for g in c['add']); used.append((t0,t1)); out.sort(key=lambda w:w['start'])
-        diag.append(dict(p='H',unit=tuple(c['win']),added=[(c['side'],[WORDS[g][:3] for g in c['add']])],removed=[],whisper='',z=c['ze'],dz=c['dz'],dll=c['dll'],zapp=round(c['zapp'],2),route=c.get('tier'),vf=round(c['vfrac'],2)))
+        diag.append(dict(p='H',unit=tuple(c['win']),added=[(c['side'],[WORDS[g][:3] for g in c['add']])],removed=[],whisper='',z=c['ze'],dz=c['dz'],dll=c['dll'],zapp=round(c['zapp'],2),route=c.get('tier'),vf=round(c['vfrac'],2),e4=({k_:(round(v_,1) if isinstance(v_,float) else v_) for k_,v_ in c['e4'].items()} if c.get('e4') else None)))
     return sorted(out,key=lambda w:w['start'])
 # ---------------------------------------------------------------- pass T: word STUBS (a decoded word that has far too little time for its letters)
-T_STUB=dict(per_letter=0.07,frac=0.6,min_letters=4,reach=0.8,min_hold=0.25)
+# ---------------------------------------------------------------- pass X: a word CUT by the clip boundary (clip-edge fragment)
+X_FRAG=dict(min_len=0.25,max_len=1.2,touch=0.25,pause=0.15,T=-12.0,TH=-6.5,F=0.0,N=40,ctxn=3,foll=2,K=3,ZA=3.0,ZB=1.5)      # calibrated by construction (tools/frag_calib.py: 96 cut-off cases): the word must be RANK 1 among N random Quran words scored on the same audio (self-calibrating: no absolute scale, so Whisper precision / device do not matter), >= T (floor), beat the filler; 20 nulls: recall 38 % (57 % at 0.5 s), false accept 1.8 %
+FILLER_TXT='\u0648\u0627\u0644\u0645\u0624\u0645\u0646\u064a\u0646'       # Whisper's habitual hallucination on non-speech (outro music, noise), letters only
+_SCACHE={}
+def whisper_scores(k,wav,a,b,texts,ctx='',rev=False):
+    """teacher-forced Whisper log P(text | audio[a,b]) for each text (tools/wscore.py), cached in whisper_scores/<id>.json (device/precision suffix like the other Whisper caches)"""
+    import json as _j,os as _os
+    fn=f'{_CROOT}/whisper_scores{_WSFX}/{k}.json'; d=_SCACHE.get(k)
+    if d is None: d=_j.load(open(fn)) if _os.path.exists(fn) else {}; _SCACHE[k]=d
+    pf='R' if rev else ''           # the reversed-audio control is cached under its own keys
+    keys=[f"{pf}{a:.2f}-{b:.2f}|{ctx}|{t}" for t in texts]; miss=[t for kx,t in zip(keys,texts) if kx not in d]
+    if miss:
+        import soundfile as sf,wscore as WS
+        x,sr=sf.read(wav,dtype='float32'); seg=x[int(max(0,a)*sr):int(b*sr)]
+        if rev: seg=seg[::-1].copy()
+        _t=_t0.time(); sc=WS.score(seg,miss,None,ctx=ctx); WSTAT['calls']+=1; WSTAT['calls_x']=WSTAT.get('calls_x',0)+1; WSTAT['sec']+=_t0.time()-_t; WSTAT['audio']+=len(seg)/sr
+        for t,(lp_,n_) in zip(miss,sc): d[f"{pf}{a:.2f}-{b:.2f}|{ctx}|{t}"]=float(lp_)
+        _os.makedirs(_os.path.dirname(fn),exist_ok=True); _j.dump(d,open(fn,'w'),ensure_ascii=False)
+    return [d[kx] for kx in keys]
+def _frag_ctc_z(lp,ctx_gs,g,side,a,b,K):
+    """z (ctcll.append_z: the true letters vs random Quran letters appended at the same edge) of the K intact letters of the cut word: its FIRST K letters after the recited words (tail) / its LAST K letters before them (head),
+    on the acoustic log-probs of the audio window [a,b].  None when the word is too short for K letters."""
+    import ctcll as CL,probe as PB
+    L_=[int(t) for t in PB.word_letters(g)]
+    if len(L_)<K+1: return None
+    base=[int(t) for gg in ctx_gs for t in PB.word_letters(gg)]; f0=max(0,int(a/FR)); f1=min(len(lp),int(b/FR)+1)
+    if f1-f0<len(base)+K+2: return None
+    return float(CL.append_z(lp[f0:f1],base,L_[:K] if side=='tail' else L_[-K:],side,m=40)[0])
+def _im(g):
+    s_,a_,i_=WORDS[g]; return Q[str(s_)]['verses'][a_-1]['words'][i_-1]['im']
+def pass_X(an,lp,words,diag,k,wav,G=None):
+    """A recitation clip is cut in the middle of a word: 0.25-1.2 s of voiced sound that no word explains touches the START / END of the audio, after a pause.  The word is the Quran word that comes right before the first /
+    after the last recited word (the sequence continues).  Evidence, from an INDEPENDENT model: (1) Whisper's own reading of the fragment is speech, not its non-speech filler / empty; (2) the teacher-forced Whisper
+    score of that word given what was recited (tail) / followed by the following words (head) is >= T and beats the filler hypothesis (tools/wscore.py; thresholds from tools/frag_calib.py).  A fragment that is
+    not speech (outro music, noise: Whisper answers 'wal-mu'minin') or that Whisper cannot place stays uncaptioned."""
+    import fuzzy as FZ,re
+    G=G or X_FRAG; vf=an['vf']; dur=an['dur']; units=vf.units(0.25); out=list(words)
+    real=sorted([w for w in out if WORDS[w['g']][0]>0],key=lambda w:w['start'])
+    if len(real)<3: return out
+    def speechy(a,b):
+        t=re.sub(r'[^\u0621-\u064A]','',whisper_text(k,wav,max(0.0,a-0.1),min(dur,b+0.05)))
+        return len(t)>=2 and t!=FILLER_TXT
+    first,last=real[0],real[-1]
+    # ---- tail
+    tail=[u for u in units if u[0]>=last['end']+G['pause'] and u[1]>=dur-G['touch'] and G['min_len']<=u[1]-u[0]<=G['max_len']]
+    g=last['g']+1
+    if tail and g<len(WORDS) and WORDS[g][0]==WORDS[last['g']][0] and not any(w['g']==g and w['start']>=last['end'] for w in out):
+        u0,u1=tail[0]
+        ctxw=[w for w in real if w['end']<=last['end']+1e-6][-G['ctxn']:]
+        if speechy(u0,u1):
+            import wscore as WS,zlib
+            ctx=' '.join(_im(w['g']) for w in ctxw); a=max(0.0,ctxw[0]['start']-0.2); nul=WS.random_nulls(1,G['N'],seed=zlib.crc32(k.encode())%100000+int(u0*100))
+            sc=whisper_scores(k,wav,a,min(dur,u1+0.02),[_im(g),FILLER_TXT_AR]+nul,ctx)
+            zc=_frag_ctc_z(lp,[w['g'] for w in ctxw],g,'tail',a,min(dur,u1+0.02),G['K'])         # 2nd, independent signal: the cut word's intact BEGINNING in the acoustic CTC model
+            beats=sc[0]-sc[1]>=G['F']; rank1=sc[0]>=G['T'] and sc[0]>max(sc[2:])
+            if beats and ((zc is not None and zc>=G['ZA']) or rank1):
+                out.append(dict(g=g,start=round(u0,3),end=round(min(dur,u1),3),src='X')); diag.append(dict(p='X',side='tail',word=WORDS[g][:3],unit=(round(u0,2),round(u1,2)),logp=round(sc[0],1),filler=round(sc[1],1),null_max=round(max(sc[2:]),1),ctc_z=None if zc is None else round(zc,1)))
+    # ---- head
+    # the lead-in region = the voiced sound from the start of the audio to the first word (the cut word is normally followed at once by the next word: no pause needed at this end; a tail needs one, a held
+    # vowel at the clip end would look like a new word)
+    head=[(u[0],min(u[1],first['start'])) for u in units if u[0]<=G['touch'] and u[1]>first['start']-0.05-1e-9 or (u[0]<=G['touch'] and u[1]<=first['start']-G['pause'])]
+    head=[h for h in head if G['min_len']<=h[1]-h[0]<=G['max_len']]
+    g=first['g']-1
+    if head and g>=0 and WORDS[g][0]==WORDS[first['g']][0] and not any(w['g']==g and w['end']<=first['start'] for w in out):
+        u0,u1=head[-1]
+        fw=[w for w in real if w['start']>=first['start']-1e-6][:G['foll']]
+        if speechy(u0,u1):
+            a=max(0.0,u0); b=min(dur,fw[-1]['end']+0.1); foll=' '.join(_im(w['g']) for w in fw)
+            # head: the clip keeps only the END of the cut word, so the transcript cannot be required to begin with it; the evidence is how much more probable [candidate + following words] is than [following words]
+            sc=whisper_scores(k,wav,a,b,[foll,_im(g)+' '+foll,FILLER_TXT_AR+' '+foll]); lt=sc[1]-sc[0]; lf=sc[2]-sc[0]; nm=None
+            zc=_frag_ctc_z(lp,[w['g'] for w in fw],g,'head',a,b,G['K'])                    # 2nd, independent signal: the cut word's intact END in the acoustic CTC model (needs >= K+1 letters)
+            if zc is not None and lt-lf>=G['F'] and (zc>=G['ZA'] or (zc>=G['ZB'] and lt>=G['TH'])):
+                out.append(dict(g=g,start=round(u0,3),end=round(u1,3),src='X')); diag.append(dict(p='X',side='head',word=WORDS[g][:3],unit=(round(u0,2),round(u1,2)),logp=round(lt,1),filler=round(lf,1),ctc_z=round(zc,1)))
+    return sorted(out,key=lambda w:w['start'])
+FILLER_TXT_AR='\u0648\u064e\u0627\u0644\u0652\u0645\u064f\u0624\u0652\u0645\u0650\u0646\u0650\u064a\u0646\u064e'
+# ---------------------------------------------------------------- pass L: liturgy that follows a recitation (closing formula, supplications) is not a verse
+# ---------------------------------------------------------------- pass F: is this group really recited?  (open-set listening + the words before / after)
+F_RULE=dict(pause=0.25,unit_pause=0.25,gap=0.8,pad=0.15,min_inner=6,reliab=0.8,P_max=0.5,P_low=0.35,dll_low=2.0,P_excess=0.55,dll_min=3.0,excess=1.8,short=30,ctx_min=5,ctx_dll=2.0,ctx_P=0.75,weak=8,near=1.0,suspect_dll=2.0,suspect_P=0.7,link=3,hconf_min=0.0,file_hconf_min=0.85,gauge_P=0.75,off=False)
+def _heard(lp,a,b,conf=False):
+    """what the acoustic model FREELY hears in [a,b] s (greedy CTC, no verse text): [(letter id, time)] - an open-vocabulary transcript of the sound, independent of the Quran text.
+    conf=True also returns the model's posterior of every heard letter ([(id, time, posterior)]): crisp speech is heard with ~1, noise / a competing voice / heavy singing with much less"""
+    import ctcdec,fuzzy as FZ
+    a=max(0.0,a); out=[]; seg=lp[int(a/0.02):int(b/0.02)+1]
+    for w in ctcdec.greedy(seg):
+        for ch,f0,f1 in w['chars']:
+            t=FZ.letters_of_text([ch])
+            if len(t): out.append((int(t[0]),a+f0*0.02,float(np.exp(seg[f0,ctcdec.VOCAB[ch]]))) if conf else (int(t[0]),a+f0*0.02))
+    return out
+def _omatch(a,b):
+    import difflib
+    ia=set(); ib=set()
+    if a and b:
+        for blk in difflib.SequenceMatcher(None,a,b,autojunk=False).get_matching_blocks(): ia.update(range(blk.a,blk.a+blk.size)); ib.update(range(blk.b,blk.b+blk.size))
+    return ia,ib
+def group_features(an,lp,words,G=None):
+    """For every GROUP of decoded verse words (verse-consecutive, no pause between) the evidence that it is RECITED and not ordinary speech that shares a few words with the Quran:
+     inner   the letters the model freely hears over the group's span against the group's letters: P (share of the heard letters the group explains), dll (CTC log-likelihood gap per letter between
+             the heard letters and the group's letters: ~0 when the group IS what is sung, large when the sound is other words), nfree/nexp (how many letters are heard vs expected)
+     context the words BEFORE / AFTER: letters heard in the same voiced unit next to the group (not inside any other decoded group) that the verse's own neighbouring words do not explain (fpre, fpost)
+    returns [dict(words=[...], t0,t1, nexp,nfree,P,dll, fpre,fpost)]"""
+    import ctcll
+    import fuzzy as FZ
+    from qtext import FORMULA_TEXT
+    G=G or F_RULE; vf=an['vf']; units=vf.units(G.get('unit_pause',G['pause'])); real=sorted(words,key=lambda w:w['start'])      # verse words AND formula words (basmala / isti'adha): the same evidence applies
+    if not real: return []
+    groups=[[real[0]]]
+    for w in real[1:]:
+        p=groups[-1][-1]
+        if w['g']==p['g']+1 and WORDS[w['g']][0]==WORDS[p['g']][0] and w['start']-p['end']<G['gap'] and not vf.pauses_in(p['end'],w['start'],G['pause']): groups[-1].append(w)
+        else: groups.append([w])
+    def L(g):
+        if WORDS[g][0]>0: return [int(t) for t in PB.word_letters(g)]
+        name='istiadha' if WORDS[g][0]==-1 else 'basmala'; return [int(t) for t in FZ.letters_of_text([FORMULA_TEXT[name][WORDS[g][2]-1]])]
+    rows=[]
+    for gr in groups:
+        ws,we=gr[0]['start'],gr[-1]['end']; E=[x for w in gr for x in L(w['g'])]
+        a0,a1=max(0.0,ws-G['pad']),we+G['pad']; fl=_heard(lp,a0,a1,conf=True); Fh=[x[0] for x in fl]; hconf=float(np.mean([x[2] for x in fl])) if fl else 0.0
+        m=0; lle=llh=0.0
+        if E and Fh and int((a1-a0)/0.02)>=max(len(E),len(Fh)):
+            m=len(_omatch(E,Fh)[1]); lle,llh=[float(v) for v in ctcll.ll_batch(lp[int(a0/0.02):int(a1/0.02)+1],[E,Fh])]
+        un=[u for u in units if u[0]-0.05<=ws and we<=u[1]+0.05]; u0,u1=(un[0] if un else (ws,we))
+        g0,g1=gr[0]['g'],gr[-1]['g']; s0=WORDS[g0][0]
+        prevw=[g for g in range(g0-1,max(g0-9,0),-1) if WORDS[g][0]==s0][::-1]; nextw=[g for g in range(g1+1,min(g1+9,len(WORDS))) if (WORDS[g][0]>0 if s0>0 else WORDS[g][0]==s0)]
+        PL=[x for g in prevw for x in L(g)]; NL=[x for g in nextw for x in L(g) ] if nextw else []
+        others=[(g2[0]['start']-0.1,g2[-1]['end']+0.1) for g2 in groups if g2 is not gr]; free=lambda t: not any(a<=t<=b for a,b in others)
+        pre=[x for x,t in _heard(lp,max(0.0,u0-0.1),ws-G['pad']) if free(t)] if ws-G['pad']>u0+0.1 else []
+        post=[x for x,t in _heard(lp,we+G['pad'],u1+0.1) if free(t)] if u1-we>0.25 else []
+        foreign=lambda h,Lx: (len(h)-(len(_omatch(h,Lx)[0]) if Lx else 0)) if h else 0
+        rows.append(dict(words=gr,g0=g0,g1=g1,hconf=hconf,t0=ws,t1=we,nw=len(gr),nexp=len(E),nfree=len(Fh),m=m,P=m/max(1,len(Fh)),dll=(llh-lle)/max(len(E),len(Fh),1),fpre=foreign(pre,PL),fpost=foreign(post,NL),unit=(u0,u1)))
+    return rows
+def group_verdict(r,G=None):
+    """Why this group alone is NOT recitation of the words it was decoded as (None = no evidence against it).  Independent kinds of evidence, any one suffices:
+     excess   the model hears far MORE letters than the group has (>= excess x and >= 6 more) and the group explains a minority of them: other words are being spoken
+     inner    the model listens (it hears >= reliab x the group's letters), the group explains a minority of what it hears (P <= P_max) and the group's letters are much less likely than what is
+              heard (dll >= dll_min: ~0 when the group IS what is sung)
+     context  a SHORT group (<= `short` letters) in the middle of other, unexplained speech: >= ctx_min letters heard before/after it, in the same voiced unit, that the verse's own neighbouring
+              words do not explain (the words BEFORE and AFTER are not the verse's), and a fit that is not near-perfect (dll >= ctx_dll or P < ctx_P)"""
+    G=G or F_RULE
+    if r.get('hconf',1.0)<G['hconf_min']: return None      # the model does not hear this sound crisply (noise, a competing voice, heavy singing): what it 'hears' is no evidence against the caption
+    if r['nfree']>=max(G['excess']*r['nexp'],r['nexp']+6) and r['P']<=G['P_excess']: return 'excess'
+    if r['nexp']>=G['min_inner'] and r['nfree']>=G['reliab']*r['nexp'] and ((r['P']<=G['P_max'] and r['dll']>=G['dll_min']) or (r['P']<=G['P_low'] and r['dll']>=G['dll_low'])): return 'inner'
+    if r['nexp']<=G['short'] and r['fpre']+r['fpost']>=G['ctx_min'] and (r['dll']>=G['ctx_dll'] or r['P']<G['ctx_P']): return 'context'
+    return None
+def group_verdicts(rows,G=None):
+    """verdict of every group (rows sorted by time) = its own evidence, then the WORDS AROUND IT.  Only a neighbour that CONTINUES the fragment can vouch for it: the group right after it must start
+    at the verse word that follows its last word (within `link` words), the group right before it must end at the word that precedes its first (a recitation that restarts at word 1 after a lone word 5
+    does not continue it).  A weak fragment (<= `weak` letters, or one the model can hardly hear: < half of its letters) takes the verdict of its continuing neighbours (< `near` s apart): all rejected ->
+    rejected too ('neighbour'); a stub inside a recitation that is kept stays.  A fragment that is itself SUSPECT (its letters clearly less likely than what is heard: dll >= suspect_dll, and the group
+    explains < suspect_P of what is heard) is also rejected when every continuing neighbour is rejected or suspect ('suspect').  A fragment with no neighbour at all (continuing or not) whose letters the model hardly hears,
+    is rejected ('isolated').  (A version that also rejected lone stubs heard as OTHER letters, large dll, removed real words under loud background talk and was dropped.)"""
+    G=G or F_RULE
+    if rows and G['file_hconf_min']>0:      # how crisply does the model hear THIS recording?  mean posterior of the letters it hears, over the groups that MATCH their captions (P >= gauge_P, >= 5 letters; letter-weighted): clean recitation ~0.98, noise / a competing voice 0.6-0.8, heavy singing 0.75-0.87.  Mismatching groups are left out: they are what is being judged
+        ref=[r for r in rows if r['P']>=G['gauge_P'] and r['nexp']>=5]
+        if ref:
+            w=np.array([r['nexp'] for r in ref],float); fh=float((w*np.array([r.get('hconf',1.0) for r in ref])).sum()/w.sum())
+            if fh<G['file_hconf_min']: return [None]*len(rows)      # a degraded recording: what the model 'hears' there is no evidence against a caption, so pass F does not judge
+    v=[group_verdict(r,G) for r in rows]
+    sus=lambda r: r['nexp']<=G['weak'] and r['dll']>=G['suspect_dll'] and r['P']<G['suspect_P']
+    def links(i,j):
+        a,b=(rows[j],rows[i]) if j<i else (rows[i],rows[j])
+        return 1<=b['g0']-a['g1']<=G['link'] and (b['t0']-a['t1'])<G['near']
+    for _ in range(2):
+        for i,r in enumerate(rows):
+            if v[i] or not (r['nexp']<=G['weak'] or r['nfree']<0.5*r['nexp']): continue
+            nb=[j for j in (i-1,i+1) if 0<=j<len(rows) and links(i,j)]
+            anyn=[j for j in (i-1,i+1) if 0<=j<len(rows) and (rows[max(i,j)]['t0']-rows[min(i,j)]['t1'])<G['near']]
+            if nb and all(v[j] for j in nb): v[i]='neighbour'
+            elif nb and sus(r) and all(v[j] or sus(rows[j]) for j in nb): v[i]='suspect'
+            elif not anyn and 2<=r['nfree']<0.5*r['nexp'] and r['P']<=G['P_max']: v[i]='isolated'      # nothing recited before or after it and the model hardly hears its letters
+    return v
+def pass_F(an,lp,words,diag,G=None):
+    """Quran or just Arabic?  A decoded group of verse words is kept only when what the acoustic model hears (open-vocabulary, no verse text) is those words AND the sound around them is not other
+    speech (see group_features / group_verdict).  Replaces the list of known supplications: any sentence that shares a few words with a verse (a supplication, a sermon, a conversation) is judged by
+    what is spoken around and inside the match, never by a list.  Words of the dropped group are removed (nothing is captioned: the schema has no type for it)."""
+    G=G or F_RULE
+    if G.get('off'): return words
+    drop=set(); cw=clamp_pauses(words,an['vf']); orig={id(c):w for c,w in zip(cw,words)}      # judged on the times the output will show: a word does not run on into a pause
+    rows=group_features(an,lp,cw,G)
+    for r,why in zip(rows,group_verdicts(rows,G)):
+        if why:
+            for c in r['words']: drop.add(id(orig[id(c)]))
+            diag.append(dict(p='F',why=why,unit=(round(r['t0'],2),round(r['t1'],2)),added=[],removed=[WORDS[w['g']][:3] for w in r['words']],whisper='',nexp=r['nexp'],nfree=r['nfree'],P=round(r['P'],2),dll=round(r['dll'],2),fpre=r['fpre'],fpost=r['fpost']))
+    return sorted([w for w in words if id(w) not in drop],key=lambda w:w['start'])
+
+Q_RATE=dict(win=3,lim=11.0,pad=0.1,drop_below=0.34,anchor=0.6,min_q=4)
+WHISPER_SRC={'W','U','R','O','S'}      # words that were ADDED because Whisper heard them (independent positive evidence)
+def pass_Q(an,lp,words,diag,k,wav,G=None):
+    """Physical plausibility.  Recitation never runs faster than ~11 letters/s over three words in a row (corpus: median 4, p99 7.7, over 4 000 windows); a decoded group that does is not a recitation of those
+    words in that time: in a sung / melismatic word the acoustic model emits letters that the word-matcher reads as further words (and the no-skip pass then bridges the 'missing' ones).  Whisper, an
+    independent ear, is asked about the group's own sound: a word of the group whose letters are NOT heard (< drop_below, ordered match) is dropped when ANOTHER word of the group IS heard (>= anchor,
+    so the text really belongs to this sound), unless dropping would leave a silent skip.  The window is the group's whole stretch of sound (to the next word outside the group / the end of the voiced unit): the times of interpolated words are not reliable, a real word may sound after them.  Nothing else changes: the sound stays with the word that is heard (the held-tail rule then keeps its caption on screen)."""
+    import fuzzy as FZ,difflib
+    G=G or Q_RATE; vf=an['vf']; units=vf.units(0.25); out=sorted(words,key=lambda w:w['start']); real=[w for w in out if WORDS[w['g']][0]>0]
+    nl=[len(PB.word_letters(w['g'])) for w in real]; flag=set()
+    for i in range(len(real)-G['win']+1):
+        a=real[i]['start']; b=real[i+G['win']-1]['end']
+        if sum(nl[i:i+G['win']])/max(b-a,0.05)>G['lim']: flag.update(range(i,i+G['win']))
+    # excursions: 1-2 words that jump BACK >= 3 words and from there the sequence returns to the frontier at once (no pause around, and not continuing after the repeated word): recitation does not do that
+    # (a repeat goes back and then continues after what it repeated); 1 case in 4 000 word transitions.  Judged by Whisper alone (the structure is the prior): kept when the excursion's letters are heard.
+    exc=set()
+    for i in range(1,len(real)-1):
+        for L in (1,2):
+            if i+L>=len(real): continue
+            pv=real[i-1]; ex=real[i:i+L]; nx=real[i+L]
+            if (all(WORDS[w['g']][0]==WORDS[pv['g']][0] for w in ex+[nx]) and ex[0]['g']<=pv['g']-3 and nx['g']>=pv['g']+1 and nx['g']!=ex[-1]['g']+1
+                    and ex[0]['start']-pv['end']<0.6 and nx['start']-ex[-1]['end']<0.6 and not vf.pauses_in(pv['end'],nx['start'],0.25)): exc.update(range(i,i+L))
+    if not flag and not exc: return out
+    idx=sorted(flag|exc); runs=[]
+    for i in idx:
+        if runs and i==runs[-1][-1]+1: runs[-1].append(i)
+        else: runs.append([i])
+    drop=set()
+    for r in runs:
+        is_exc=all(i in exc for i in r) and not any(i in flag for i in r)
+        grp=[real[i] for i in r]; a=max(0.0,grp[0]['start']-G['pad']); ge=grp[-1]['end']
+        # listen to the group's whole stretch of sound, not only to its (possibly interpolated, hence wrong) times: up to the next word outside the group or the end of the voiced unit
+        ue=[u1 for (u0,u1) in units if u0-0.05<=ge<=u1+0.05]; nx=[w['start'] for w in real if w['start']>=ge-1e-6 and all(w is not x for x in grp)]
+        b=(max(ge,min(ue[0],nx[0]) if nx else max(ge,ue[0])) if ue else ge)+G['pad']
+        txt=whisper_text(k,wav,a,b); q=[int(t) for t in FZ.letters_of_text(txt.split())]
+        if len(q)<(1 if is_exc else G['min_q']): continue
+        ml=[]; own=[]
+        for w in grp:
+            L=[int(t) for t in PB.word_letters(w['g'])]; own.append((len(ml),len(ml)+len(L))); ml+=L
+        hit=[0]*len(ml)
+        for blk in difflib.SequenceMatcher(None,ml,q,autojunk=False).get_matching_blocks():
+            for t in range(blk.a,blk.a+blk.size): hit[t]=1
+        frac=[sum(hit[x:y])/max(1,y-x) for x,y in own]
+        if (max(frac)>=G['drop_below']) if is_exc else (max(frac)<G['anchor']): continue            # excursion: nothing of it heard; rate group: another word of the group must be heard (the text belongs to this sound)
+        bad=[w for w,f in zip(grp,frac) if f<G['drop_below'] and w.get('src','q') not in WHISPER_SRC]       # only words whose sole support is the decoder / a structural bridge; a word a Whisper pass added because Whisper HEARD it keeps that positive evidence (one window's silence is weak: Whisper's text changes with the window)
+        if not bad: continue
+        keep=[w for w in real if all(w is not x for x in bad) and id(w) not in drop]
+        k0=[w for w in keep if w['end']<=grp[0]['start']+1e-6][-1:]; k1=[w for w in keep if w['start']>=grp[-1]['end']-1e-6][:1]
+        ok=True
+        survivors=[w for w in grp if all(w is not x for x in bad)]
+        seq=k0+survivors+k1
+        for u,v in zip(seq,seq[1:]):
+            if WORDS[u['g']][0]>0 and WORDS[v['g']][0]==WORDS[u['g']][0] and v['g']>u['g']+1 and v['g']-u['g']<=9 and v['start']-u['end']<0.35: ok=False
+        if not ok: continue
+        for w in bad: drop.add(id(w))
+        diag.append(dict(p='Q',unit=(round(grp[0]['start'],2),round(grp[-1]['end'],2)),added=[],removed=[WORDS[w['g']][:3] for w in bad],whisper=txt[:60],heard=[round(f,2) for f in frac]))
+    return sorted([w for w in out if id(w) not in drop],key=lambda w:w['start'])
+ISO_MIN=0.20      # an isolated single decoded word shorter than this is a decoder artefact
+T_STUB=dict(per_letter=0.07,frac=0.6,min_letters=4,reach=0.8,min_hold=0.25,rate_ok=6.0,min_room=0.15)   # rate_ok: the typical pace (letters/s) a stub's sound is assumed to have had (corpus: words median 5.6, 3-word windows p99 7.5); it takes at most the unexplained sound on its left
 def pass_T(an,lp,words,diag,k,G=None):
     """The decoder places a word where its LAST spotted letters are: a sung / held word then keeps a few ms (a 7-letter word of 0.08 s), the rest of its sound is 'unexplained', and a stub that falls into a
     pause carries no sound at all.  A decoded word with less than frac x per_letter seconds per letter (a 7-letter word under 0.3 s) is therefore given the sound that belongs to it: the voiced stretch it
@@ -807,6 +1143,19 @@ def pass_T(an,lp,words,diag,k,G=None):
     measured by the word's OWN letters (the slowest plausible recitation is 14 letters/s); no word is added or removed, only its time span changes."""
     import tail as TL
     G=G or T_STUB; vf=an['vf']; units=vf.units(0.25); pnb=an.get('pnb'); out=sorted(words,key=lambda w:w['start']); real=[w for w in out if WORDS[w['g']][0]>0]; changed=0
+    # (0) two kinds of stub are decoder artefacts, not recitation: an ISOLATED one (neither neighbour in time continues it: 'alayhim' of another surah in a 12-s stretch of Surah ash-Shams, 0.12 s for 5
+    # letters) and a stub IMMEDIATELY FOLLOWED by the same word (gap < 0.5 s: a double of the word that comes next, 0.14 s for 6 letters).  They are dropped here, before the others get their sound.
+    drop=set()
+    for i,w in enumerate(real):
+        nl=len(PB.word_letters(w['g'])); d=w['end']-w['start']
+        if nl<G['min_letters'] or d>=G['frac']*G['per_letter']*nl: continue
+        prv=real[i-1] if i>0 else None; nx=real[i+1] if i+1<len(real) else None
+        isolated=(prv is None or prv['g']!=w['g']-1 or w['start']-prv['end']>1.5) and (nx is None or nx['g']!=w['g']+1 or nx['start']-w['end']>1.5)
+        double=nx is not None and nx['g']==w['g'] and nx['start']-w['end']<0.5
+        if isolated or double:
+            drop.add(id(w)); diag.append(dict(p='T',unit=(round(w['start'],2),round(w['end'],2)),added=[],removed=[('stub-'+('double' if double else 'isolated'),[WORDS[w['g']][:3]])],whisper='',was=(round(w['start'],2),round(w['end'],2))))
+    if drop:
+        out=[w for w in out if id(w) not in drop]; real=[w for w in out if WORDS[w['g']][0]>0]
     for i,w in enumerate(real):
         nl=len(PB.word_letters(w['g'])); d=w['end']-w['start']
         if nl<G['min_letters'] or d>=G['frac']*G['per_letter']*nl: continue
@@ -825,7 +1174,54 @@ def pass_T(an,lp,words,diag,k,G=None):
         if e-max(a0,start)<G['min_hold'] or e<=w['end']+0.05: continue
         diag.append(dict(p='T',unit=(round(start,2),round(e,2)),added=[('stub',[WORDS[w['g']][:3]])],removed=[],whisper='',was=(round(w['start'],2),round(w['end'],2))))
         w['start']=start; w['end']=e; changed+=1
-    return out
+    # (2) a stub that could not grow to the right (the next word follows at once, or the unit ends): its sound lies on its LEFT - the decoder keeps the LAST spotted letters - between the previous word's end and the stub.
+    # A run of consecutive stubs shares that sound, from the right; each takes what a word of that length has at the typical pace (rate_ok), at most the unexplained sound that is there: never across a pause, never into the previous word.
+    real=sorted([w for w in out if WORDS[w['g']][0]>0],key=lambda w:w['start'])
+    def _stub(w):
+        n_=len(PB.word_letters(w['g'])); return n_>=G['min_letters'] and w['end']-w['start']<G['frac']*G['per_letter']*n_
+    i=0
+    while i<len(real):
+        if not _stub(real[i]): i+=1; continue
+        j=i
+        while j+1<len(real) and _stub(real[j+1]) and real[j+1]['g']==real[j]['g']+1: j+=1
+        grp=real[i:j+1]; prev=real[i-1] if i>0 else None
+        if prev is None or grp[0]['g']!=prev['g']+1: i=j+1; continue          # the unexplained sound on the left belongs to the stub only when the stub CONTINUES the word before it (a restart / back-jump has no such link)
+        L0=prev['end']; R=grp[-1]['end']
+        # (2a) JOINT ALIGNMENT (the standard CTC forced alignment of known text): the previous word and the stubs are aligned together over their stretch of sound by one Viterbi path over the letter
+        # posteriors, so the weak emissions of a sung word decide where the words are (the decoder's span of the previous word had swallowed the stubs' sound).  Needs a stretch without a pause.
+        nx_=real[j+1] if j+1<len(real) else None
+        ta=prev['start']-0.05; tb=(nx_['start']-0.04) if nx_ is not None else min(an['dur'],R+0.5)
+        if vf.pauses_in(ta+0.3,grp[0]['start'],0.25): ta=None                       # a pause inside: the previous word is not part of this sung stretch
+        done=False
+        if ta is not None and tb-ta>0.5:
+            chain=[prev]+grp; toks=[]; cnt=[]
+            for w in chain: t_=[int(x) for x in PB.word_letters(w['g'])]; toks+=t_; cnt.append(len(t_))
+            f0=max(0,int(ta/FR)); f1=min(len(lp),int(tb/FR)+1); lpw=lp[f0:f1]
+            if len(lpw)>=len(toks)+2:
+                sc_,fr_=PB.spot(lpw,np.array(toks,np.int32)); tm=[]; i0=0
+                for c in cnt: tm.append(((f0+fr_[i0])*FR,(f0+fr_[i0+c-1])*FR+0.06)); i0+=c
+                tm[-1]=(tm[-1][0],max(tm[-1][1],R))
+                ok_=abs(tm[0][0]-prev['start'])<=0.35 and all(b_-a_>=0.04*c for (a_,b_),c in zip(tm,cnt)) and all(tm[x][1]<=tm[x+1][0]+0.07 for x in range(len(tm)-1)) and (nx_ is None or tm[-1][1]<=nx_['start']+0.02)
+                if ok_:
+                    for w,(a_,b_) in zip(chain[1:],tm[1:]):
+                        diag.append(dict(p='T',unit=(round(a_,2),round(b_,2)),added=[('stub-joint',[WORDS[w['g']][:3]])],removed=[],whisper='',was=(round(w['start'],2),round(w['end'],2))))
+                        w['start']=a_; w['end']=max(b_,a_+0.06); changed+=1
+                    prev['end']=min(prev['end'],max(tm[0][1],prev['start']+0.06)) if tm[0][1]<prev['end'] else prev['end']
+                    done=True
+        if done: i=j+1; continue
+        L0=prev['end']
+        ps=vf.pauses_in(L0,grp[0]['start'],0.2)
+        if ps: L0=max(L0,max(q['t1'] for q in ps))                                 # only the voiced stretch that touches the stub
+        end_to=R; plan=[]
+        for w in reversed(grp):
+            need=len(PB.word_letters(w['g']))/G['rate_ok']; st=max(L0+0.02,end_to-need)
+            if end_to-st<0.5*need or end_to-st<G['min_room'] or not any(u[0]-0.05<=st and end_to<=u[1]+0.05 for u in units): break
+            plan.append((w,st,end_to)); end_to=st-0.02
+        for w,st,en in plan:
+            diag.append(dict(p='T',unit=(round(st,2),round(en,2)),added=[('stub-left',[WORDS[w['g']][:3]])],removed=[],whisper='',was=(round(w['start'],2),round(w['end'],2))))
+            w['start']=st; w['end']=en; changed+=1
+        i=j+1
+    return sorted(out,key=lambda w:w['start'])
 # ---------------------------------------------------------------- pass C: structure before a recitation start (RC5, RC6)
 LETTER_NAMES={'ا':'ألف','ل':'لام','م':'ميم','ر':'را','ص':'صاد','ك':'كاف','ه':'ها','ي':'يا','ع':'عين','ط':'طا','س':'سين','ح':'حا','ق':'قاف','ن':'نون'}
 MUQATTAAT=[(2,1),(3,1),(7,1),(10,1),(11,1),(12,1),(13,1),(14,1),(15,1),(19,1),(20,1),(26,1),(27,1),(28,1),(29,1),(30,1),(31,1),(32,1),(36,1),(38,1),(40,1),(41,1),(42,1),(42,2),(43,1),(44,1),(45,1),(46,1),(50,1),(68,1)]
@@ -854,8 +1250,9 @@ def _formula_words(name,fr,f0,ftxt):
         if c==0: continue
         ts=(f0+fr[i0])*FR; te=(f0+fr[i0+c-1])*FR+0.06; i0+=c; out.append(dict(g=g0+wi,start=ts,end=max(te,ts+0.06),src='C'))
     return out
-def _formula_by_whisper(k,wav,lp,us,name,diag):
-    """a unit whose own Whisper transcript matches the formula text (>=70 % of the formula letters, >=70 % of Whisper's letters) is that formula; timing from the CTC probe if it confirms (z>=1.5), else spread over the unit"""
+def _formula_by_whisper(k,wav,lp,us,name,diag,cov=0.7,prec=0.7,min_m=0,z_gate=None):
+    """a unit whose own Whisper transcript matches the formula text (>=70 % of the formula letters, >=70 % of Whisper's letters) is that formula; timing from the CTC probe if it confirms (z>=1.5), else spread over the unit.
+    cov/prec/min_m/z_gate: the structurally anchored variant (isti'adha right before a found basmala) accepts a weaker reading (cov 0.4, prec 0.6, >=8 letters) but then also needs a positive CTC probe (z >= z_gate)"""
     import difflib,fuzzy as FZ
     ftxt=FORMULA_TEXT[name]; fl=[int(t) for t in text_tokens(' '.join(ftxt))]
     for (u0,u1) in reversed(us):
@@ -863,8 +1260,9 @@ def _formula_by_whisper(k,wav,lp,us,name,diag):
         wl=[int(t) for t in FZ.letters_of_text(unit_text(k,wav,u0,u1).split())]
         if len(wl)<8: continue
         sm=difflib.SequenceMatcher(None,fl,wl,autojunk=False); m=sum(b.size for b in sm.get_matching_blocks())
-        if m/len(fl)>=0.7 and m/len(wl)>=0.7:
+        if m/len(fl)>=cov and m/len(wl)>=prec and m>=min_m:
             r=_spot_win(lp,u0,u1,text_tokens(' '.join(ftxt)))
+            if z_gate is not None and not (r and r[0]>=z_gate): continue
             if r and r[0]>=1.5 and r[1]>=-6.0: z,sc,fr,f0=r; fw=_formula_words(name,fr,f0,ftxt); mode='probe'
             else:
                 cnt=[len(text_tokens(w)) for w in ftxt]; g0,nb=R.FORM_IDS[name]; tot=sum(cnt); t=u0+0.1; span=(u1-u0)-0.2; fw=[]
@@ -940,11 +1338,23 @@ def pass_C(an,lp,words,diag,k=None,wav=None):
                 if w1-w0<1.5 or w1-w0>25: continue
                 r=_spot_win(lp,w0,w1,toks)
                 if r and r[1]>=-5.5 and r[0]>=5.0 and (best is None or r[0]>best[0][0]): best=(r,k1,w0,w1)
+            ist_found=bool(best)
             if best:
                 (z,sc,fr,f0),k1,w0,w1=best; fw=_formula_words('istiadha',fr,f0,ftxt); out+=fw
                 diag.append(dict(p='C3',formula='istiadha',z=round(z,1),score=round(sc,2),t=round(fw[0]['start'],2)))
                 for w in list(out):
                     if WORDS[w['g']][0]>0 and w['src']!='C1' and w0-0.2<=w['start']<=w1 and not any(w is x for sp in subs for x in sp['words']): out.remove(w)
+            if not ist_found:
+                # structural fallback: the isti'adha always comes right before the basmala.  The last unexplained unit before a basmala found in this region (gap <= 3.5 s, 1.5-9 s long) is the isti'adha when its own
+                # Whisper text resembles it (>= 40 % of the formula's letters, >= 60 % of Whisper's, >= 8 letters; verse units never reach that: 0 of 514, best 0.42) AND the CTC probe is positive (z >= 0.5)
+                bm=[w for w in out if WORDS[w['g']][0]==0 and region0-0.5<=w['start']<t_s]
+                if bm:
+                    b0=min(w['start'] for w in bm); cand=[u for u in us if u[1]<=b0+0.1 and b0-u[1]<=3.5 and 1.5<=u[1]-u[0]<=9.0][-1:]
+                    fw,uu=_formula_by_whisper(k,wav,lp,cand,'istiadha',diag,cov=0.4,prec=0.6,min_m=8,z_gate=0.5) if (cand and k is not None) else (None,None)
+                    if fw:
+                        out+=fw
+                        for w in list(out):
+                            if WORDS[w['g']][0]>0 and w['src']!='C1' and uu[0]-0.2<=w['start']<=uu[1] and not any(w is x for sp in subs for x in sp['words']): out.remove(w)
         prev_end=S['words'][-1]['end']
     return sorted(out,key=lambda w:w['start'])
 # ---------------------------------------------------------------- pass A (optional): long held word with a re-articulation dip
@@ -1006,6 +1416,48 @@ def convert_basmala(spans):
             for j,w in enumerate(sp['words']): w['g']=base+j; w['id']=WORDS[base+j]
             sp['qw0']=base; sp['qw1']=base+len(sp['words'])-1; sp.pop('formula',None)
     return spans
+# ---------------------------------------------------------------- pass M: occurrence audit
+M_GATE=dict(margin=float(__import__('os').environ.get('QURAN_M_MARGIN','0.5')),max_span=8.0,pad=0.1,stub=0.4)      # max_span: how far apart (START to START: a word's END is the unreliable end of a held word - a gap of 3.02 s on the GPU path against 1.0 s on the CPU path hid 24:6 w10) two occurrences may be to be audited; the likelihood test itself, not the distance, decides
+def _ctc_nll(lp,f0,f1,tokens):
+    import torch
+    x=torch.from_numpy(np.ascontiguousarray(lp[f0:f1],dtype=np.float32)).unsqueeze(1)
+    if x.shape[0]<len(tokens)+1: return 1e4
+    return float(torch.nn.functional.ctc_loss(x,torch.tensor(tokens,dtype=torch.long).unsqueeze(0),torch.tensor([x.shape[0]]),torch.tensor([len(tokens)]),blank=0,reduction='sum',zero_infinity=True))
+def pass_M(an,lp,words,diag,G=None):
+    """OCCURRENCE AUDIT: one word or two?  Passes S (split a long word that is 'sung twice across a pause') and B (free sound = a repeat of the previous word) and others add a SECOND occurrence of a word that the
+    decoder already has right next to it, on weak evidence (Whisper's TEXT: it completes words it only half hears, and a doubled consonant - 'mut-taqin' - leaves a 0.25 s closure inside ONE word that looks like a
+    pause).  Found by 43:67 'al-muttaqin' shown twice (the second 9.96-11.60 s was the held note of the first), 3:89 'wa-aslahu' twice, and audited on the 101 outputs: of 31 adjacent same-word pairs 28 are not supported.
+    The acoustic model decides, on RELATIVE evidence that does not depend on the scale of the posteriors: over the stretch [first.start, second.end] the CTC likelihood of the word's full token sequence ONCE against
+    TWICE.  A held or sung single word can stretch over the whole stretch (CTC lets a letter span many frames), but it cannot explain a second set of different letters; a real repeat can be explained only by two
+    occurrences.  Per token: real repeats -1.4 / -1.5 / -0.2 (3:191 'subhanaka', 2:185, 19:60), unsupported ones +1.5 ... +13.  Unsupported: the two are MERGED into one word covering the stretch."""
+    import qdecode as QD,ctcdec as C
+    G=G or M_GATE; out=sorted(words,key=lambda w:w['start']); changed=True
+    while changed:
+        changed=False; real=[w for w in out if WORDS[w['g']][0]>0]
+        pairs=[]
+        for i,x in enumerate(real):
+            for y in real[i+1:]:
+                if y['start']-x['start']>G['max_span']: break
+                if WORDS[y['g']][:2]!=WORDS[x['g']][:2]:
+                    if y['end']-y['start']<G['stub']: continue            # a short word of ANOTHER verse inside the stretch is a stray stub of the held sound (91:3: 'narun' of 90:20 for 0.12 s inside the held 'wa-n-nahari'), not speech
+                    break
+                if y['g']==x['g']: pairs.append((x,y))
+                break                                                      # the next word of the SAME verse decides: a word between two occurrences (a repeated phrase 'a b c a b c') makes them a phrase repeat, never a doubled word
+        for x,y in pairs:
+            if x['g']!=y['g'] or y['start']-x['start']>G['max_span'] or y['start']<x['start']: continue
+            toks=[int(t) for t in QD.TOK[QD.WSTART[x['g']]:QD.WEND[x['g']]+1] if int(t)!=C.WORD_SEP]
+            if len(toks)<2: continue
+            f0=max(0,int((x['start']-G['pad'])/FR)); f1=min(len(lp),int((y['end']+G['pad'])/FR)+1)
+            n1=_ctc_nll(lp,f0,f1,toks); n2=_ctc_nll(lp,f0,f1,toks+[C.WORD_SEP]+toks); d=(n2-n1)/len(toks)
+            if d>G['margin']:
+                # WHERE does the merged word end?  The word's letters decide (monotone letter spotting over the stretch): if they continue after the pause between the two occurrences (a breath INSIDE a held word: 'u | laa'ika'
+                # 40:40, 'wa | n-nahari' 91:3, 'ja | nna' 6:76) the word spans the pause (exempt from the pause clamp: otherwise the second half of the sound has no caption); if they end with the first occurrence
+                # (39:63 'wa-l-ard': the second occurrence was the start of the NEXT phrase) the word keeps its own end and the pause stays a phrase boundary.
+                pr=PB.probe(lp,x['start']-G['pad'],y['end']+G['pad'],[x['g']]); t_last=(pr['times'][-1]+0.06) if len(pr.get('times',[])) else x['end']
+                new_end=min(y['end'],max(x['end'],t_last)); x['span_ok']=bool(new_end>x['end']+0.25); x['end']=new_end; out.remove(y); changed=True
+                diag.append(dict(p='M',word=list(WORDS[x['g']][:3]),t=(round(x['start'],2),round(x['end'],2)),per_token=round(d,2),removed_src=y.get('src','q')))
+                break
+    return sorted(out,key=lambda w:w['start'])
 # ---------------------------------------------------------------- entry point
 def repair(an,k,passes=None,wav=None):
     P=dict(PASSES); P.update(passes or {})
@@ -1030,11 +1482,20 @@ def repair(an,k,passes=None,wav=None):
     if P['U']: words=pass_K(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('K',words)     # last: only skips that no evidence-based pass could fill
     import edgecomp as _EC
     if _EC.ON: words=pass_H(an,lp,words,diag,k,wav=wav); T('H',words)      # head/tail words by relative evidence (needs no Whisper)
+    if _os.environ.get('QURAN_PASS_X','1')=='1': words=pass_X(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('X',words)      # a word cut by the clip boundary
+    if _os.environ.get('QURAN_PASS_Q','1')=='1': words=pass_Q(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('Q',words)      # an impossibly fast group that Whisper does not hear is not recitation
+    if _os.environ.get('QURAN_PASS_F','1')=='1': words=pass_F(an,lp,words,diag); T('F',words)      # Quran or just Arabic: what is heard (open vocabulary) and the words before / after (replaces the list of supplications)
+    if _os.environ.get('QURAN_PASS_M','1')=='1': words=pass_M(an,lp,words,diag); T('M',words)      # one word or two: every adjacent same-word pair needs the acoustic model's likelihood of TWO occurrences
     if _os.environ.get('QURAN_PASS_T','1')=='1': words=pass_T(an,lp,words,diag,k); T('T',words)      # stubs get their own sound
     words=clamp_pauses(words,an['vf']); T('clamp',words)        # invariant must also hold for words added by the passes (interpolated/probed)
     if TR is not None: an['trace']=TR
     spans=regroup(words)
     # a decoded single word that lasts <80 ms and is not part of a chain is a decoder artefact, not recitation
-    spans=[sp for sp in spans if not (len(sp['words'])==1 and sp['words'][0]['end']-sp['words'][0]['start']<0.08 and not sp.get('formula'))]
+    # (a stub is judged by its LETTERS - less than T_STUB frac x per_letter seconds each, as in pass T - not only by an absolute 80 ms: 'alayhim' of another surah, 5 letters in 0.12 s after the pause clamp)
+    def _isostub(sp):
+        if len(sp['words'])!=1 or sp.get('formula'): return False
+        w=sp['words'][0]; d=w['end']-w['start']; nl=len(PB.word_letters(w['g'])) if WORDS[w['g']][0]>0 else 0
+        return d<ISO_MIN or (nl>=T_STUB['min_letters'] and d<T_STUB['frac']*T_STUB['per_letter']*nl)      # ISO_MIN: of the 28 isolated single words of the 101 outputs the two artefacts last 0.12 and 0.14 s, the next real one 0.36 s
+    spans=[sp for sp in spans if not _isostub(sp)]
     an['spans']=convert_basmala(spans); an['diag']=diag
     return an

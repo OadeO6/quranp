@@ -30,5 +30,6 @@ def gidx(s,a,w): return VERSE_START[(s,a)]+w-1
 # pseudo-verses for non-Quranic formulae (ids continue after the Quran): istiadha = surah -1, basmala = surah 0
 FORMULA_TEXT={'istiadha':['أَعُوذُ','بِٱللَّهِ','مِنَ','ٱلشَّيْطَـٰنِ','ٱلرَّجِيمِ'],'basmala':['بِسْمِ','ٱللَّهِ','ٱلرَّحْمَـٰنِ','ٱلرَّحِيمِ']}
 FORMULA_SURAH={'istiadha':-1,'basmala':0}
+
 for _n,_ws in FORMULA_TEXT.items():
     for _i,_w in enumerate(_ws,1): WORDS.append((FORMULA_SURAH[_n],1,_i)); SK.append(skel(_w))
