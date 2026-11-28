@@ -1,6 +1,6 @@
 """v2 JSON builder: caption timing from the voice-flow layer (pause/sound-end based), repeat flags from real back-jumps.
 (derived from qjson.py; schema unchanged: quran-translation-timeline/1)"""
-import sys,os,json,numpy as np
+import sys,os,re,json,numpy as np
 sys.path.insert(0,'/home/ubuntu/quran_exp/engine1-fork/tools')
 from qtext import WORDS,Q,FORMULA_TEXT,VERSE_START
 import sahih_split2 as SS,translation as TRN
@@ -53,18 +53,10 @@ def fill_translations(segs,tids):
         for t_ in tids: assign_english_blocks(segs,t_)
     for sg in segs: sg['en']=sg['tr'][tids[0]]
 EN_BLOCKS=os.environ.get('QURAN_EN_BLOCKS','1')=='1'      # 0 = the monotone alignment only (every source has one: sahih_split2.align_verse_tr)
-def assign_english_blocks(segs,tid=None):
-    """English of every verse caption from ALL the captions of one recitation pass of the verse at once (sahih_split2.split_blocks): the English follows the order of the captions, not of the words inside a caption
-    (the monotone word alignment cut 18:45 'the vegetation of the earth mingles with it' at the wrong places).  A pass = consecutive parts of one verse with increasing words; a repeat (a word <= the previous one)
-    or another verse starts a new pass.  A caption's English is the join of the pieces of its verse parts; anything that comes out empty keeps the old per-range English."""
-    runs=[]; cur=None
-    for si,sg in enumerate(segs):
-        if sg['type']!='verse': cur=None; continue
-        for pi,(s_,a_,i0,i1) in enumerate(sg['parts']):
-            if cur is not None and cur['key']==(s_,a_) and i0>cur['last']: cur['items'].append((si,pi,i0,i1)); cur['last']=i1
-            else: cur=dict(key=(s_,a_),items=[(si,pi,i0,i1)],last=i1); runs.append(cur)
-    piece={}; done={}              # done: the English an identical range got in an earlier pass (a repeat reads exactly like the first time)
-    spans_done={}; default=(tid or TRN.ids()[0])==TRN.DEFAULT       # other sources: the TOKEN SPAN a repeated block got the first time is imposed on later passes (sahih_split2._apply_fixed): its neighbours then take exactly the rest; the default source keeps its reviewed behaviour
+def _cut_runs(runs,tid,default):
+    """the English pieces of every pass (run) of every verse, pass by pass: {(segment, part): text}.  done: the English an identical range got in an earlier pass (a repeat reads exactly like the first time);
+    other sources: the TOKEN SPAN a repeated block got the first time is imposed on later passes (sahih_split2._apply_fixed): its neighbours then take exactly the rest."""
+    piece={}; done={}; spans_done={}
     for r in runs:
         s_,a_=r['key']
         try:
@@ -80,6 +72,59 @@ def assign_english_blocks(segs,tid=None):
             if key in done: pc=done[key]; used=True
             else: done[key]=pc if used else None
             if used and pc is not None: piece[(si,pi)]=pc          # not used -> the monotone alignment stands for this part
+    return piece
+def _flaws(tid,run_texts):
+    """the visible flaws of the captions of one verse (a list of passes, each a list of caption texts): the detectors of check_edges / check_balance - a caption with no text, with no content word,
+    ending on a word that cannot end a phrase, starting with a word that attaches to the one before, and a content word shown in two captions of one pass (a duplicated seam)"""
+    PF=TRN.get(tid).profile; dang=getattr(PF,'edge_dang',frozenset()); orph=getattr(PF,'orphan',frozenset()); n=0
+    for texts in run_texts:
+        seen={}
+        for t in texts:
+            t=(t or '').strip(); tk=t.split()
+            if not tk: n+=1; continue                      # (a caption that shows the continuation mark '\u2026' is the DESIGNED answer for words the translator folded into a neighbour's clause: not a flaw)
+            if t=='\u2026': continue
+            content=[x for x in tk if re.search(r'\w',x) and not PF.is_func(x)]
+            if not content: n+=2
+            if len(tk)>=2:
+                if not (PF.punct_end.search(tk[-1]) or re.search(r"[.?!:;,\"\u201d)\]]$",tk[-1])) and PF.core(tk[-1]) in dang: n+=1
+                if PF.core(tk[0]) in orph: n+=1
+            for x in {PF.core(c) for c in content if len(PF.core(c))>=3}: seen[x]=seen.get(x,0)+1
+        n+=2*sum(v-1 for v in seen.values() if v>1)
+    return n
+def _adopt_union(segs,runs,piece,tid):
+    """A VERSE RECITED IN SEVERAL PASSES (a repeat) can also be cut ONCE over the distinct blocks of all its passes, like a single pass: every Arabic block then reads the same in every pass.  (Cut pass by pass, the first pass can absorb
+    the text of the words it does not show yet: Hindi 2:155 'dhanon, pranon aur phalon ki' went under 'min al-khawf wal-ju'' and the last caption was left with one token that the previous one also showed.)  The single cut
+    is only ADOPTED where it shows FEWER visible flaws than the pass-by-pass reading (_flaws): the pass-by-pass reading follows the monotone alignment of the translator's order and was right in the cases where the single cut
+    moved a boundary on noisy evidence (blind reading: Spanish 12:31 'sus | habladurias las invito, les | preparo un banquete y dio a cada', Urdu 14:12 'jabke asi | ne hamen...').  Anything else keeps the pass-by-pass reading."""
+    byverse={}
+    for r in runs: byverse.setdefault(r['key'],[]).append(r)
+    for key,rs in byverse.items():
+        if len(rs)<2: continue
+        blocks=sorted({(i0,i1) for r in rs for _,_,i0,i1 in r['items']})
+        if any(blocks[k][0]<=blocks[k-1][1] for k in range(1,len(blocks))): continue          # overlapping ranges between passes: the pass-by-pass reading stays
+        try: pcs,used,_=SS.split_blocks_hybrid(key[0],key[1],blocks,tid=tid)
+        except Exception: continue
+        if not used or any(not (pc or '').strip() for pc in pcs): continue
+        u={b:pc for b,pc in zip(blocks,pcs)}
+        def old(si,pi): return segs[si]['tr'][tid] if len(segs[si]['parts'])==1 else ''
+        if any(len(segs[si]['parts'])!=1 for r in rs for si,pi,_,_ in r['items']): continue         # a caption that also shows another verse: not scored here
+        tp=[[piece.get((si,pi)) or old(si,pi) for si,pi,_,_ in r['items']] for r in rs]; tu=[[u[(i0,i1)] for _,_,i0,i1 in r['items']] for r in rs]
+        if _flaws(tid,tu)<_flaws(tid,tp):
+            for r in rs:
+                for si,pi,i0,i1 in r['items']: piece[(si,pi)]=u[(i0,i1)]
+def assign_english_blocks(segs,tid=None):
+    """English of every verse caption from ALL the captions of one recitation pass of the verse at once (sahih_split2.split_blocks): the English follows the order of the captions, not of the words inside a caption
+    (the monotone word alignment cut 18:45 'the vegetation of the earth mingles with it' at the wrong places).  A pass = consecutive parts of one verse with increasing words; a repeat (a word <= the previous one)
+    or another verse starts a new pass.  A caption's English is the join of the pieces of its verse parts; anything that comes out empty keeps the old per-range English."""
+    runs=[]; cur=None
+    for si,sg in enumerate(segs):
+        if sg['type']!='verse': cur=None; continue
+        for pi,(s_,a_,i0,i1) in enumerate(sg['parts']):
+            if cur is not None and cur['key']==(s_,a_) and i0>cur['last']: cur['items'].append((si,pi,i0,i1)); cur['last']=i1
+            else: cur=dict(key=(s_,a_),items=[(si,pi,i0,i1)],last=i1); runs.append(cur)
+    default=(tid or TRN.ids()[0])==TRN.DEFAULT       # the default source keeps its reviewed behaviour
+    piece=_cut_runs(runs,tid,default)               # pass by pass (a repeated block keeps the token span it got the first time)
+    if not default and os.environ.get('QURAN_EN_UNION','1')=='1': _adopt_union(segs,runs,piece,tid)
     for si,sg in enumerate(segs):
         if sg['type']!='verse': continue
         ps=[piece.get((si,pi)) for pi in range(len(sg['parts']))]

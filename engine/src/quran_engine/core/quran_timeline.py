@@ -83,12 +83,12 @@ def run(src,out_json=None,preview=None,translations=None):
     import pipeline2 as P2
     return P2.run(src,out_json,preview,translations=translations)
 if __name__=="__main__":
-    ap=argparse.ArgumentParser(); ap.add_argument('input'); ap.add_argument('-o','--output'); ap.add_argument('--preview'); ap.add_argument('--waqf',default=None,choices=['off','strict'],help="strict = caption boundaries follow the mushaf's stop signs (opt-in; default off: the captions follow the reciter's sound)"); ap.add_argument('--translation',default=None,help='translation source id(s), comma separated, the first is primary (default: env QURAN_TRANSLATION or yusuf_ali; --list-translations shows every source with its copyright status)'); ap.add_argument('--list-translations',action='store_true',help='print the supported translation sources with their status (available / unclear / unavailable) and exit'); ap.add_argument('--force-unverified',action='store_true',help="allow translation sources whose status is 'unavailable' (they need the rights holder's explicit permission): without this flag they are refused"); ap.add_argument('--strict-copyright',action='store_true',help="use ONLY sources whose status is 'available'")
+    ap=argparse.ArgumentParser(); ap.add_argument('input',nargs='?'); ap.add_argument('-o','--output'); ap.add_argument('--preview'); ap.add_argument('--waqf',default=None,choices=['off','strict'],help="strict = caption boundaries follow the mushaf's stop signs (opt-in; default off: the captions follow the reciter's sound)"); ap.add_argument('--translation',default=None,help='translation source id(s), comma separated, the first is primary (default: env QURAN_TRANSLATION or yusuf_ali; --list-translations shows every source with its copyright status)'); ap.add_argument('--list-translations',action='store_true',help='print the supported translation sources with their status (available / unclear / unavailable) and exit'); ap.add_argument('--force-unverified',action='store_true',help="allow translation sources whose status is 'unavailable' (they need the rights holder's explicit permission): without this flag they are refused")
     a=ap.parse_args()
     sys.path.insert(0,os.path.join(os.path.dirname(os.path.abspath(__file__)),'tools')); import translation as TRN
     if a.list_translations: TRN.print_listing(); sys.exit(0)
+    if not a.input: ap.error('the following arguments are required: input')
     if a.force_unverified: os.environ['QURAN_FORCE_UNVERIFIED']='1'
-    if a.strict_copyright: os.environ['QURAN_STRICT_COPYRIGHT']='1'
     try: TRN.ids(a.translation)                                    # refuse a forbidden source BEFORE any audio work
     except TRN.TranslationNotAllowed as e: print('error: '+str(e),file=sys.stderr); sys.exit(2)
     out=a.output or os.path.splitext(a.input)[0]+'.quran.json'

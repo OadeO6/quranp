@@ -10,7 +10,9 @@ def arab_unit(u):
 EM_RATE=[float(os.environ.get('QURAN_EM_RATE','5.0'))]      # decay of the positional prior exp(-rate*|relative position difference|) of the EM lexicon; 5.0 = the default source's lexicon (frozen); other sources: build(tr, rate=...)
 def build(tr=None,rate=None):
     import translation as TRN
-    tr=tr or TRN.get(TRN.DEFAULT); PF=tr.profile; RT_=EM_RATE[0] if rate is None else rate
+    tr=tr or TRN.get(TRN.DEFAULT); RT_=EM_RATE[0] if rate is None else rate
+    import langprofile as LP
+    PF=LP.EnglishProfile() if tr.language=='en' else tr.profile          # the lexicon needs only the token key and the glosses: for an English source the FULL profile (EnglishPlusProfile) reads the lexicon itself (its learned cue words use the alignment entropy), so a first build recursed forever (found when Pickthall was re-sourced)
     pairs=[]
     for s in range(1,115):
         for v in Q[str(s)]['verses']:
@@ -220,6 +222,13 @@ def _affinity(s,a,tid=None,pv=True):
             for j in range(M):
                 if BRACKET_NEUTRAL and inbr[j]: continue
                 for i in range(n): aff[j][i]=(PV.DF*aff[j][i]+PV.WF*float(pa[j,i])) if Ef[j] else aff[j][i]+PV.W*float(pa[j,i])
+    if pv:
+        import neural_align as NA
+        na=NA.affinity(s,a,tr.id,M,n)                    # NEURAL channel (tools/neural_align.py): a multilingual encoder's reading of the same tokens, from a small offline file; never for the default source
+        if na is not None:
+            for j in range(M):
+                if BRACKET_NEUTRAL and inbr[j]: continue
+                for i in range(n): aff[j][i]=(NA.W*float(na[j,i])) if NA.ONLY else aff[j][i]+NA.W*float(na[j,i])
     return E,En,Ef,aff,n,M
 def _align_dp(E,Ef,aff,n,M):
     NEG=-1e9; L=8
@@ -277,7 +286,7 @@ if __name__=="__main__":
 # mingles with it'): the monotone DP then leaves words without English and carries a translation over to the wrong captions (18:45: 'mingles' under 'fa-asbaha hashiman').  The editors never do that: they give a caption the
 # English of ITS words, in whatever order.  split_blocks takes the captions of one verse (consecutive word ranges = blocks) and assigns every English token to exactly one block, in order of the blocks but FREE inside a block:
 # the score of a token in a block is its best affinity to ANY word of the block.
-BLK=dict(explain=1.0,protect=1.5,protect_mode='aff',absorb=0.0,len_pen=0.05,cut_punct=0.8,cut_func=-2.6,cut_conj=1.0,pos=1.0,cut_bracket=-1.5,next_close=-0.6,empty_cap=-4.0,empty_gap=-0.2,max_tok=60)
+BLK=dict(cut_chunk2=-4.0,cut_chunk1=-0.6,explain=1.0,protect=1.5,protect_mode='aff',absorb=0.0,len_pen=0.05,cut_punct=0.8,cut_func=-2.6,cut_conj=1.0,pos=1.0,cut_bracket=-1.5,next_close=-0.6,empty_cap=float(os.environ.get('QURAN_EMPTY_CAP','-4.0')),empty_gap=-0.2,max_tok=60)
 _CONJ=set('and but so then or for that which who whom when while because if as nor until unless although thus whoever whatever whether yet'.split())     # a clause starts here: an English caption may end right before
 _DANG=set('the a an of to in on at by for with from and but or so then that which who whom if as than not no is are was were be been being will shall would should can could may might do does did this these those his her their our your my its whose what whatever whoever when while because'.split())     # a caption never ends on these (a pronoun object like 'it' / 'them' may)
 _CLOSE=re.compile(r"^[,;:.\-—!?\"”)\]।॥۔،؛؟]+$")
@@ -334,7 +343,9 @@ def _tables(s,a,segs,P,tid=None):
         elif PF.is_func(t): sc+=P['cut_func']*0.4
         if depth[c]>0: sc+=P['cut_bracket']
         if _CLOSE.match(E[c]): sc+=P['next_close']
+        if CHF is not None and 0<c<M: sc+=(P['cut_chunk2'] if CHF[c]==2 else (P['cut_chunk1'] if CHF[c]==1 else 0.0))          # a boundary INSIDE a phrase (the dependency parse of the translation: tools/chunks.py)
         return sc
+    CHF=_chunk_flags(s,a,tr.id)
     CUT=[cut(c) for c in range(M+1)]
     pre=[]
     for (w1,w2,_) in segs:
@@ -393,7 +404,13 @@ def _guards_ok(s,a,segs,oc,trial,xs,P,tid=None,repair=False):
         for j in new_r-old_r:
             if not segs[owner_old.get(j,x)][2] and En[j]!='<p>' and not Ef[j] and best(j)<=P['absorb']: return False
     return True
-EDGE=dict(on=os.environ.get('QURAN_EN_EDGE','1')=='1',support=float(os.environ.get('QURAN_EN_EDGE_SUPPORT','0.0')),pivot=float(os.environ.get('QURAN_EN_EDGE_PIVOT','0.5')),margin=float(os.environ.get('QURAN_EN_EDGE_MARGIN','0.4')),orphan=os.environ.get('QURAN_EN_EDGE_ORPHAN','1')=='1',default=os.environ.get('QURAN_EN_EDGE_DEFAULT','0')=='1',log=None)       # support: a trailing function token whose affinity to the caption's OWN Arabic words is >= support is explained by them and stays
+HARD_END=frozenset('the a an of to in on at by for with from into onto upon about as than my your his its our their no without within through between among against'.split())          # English words that cannot END a phrase whatever the alignment says (no relative pronouns / conjunctions: the editors' own captions end on 'who' and 'But'; no demonstratives or object pronouns: 'pass this', 'inspired her' end a phrase - blind reading of 22 changed Yusuf Ali captions: 16 : 6 for the rule, the 6 were 'this' and 'her')
+EDGE=dict(hard=os.environ.get('QURAN_EN_EDGE_HARD','1')=='1',on=os.environ.get('QURAN_EN_EDGE','1')=='1',support=float(os.environ.get('QURAN_EN_EDGE_SUPPORT','0.0')),pivot=float(os.environ.get('QURAN_EN_EDGE_PIVOT','0.5')),margin=float(os.environ.get('QURAN_EN_EDGE_MARGIN','0.4')),orphan=os.environ.get('QURAN_EN_EDGE_ORPHAN','1')=='1',orphan_left=os.environ.get('QURAN_EN_EDGE_ORPHAN_LEFT','auto'),margin_left=float(os.environ.get('QURAN_EN_EDGE_MARGIN_LEFT','0.5')),default=os.environ.get('QURAN_EN_EDGE_DEFAULT','0')=='1',log=None)       # support: a trailing function token whose affinity to the caption's OWN Arabic words is >= support is explained by them and stays
+ORPHAN_HARD=os.environ.get('QURAN_EN_EDGE_ORPHAN_HARD','aux')          # aux = tense auxiliaries + ergative marker (Hindi / Urdu), 0 = off
+_AUX={'hi':frozenset('है हैं हो हूँ हूं था थे थी थीं गा गी गे रहा रहे रही हुआ हुई हुए ने'.split()),
+      'ur':frozenset('ہے ہیں ہو ہوں تھا تھے تھی تھیں گا گی گے رہا رہے رہی ہوا ہوئی ہوئے نے'.split()),
+      'bn':frozenset('করে করা করতে করবে করো হয়ে হবে'.split())}          # (Bengali: the light verb of a compound verb - 'smaran | kare', 'prasasta | kare', 'churna-bichurna | haye')
+def _orphan_hard(lang,tok): return ORPHAN_HARD=='aux' and tok in _AUX.get(lang,())
 def _apply_fixed(segs,cuts,fixed):
     """REPEATED BLOCKS READ THE SAME IN EVERY PASS: fixed = {ordinal of the shown caption in this pass: (c0, c1)} = the token span it got the first time the same Arabic words were captioned.  The cuts of that caption are set to it, so its
     neighbours take exactly the tokens that remain (no token lost, none shown twice at the seam).  The edge repair and the block reading see a different NEXT caption in a repeated pass ('singing' | 'singing Glory...', Indonesian 14:12
@@ -403,8 +420,40 @@ def _apply_fixed(segs,cuts,fixed):
         k=caps[ordn]; trial=list(out); trial[k]=c0; trial[k+1]=c1
         if trial[0]==0 and all(trial[i]<=trial[i+1] for i in range(len(trial)-1)): out=trial
     return out
+CHUNKS=os.environ.get('QURAN_CHUNKS','1')=='1'
+def _chunk_flags(s,a,tid):
+    """boundary strengths (0 free / 1 soft / 2 strong) of the dependency parse of the translation of verse (s,a), or None (default source, no parse file, QURAN_CHUNKS=0)"""
+    import translation as TRN
+    if not CHUNKS or (tid or TRN.DEFAULT)==TRN.DEFAULT: return None
+    import chunks as CHK
+    return CHK.flags(s,a,tid) if CHK.available(tid) else None
+SNAP_REACH=int(os.environ.get('QURAN_CHUNK_REACH','6')); SNAP_COST=float(os.environ.get('QURAN_CHUNK_COST','0.15')); SNAP_EMPTY=float(os.environ.get('QURAN_CHUNK_EMPTY','1000')); SNAP_TOL=float(os.environ.get('QURAN_CHUNK_TOL','100'))          # (tried 2.5: boundaries inside a phrase kept where the tokens are tied to their own caption: Haleem 20 : 5 AGAINST, Yusuf 10 : 9 - the affinity of a free paraphrase is not reliable enough to overrule the grammar)
+def _chunk_snap(s,a,segs,cuts,tid):
+    """NO CAPTION BOUNDARY INSIDE A PHRASE (non-default sources with a parse file): a cut that falls between a function word and the word it belongs to ('de | leur Seigneur', 'nek logon | ko', 'He | willeth', 'kare | ga') moves to the nearest
+    phrase boundary within SNAP_REACH tokens, on the side where the tokens' own affinity says they fit better (a shown caption keeps at least one token).  Whatever produced the cut (monotone alignment, block reading,
+    edge repair, borrow) - this is the last word."""
+    f=_chunk_flags(s,a,tid)
+    if f is None: return cuts
+    E,En,Ef,AFF,n,M=_affinity_x(s,a,tid); cuts=list(cuts); K=len(segs)
+    import chunks as CHK; FT=CHK.func_tokens(s,a,tid)
+    best=lambda j,k: 0.0 if (Ef[j] or En[j]=='<p>' or j in FT) else max(AFF[j][i-1] for i in range(segs[k][0],segs[k][1]+1))          # only CONTENT tokens vote: the lexicon links function words and pronouns to Arabic words with a noise of +-6 (the Arabic verb already contains 'and' and 'they': 'dan mereka | memikirkan' = 'wa-yatafakkarun')
+    for k in range(1,K):
+        c=cuts[k]
+        if c<=0 or c>=M or f[c]<2 or not (segs[k-1][2] or segs[k][2]): continue
+        lo=cuts[k-1]; hi=(cuts[k+1] if k+1<len(cuts) else M)          # a neighbouring shown caption may be left EMPTY (it then shows '...' or its own words, like a caption whose words the translator folded into the next clause), at a price: 'dan mereka | memikirkan' = 'wa-yatafakkarun'
+        cand=[]
+        for q in range(max(lo,c-SNAP_REACH),min(hi,c+SNAP_REACH)+1):
+            if q==c or q<=0 or q>=M or f[q]>=2 or _CLOSE.match(E[q]) or re.fullmatch(r"[(\[«“\"‘']+",E[q-1]): continue          # a caption never OPENS with closing punctuation ('? L'alliance', '; mais') nor ENDS on an opening bracket
+            if q>c: g=sum(best(j,k-1)-best(j,k) for j in range(c,q))          # tokens c..q-1 go to the caption before
+            else: g=sum(best(j,k)-best(j,k-1) for j in range(q,c))           # tokens q..c-1 go to the caption after
+            pen=SNAP_EMPTY*((q==cuts[k-1] and segs[k-1][2]) + (q==(cuts[k+1] if k+1<len(cuts) else M) and segs[k][2] and k+1<len(cuts)))
+            cand.append((g-SNAP_COST*abs(q-c)-pen,-abs(q-c),q))
+        if cand:
+            best_=max(cand)
+            if best_[0]>=-SNAP_TOL: cuts[k]=best_[2]          # a boundary inside a phrase is given up only when the tokens that would move are not strongly tied to the caption they are in (on the scale of the block objective: 'Who | are active', 'are active' = fa'iluna stays with its own Arabic word; 'de | leur Seigneur' has no such tie and moves)
+    return cuts
 def _edge_fix(s,a,segs,cuts,tid,fixed=None):
-    c2=_edge_fix_core(s,a,segs,cuts,tid)
+    c2=_chunk_snap(s,a,segs,_edge_fix_core(s,a,segs,cuts,tid),tid)
     return _apply_fixed(segs,c2,fixed) if fixed else c2
 def _edge_fix_core(s,a,segs,cuts,tid):
     """EDGE REPAIR (a property of the cut positions, applied to whichever reading produced them): a caption must not END on a word that cannot end a phrase (the profile's `dang`: 'the', 'of', 'and', 'but', 'a', 'to' / de, et /
@@ -437,7 +486,7 @@ def _edge_fix_core(s,a,segs,cuts,tid):
             if clause_only:
                 go=((nxt-own)>=EDGE['margin'] and (PA is None or nxtp-ownp>=-EDGE['margin'])) or (PA is not None and (nxtp-ownp)>=EDGE['margin'] and (nxt-own)>=-EDGE['margin'])
                 if not go: break
-            elif (own>=EDGE['support'] and own>=nxt) or En_[c-1]==last_gloss or (EDGE['pivot'] is not None and ownp>=EDGE['pivot'] and ownp>=nxtp): break          # explained by the caption's own Arabic words (lexicon link, or the alignment through the default source) or it ENDS the gloss of its last word ('those who', 'but', 'and he': alladhina, lakin, wa-huwa)
+            elif not (EDGE['hard'] and tr.language=='en' and PF.core(E[c-1]) in HARD_END) and ((own>=EDGE['support'] and own>=nxt) or En_[c-1]==last_gloss or (EDGE['pivot'] is not None and ownp>=EDGE['pivot'] and ownp>=nxtp)): break          # (an English article / preposition / possessive is never supported: it cannot end a phrase) explained by the caption's own Arabic words (lexicon link, or the alignment through the default source) or it ENDS the gloss of its last word ('those who', 'but', 'and he': alladhina, lakin, wa-huwa)
             c-=1
         # a short CLAUSE OPENING with no content yet ('...scatter: it is (only) | Allah who prevails', 'intercession. It is | the disbelievers'): the trailing run of function tokens that follows the translator's clause punctuation
         # goes to the next caption together, unless one of its tokens is supported by the caption's own Arabic words (same evidence as above)
@@ -452,11 +501,22 @@ def _edge_fix_core(s,a,segs,cuts,tid):
             if not sup: c=st
         hi=cuts[k+1] if k+1<len(cuts) else M
         while c<hi-1 and _CLOSE.match(E[c]): c+=1          # a caption never OPENS with closing punctuation ('? But most of them...', ': toutes les fois'): it stays with the caption before
+        if orphan and both and c-1>lo and c<hi and ORPHAN_HARD=='aux' and _orphan_hard(tr.language,PF.core(E[c])) and all(_orphan_hard(tr.language,PF.core(t)) or not any(ch_.isalnum() for ch_ in t) for t in E[c:hi]):
+            c=hi          # a caption that would be NOTHING BUT auxiliaries ('hon | gi'): they all belong to the verb before, never 'gi' alone ('hon' moved away and left the suffix: Urdu 10:9)
         while c<hi-1 and orphan and PF.core(E[c]) in orphan and En_[c] in orphan | {PF.core(E[c])}:          # a left-attaching token (postposition / auxiliary) must not OPEN a caption: it goes back to the caption before, unless the lexicon (or the pivot) ties it to the NEW caption's own Arabic words better
+            if _orphan_hard(tr.language,PF.core(E[c])) and c-1>lo: c+=1; continue          # (tense auxiliaries and the ergative marker: they belong to the verb / noun BEFORE them whatever the lexicon says about the Arabic words: 'kare | ga', 'rakkhe | hain', 'us (yaqub) | ne')
             nxt_=max(AFF[c][i-1] for i in range(segs[k][0],segs[k][1]+1)); prv_=max(AFF[c][i-1] for i in range(w1_,w2_+1))
             nxtp_=max(PA[c][i-1] for i in range(segs[k][0],segs[k][1]+1)) if PA is not None else -9.0; prvp_=max(PA[c][i-1] for i in range(w1_,w2_+1)) if PA is not None else -9.0
             if (nxt_>=EDGE['support'] and nxt_>prv_) or (EDGE['pivot'] is not None and nxtp_>=EDGE['pivot'] and nxtp_>prvp_): break
             c+=1
+        # (head-final languages) the orphan STAYED because the Arabic words of the new caption explain it ('ان | پر' = 'on them' = one Arabic word 'alayhim'): then the word it attaches to comes WITH it, unless the caption before explains that word clearly better
+        if (EDGE['orphan_left']=='1' or (EDGE['orphan_left']=='auto' and gl and any(gl))) and orphan and both and c<hi-1 and c-1>lo and PF.core(E[c]) in orphan and En_[c] in orphan | {PF.core(E[c])} and not endp(E[c-1]) and not _CLOSE.match(E[c-1]) and PF.core(E[c-1]) not in orphan:
+            nxt_=max(AFF[c-1][i-1] for i in range(segs[k][0],segs[k][1]+1)); prv_=max(AFF[c-1][i-1] for i in range(w1_,w2_+1))
+            nxtp_=max(PA[c-1][i-1] for i in range(segs[k][0],segs[k][1]+1)) if PA is not None else -9.0; prvp_=max(PA[c-1][i-1] for i in range(w1_,w2_+1)) if PA is not None else -9.0
+            dl,dp=nxt_-prv_,(nxtp_-prvp_ if PA is not None else 0.0)
+            ok_=(dl>=EDGE['margin_left'] or dp>=EDGE['margin_left']) and dl>=-EDGE['margin'] and dp>=-EDGE['margin']          # CLEAR evidence in one channel and none against it in the other (a tie keeps the caption as it was: 'har ek | ko', 'latka | diya hai' moved on ties and were read as wrong)
+            if EDGE['log'] is not None: EDGE['log'].append(('LEFT',s,a,k,E[c-1],E[c],round(nxt_,2),round(prv_,2),round(float(nxtp_),2),round(float(prvp_),2),bool(ok_)))
+            if ok_: c-=1
         while c<hi-1 and _CLOSE.match(E[c]): c+=1          # (again: an orphan that moved back can leave closing punctuation at the start: 'pujya | hai ? ...')
         while c<hi-1 and orphan and sentp(E[c]) and not endp(E[c-1]) and PF.core(E[c]) in orphan: c+=1          # (head-final languages) the LAST word of the sentence that the caption before is in the middle of ('... dharti mein | hai. Kaun hai'): it completes that sentence
         cuts[k]=c
@@ -493,7 +553,7 @@ def _hybrid_raw(s,a,blocks,margin=None,P=None,tid=None,fixed=None):
     p_,u_,fc=fin(oc,False); return p_,u_,max(gains),fc
 BLK_MARGIN=float(os.environ.get('QURAN_EN_BLOCK_MARGIN','3.0'))
 
-def _own_words(s,a,w1,w2,tid,P):
+def _own_words(s,a,w1,w2,tid,P,span=False):
     """the text of a shown caption whose words got none from the cuts (the translator folded them into a neighbour's clause: Yusuf Ali 'made rivers in its midst' for 'in its midst | rivers'): the tokens whose
     best-matching Arabic word is one of the caption's own words (affinity >= 1.0, not a function word / insertion), as the contiguous run around the strongest one.  A word shown twice (here and in the neighbour) is
     far less jarring than the neighbour's whole clause copied (the old fallback: 'to live in; made rivers in its midst;')."""
@@ -501,7 +561,7 @@ def _own_words(s,a,w1,w2,tid,P):
     mine=lambda j:En[j]!='<p>' and aff[j][best(j)-1]>=1.0 and max(range(1,n+1),key=lambda i:aff[j][i-1]) in range(w1,w2+1)
     own=[j for j in range(M) if mine(j) and not Ef[j]]
     if not own: own=[j for j in range(M) if mine(j)]            # a particle caption ('but not'): the function word the lexicon ties to it ('not')
-    if not own: return '…'                                       # nothing of the translator's text belongs to these words (folded into a neighbour's clause): a continuation mark, never the neighbour's clause copied
+    if not own: return None if span else '…'                    # nothing of the translator's text belongs to these words (folded into a neighbour's clause): a continuation mark, never the neighbour's clause copied
     top=max(own,key=lambda j:aff[j][best(j)-1]); lo=hi=top
     while lo-1 in own: lo-=1
     while hi+1 in own: hi+=1
@@ -511,11 +571,63 @@ def _own_words(s,a,w1,w2,tid,P):
     if tied(hi+1): hi+=1
     if tied(lo-1): lo-=1
     while hi+1<M and _CLOSE.match(E[hi+1]): hi+=1
-    return " ".join(E[lo:hi+1])
+    return (lo,hi,E) if span else " ".join(E[lo:hi+1])
+REBAL=os.environ.get('QURAN_EN_REBALANCE','1')=='1'
+def _rebalance(s,a,segs,fc,E,tid,fixed=None):
+    """EMPTY CAPTIONS (non-default sources): a shown caption whose piece is EMPTY (or only punctuation) used to get a token of the neighbour's text by the last-resort fallback (`_own_words`): shown twice ('sabr' under 'wa-bashshiri s-sabirin' while the
+    caption before still showed 'sabr karne walon ko shubh samachar suna den': Hindi 2:155 in the videos where the reciter repeats 'wa-naqsin min al-amwal').  The neighbour's text is SHARED instead: the empty caption takes the neighbour's last
+    (or first) clause - the cut moves to the nearest boundary after the sentence end, else after clause punctuation, else before a clause-opening word, never after a word that cannot end a phrase, never before a left-attaching or closing
+    token - so nothing is shown twice and nothing is empty.  Tried and NOT adopted (blind readings): moving the cut for LOPSIDED but non-empty neighbours by the proportions of the default pieces (Turkish 15 : 11 : 4, Hindi 11 : 9 : 9: it fixed 'sabr' and
+    broke as many captions that were fine).  A repeated block keeps its span (`fixed`).  Returns (cuts, changed)."""
+    import translation as TRN
+    PF=TRN.get(tid).profile; caps=[k for k,(w1,w2,cap) in enumerate(segs) if cap]; ch=False
+    if len(caps)<2: return fc,False
+    CHF=_chunk_flags(s,a,tid)
+    ref=[max(1,len(english_for(s,a,segs[k][0],segs[k][1],TRN.DEFAULT).split())) for k in caps]
+    edang=PF.edge_dang if hasattr(PF,'edge_dang') else PF.dang; orph=getattr(PF,'orphan',frozenset()); conj=getattr(PF,'conj',frozenset())
+    endp=lambda t: bool(PF.punct_end.search(t) or re.search(r"[.?!:;,\"”)\]।۔]$",t))
+    empty=lambda c0,c1: not any(ch_.isalnum() for ch_ in ' '.join(E[c0:c1]))
+    for _ in range(8):
+        moved=False
+        for x in range(len(caps)-1):
+            k,k2=caps[x],caps[x+1]
+            if k2!=k+1 or (fixed and (x in fixed or x+1 in fixed)): continue
+            c0,c1,c2=fc[k],fc[k+1],fc[k+2]; la,lb=c1-c0,c2-c1; tot=la+lb
+            lone_b=empty(c1,c2) and la>=2 and not empty(c0,c1); lone_a=empty(c0,c1) and lb>=2 and not empty(c1,c2)
+            if lone_b or lone_a:                          # only where the last-resort fallback would SHOW A NEIGHBOUR'S TOKEN (a duplicate); when it gives the continuation mark '…' the caption's words were folded into the neighbour's clause and '…' is the designed answer (Spanish 23:4 'pagan el zakat' | '…')
+                ke=k2 if lone_b else k
+                try: osp=_own_words(s,a,segs[ke][0],segs[ke][1],tid,BLK,span=True)
+                except Exception: osp=None
+                if not osp: continue
+                lo_,hi_,_E=osp
+                # the caption's own tokens must lie in the neighbour we borrow from: where the translator put them in the OTHER neighbour (Spanish 17:36 'oido, vista' for 'inna s-sam'a wa-l-basar', folded into the NEXT caption's clause) the borrowed clause
+                # of the previous caption ('si no tienen conocimiento.') would say something else under these words: the last-resort fallback (a repeated token) stays; and the cut that is moved must hand the caption those own tokens (below)
+                if lone_b and hi_>=c1: continue
+                if lone_a and lo_<c1: continue
+            else: continue
+            ea=tot*ref[x]/(ref[x]+ref[x+1])
+            def cost(q):
+                if q<=c0 or q>=c2: return 1e9
+                v=abs((q-c0)-ea)
+                if not (endp(E[q-1]) or PF.core(E[q]) in conj): v+=1.5
+                if re.search(r"[.?!।۔][\"”']*$",E[q-1]): v-=3.0          # the end of a SENTENCE is the natural place to give the empty caption the phrase it lacks
+                if not endp(E[q-1]) and PF.core(E[q-1]) in edang: v+=3
+                if PF.core(E[q]) in orph or _CLOSE.match(E[q]): v+=3
+                if CHF is not None and 0<q<len(CHF) and CHF[q]==2: v+=4          # not inside a phrase
+                return v
+            q=min(range(c0+1,c2),key=cost)
+            if (lone_b and q>lo_) or (lone_a and q<=hi_): continue          # the moved cut must hand the empty caption its OWN tokens (a clause that does not contain them says something else under these words)
+            if (lone_b and q<c1) or (lone_a and q>c1):
+                fc[k+1]=q; moved=ch=True
+        if not moved: break
+    return fc,ch
 def split_blocks_hybrid(s,a,blocks,margin=None,P=None,tid=None,fixed=None,want_spans=False):
     """_hybrid_raw + the last resort for a shown caption that is STILL empty (see _own_words).  Returns (pieces, used, gain); used is True when the pieces differ from the monotone alignment's."""
     import translation as TRN
     pcs,used,g,fc=_hybrid_raw(s,a,blocks,margin,P,tid,fixed); tid=tid or TRN.ids()[0]
+    if REBAL and tid!=TRN.DEFAULT:
+        _a=_affinity(s,a,tid); _sg=_segments(_a[4],blocks); fc2,_ch=_rebalance(s,a,_sg,list(fc),_a[0],tid,fixed)
+        if _ch: fc=fc2; pcs=_pieces(_a[0],_sg,fc); used=True
     _caps=[k for k in range(len(fc)-1) if _segments(_affinity(s,a,tid)[4],blocks)[k][2]]; spans=[(fc[k],fc[k+1]) for k in _caps]
     hasw=lambda t: any(ch.isalnum() for ch in (t or ''))          # a piece with only punctuation (':' / '?') is as empty as no piece at all
     if tid==TRN.DEFAULT or all(hasw(p_) for p_ in pcs): return (pcs,used,g,spans) if want_spans else (pcs,used,g)          # the default source keeps its calibrated, reviewed behaviour (the old range-extension fallback in qjson2.part_text)

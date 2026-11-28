@@ -16,14 +16,16 @@ Two kinds of profile:
 import os,re,json,hashlib,functools,collections
 ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CLAUSE=re.compile(r"[,;:.\-—–!?\"”»।॥۔،؛؟]$")          # a token that ends with one of these ends a clause in the translator's own punctuation (a lone closing bracket does NOT: brackets mark insertions)
-LEARN_VERSION=2                                          # bump when the way the sets are learned changes: older data/profiles/<id>.json are relearned
+LEARN_VERSION=3                                          # bump when the way the sets are learned changes: older data/profiles/<id>.json are relearned
 LEARN=dict(min_doc=0.015,end_dang=0.03,end_soft=0.12,start_conj=0.20,end_conj=0.10)       # thresholds of the learned sets (documented in docs/ISSUES.md Round 10)
 H_FUNC=6.0          # a token is a FUNCTION word when its alignment to the Arabic is spread over many words: entropy (nats) of P(arabic word | token) >= H_FUNC (the 99th percentile of tokens is ~5.5; 'Allah' 5.4, 'the' 7.5, Hindi 'ke' 7.2, 'aakash' (sky) 3.2)
 HEAD_INITIAL_MAX=-25.0  # word-order typology LEARNED from the text: (share of clauses that END on a function word) - (share that START with one), in points; English / French / Indonesian -35..-51, Hindi -9, Urdu +2
 import unicodedata
+_ARABIC_SCRIPT_FOLD=str.maketrans({'\u064a':'\u06cc','\u0649':'\u06cc','\u0643':'\u06a9','\u0640':None})     # Arabic-script spelling variants of ONE letter (round 13: the Persian edition mixes Arabic yeh / alef maksura / kaf with the Persian forms: 9 % of its word types were duplicates): yeh, kaf; tatweel dropped.  Only the token KEY changes, never the shown text
+_PRES_FORMS=re.compile('[\uFB50-\uFDF9\uFE70-\uFEFF]+')          # Arabic PRESENTATION forms (a typesetter's glyph shapes: the Junagarhi edition has 187 word types spelled with them, e.g. the isolated zah in 'zalim') are the ordinary letters for the token key; only the key changes, never the shown text
 def _core_generic(t):
     """the letters of a token, in ANY script: keep letters, combining marks (Devanagari vowel signs, Arabic-script diacritics), digits and the apostrophe; drop punctuation, symbols, spaces.  (Python's \\w drops the combining marks, which corrupts Hindi.)"""
-    t=t.lower().replace('’',"'").replace('‘',"'")
+    t=_PRES_FORMS.sub(lambda m:unicodedata.normalize('NFKC',m.group(0)),t).lower().replace('’',"'").replace('‘',"'").translate(_ARABIC_SCRIPT_FOLD)
     return ''.join(c for c in t if c=="'" or unicodedata.category(c)[0] in 'LMN')
 class _WordFinder:
     def findall(self,text): return [c for c in (_core_generic(x) for x in (text or '').split()) if c]
@@ -184,7 +186,26 @@ def for_translation(tr):
     """the default source: EnglishProfile (calibrated, bit-identical); any other English source: EnglishPlusProfile; any other language: LearnedProfile.  env QURAN_PROFILE=english|learned forces one for every source (used to validate the mechanism)"""
     from translation import DEFAULT
     mode=os.environ.get('QURAN_PROFILE','')
+    base=for_translation_base(tr)
+    if tr.id==DEFAULT: return base
+    import chunks as CHK
+    return ParseTyped(base,tr.id) if CHK.available(tr.id) else base          # a source whose phrase structure is known: which tokens cannot end / start a caption comes from the parse
+def for_translation_base(tr):
+    from translation import DEFAULT
+    mode=os.environ.get('QURAN_PROFILE','')
     if tr.language=='en' and mode not in ('learned',):
         if mode=='english' or tr.id==DEFAULT: return EnglishProfile()           # the default source keeps the profile the engine was calibrated with (bit-identical output)
         return EnglishPlusProfile(tr)                                            # every other English source: the hand lists + the cue words learned from ITS punctuation
     return LearnedProfile(tr)
+class ParseTyped:
+    """the profile of a source with a dependency parse (tools/chunks.py): everything of the language profile it wraps, except the sets of tokens that cannot END a caption (`dang`, `edge_dang`) and cannot START one (`orphan`), which are read off the
+    parse of the translator's own text (chunks.typology) instead of a hand list / punctuation statistics (Persian 'ra' is a postposition that ENDS its noun phrase; Indonesian 'orang-orang' is a noun)."""
+    def __init__(self,base,tid): self._b=base; self._tid=tid; self.name=base.name+'+parse'
+    def __getattr__(self,k): return getattr(self._b,k)
+    @property
+    def dang(self):
+        import chunks as CHK; return CHK.typology(self._tid)[0]
+    edge_dang=dang
+    @property
+    def orphan(self):
+        import chunks as CHK; return CHK.typology(self._tid)[1]

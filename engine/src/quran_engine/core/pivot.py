@@ -84,18 +84,25 @@ def _aff_cached(s,a,tid,n): return affinity_raw(s,a,tid,n)
 def affinity(s,a,tid,E,n): return _aff_cached(s,a,tid,n) if tid is not None else None
 def affinity_raw(s,a,tid,n):
     """(M x n) pivot affinity of the M tokens E of verse (s,a) in translation tid to its n Arabic words (0 where the pivot has no evidence), or None when pivots are off"""
+    return affinity_group([(s,a)],tid)
+def affinity_group(verses,tid):
+    """the same for a VERSE BRIDGE (tools/bridges.py): the text of a source that renders the consecutive verses `verses` as one sentence is read against the pivot's tokens of ALL those verses and the concatenated Arabic words of them
+    ((M x total words), the pivot's own alignment of each verse gives the word spans); for one verse it is the plain per-verse affinity"""
     import translation as TRN
     if tid in (None,TRN.DEFAULT): return None                                                   # the default source is the pivot itself: its output never changes
-    tr=TRN.get(tid); toks=_tokens(tr,s,a); M=len(toks); out=np.zeros((M,n),dtype=np.float64); got=False
+    from qtext import Q
+    s,a=verses[0]; tr=TRN.get(tid); toks=_tokens(tr,s,a); M=len(toks); n=sum(len(Q[str(x)]['verses'][y-1]['words']) for x,y in verses); out=np.zeros((M,n),dtype=np.float64); got=False
     for pid in pivots_for(tid):
-        t,vt,vp,rate=_lex(tid,pid); pv=TRN.get(pid); P=_tokens(pv,s,a); spans=_pivot_spans(s,a,pid)
-        if not P or not toks: continue
+        t,vt,vp,rate=_lex(tid,pid); pv=TRN.get(pid); P=[]; spans=[]; inbr=[]
         from sahih_split import etoks
-        depth=0; inbr=[]                      # the translator's INSERTIONS ('[its being but]', '[i.e., ...]') translate no Arabic word: they are never an alignment target (found by Yusuf Ali 20:131: his 'but' matched Sahih's bracketed 'but' and kept it in the wrong caption)
-        for t_ in etoks(pv.text(s,a)):
-            if pv.open in t_: depth+=t_.count(pv.open)
-            inbr.append(depth>0)
-            if pv.close in t_: depth=max(0,depth-t_.count(pv.close))
+        for (vs,va) in verses:
+            Pi=_tokens(pv,vs,va); off=len(P); P+=Pi; spans+=[(lo+off,hi+off) for lo,hi in _pivot_spans(vs,va,pid)]
+            depth=0                           # the translator's INSERTIONS ('[its being but]', '[i.e., ...]') translate no Arabic word: they are never an alignment target (found by Yusuf Ali 20:131: his 'but' matched Sahih's bracketed 'but' and kept it in the wrong caption)
+            for t_ in etoks(pv.text(vs,va)):
+                if pv.open in t_: depth+=t_.count(pv.open)
+                inbr.append(depth>0)
+                if pv.close in t_: depth=max(0,depth-t_.count(pv.close))
+        if not P or not toks: continue
         F=np.array([0]+[vt.get(x,0) for x in toks],dtype=np.int32); K=np.array([vp.get(x,-1) for x in P],dtype=np.int32)
         if len(inbr)==len(K): K[np.array(inbr)]=-1
         ok=K>=0

@@ -17,9 +17,8 @@ def retranslate(J,translations=None):
     if len(tids)>1: out['translations']=[TRN.get(t).meta() for t in tids]
     return out
 if __name__=="__main__":
-    ap=argparse.ArgumentParser(); ap.add_argument('inp'); ap.add_argument('out'); ap.add_argument('--translation',default=None); ap.add_argument('--force-unverified',action='store_true',help="allow sources whose status is 'unavailable'"); ap.add_argument('--strict-copyright',action='store_true'); a=ap.parse_args()
+    ap=argparse.ArgumentParser(); ap.add_argument('inp'); ap.add_argument('out'); ap.add_argument('--translation',default=None); ap.add_argument('--force-unverified',action='store_true',help="allow sources whose status is 'unavailable'"); a=ap.parse_args()
     if a.force_unverified: os.environ['QURAN_FORCE_UNVERIFIED']='1'
-    if a.strict_copyright: os.environ['QURAN_STRICT_COPYRIGHT']='1'
     try: TRN.ids(a.translation)
     except TRN.TranslationNotAllowed as e: sys.exit('error: '+str(e))
     if os.path.isdir(a.inp):
