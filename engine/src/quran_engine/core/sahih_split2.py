@@ -337,11 +337,11 @@ def _tables(s,a,segs,P,tid=None):
     def cut(c):                                     # cut between token c-1 and token c
         if c<=0 or c>=M: return 0.0
         t=E[c-1]; sc=0.0; nxt=PF.core(E[c])
-        if PF.punct_end.search(t) or pe2.search(t): sc+=P['cut_punct']        # real punctuation only: a closing bracket alone ('[then]', '[its being]') does not end a clause
+        if PF.punct_end.search(t) or pe2.search(t): sc+=P['cut_punct']*(PUNCT_BOOST if CHF is not None else 1.0)        # real punctuation only: a closing bracket alone ('[then]', '[its being]') does not end a clause
         elif PF.core(t) in PF.dang: sc+=P['cut_func']             # So | when, the | night, of | gold: never
         elif nxt in PF.conj: sc+=P['cut_conj']                    # ... with it | and [then] it becomes ...: a clause begins
         elif PF.is_func(t): sc+=P['cut_func']*0.4
-        if depth[c]>0: sc+=P['cut_bracket']
+        if depth[c]>0: sc+=P['cut_bracket']*(BRACKET_BOOST if CHF is not None else 1.0)          # a cut INSIDE the translator's own bracket ('(they ask | that)') splits an insertion that belongs to one clause
         if _CLOSE.match(E[c]): sc+=P['next_close']
         if CHF is not None and 0<c<M: sc+=(P['cut_chunk2'] if CHF[c]==2 else (P['cut_chunk1'] if CHF[c]==1 else 0.0))          # a boundary INSIDE a phrase (the dependency parse of the translation: tools/chunks.py)
         return sc
@@ -427,6 +427,8 @@ def _chunk_flags(s,a,tid):
     if not CHUNKS or (tid or TRN.DEFAULT)==TRN.DEFAULT: return None
     import chunks as CHK
     return CHK.flags(s,a,tid) if CHK.available(tid) else None
+PUNCT_BOOST=float(os.environ.get('QURAN_CHUNK_PUNCT','2.0'))          # where the translation has a phrase model, the translator's own clause punctuation counts more than the alignment noise
+BRACKET_BOOST=float(os.environ.get('QURAN_CHUNK_BRACKET','1.0'))
 SNAP_REACH=int(os.environ.get('QURAN_CHUNK_REACH','6')); SNAP_COST=float(os.environ.get('QURAN_CHUNK_COST','0.15')); SNAP_EMPTY=float(os.environ.get('QURAN_CHUNK_EMPTY','1000')); SNAP_TOL=float(os.environ.get('QURAN_CHUNK_TOL','100'))          # (tried 2.5: boundaries inside a phrase kept where the tokens are tied to their own caption: Haleem 20 : 5 AGAINST, Yusuf 10 : 9 - the affinity of a free paraphrase is not reliable enough to overrule the grammar)
 def _chunk_snap(s,a,segs,cuts,tid):
     """NO CAPTION BOUNDARY INSIDE A PHRASE (non-default sources with a parse file): a cut that falls between a function word and the word it belongs to ('de | leur Seigneur', 'nek logon | ko', 'He | willeth', 'kare | ga') moves to the nearest
