@@ -286,7 +286,7 @@ if __name__=="__main__":
 # mingles with it'): the monotone DP then leaves words without English and carries a translation over to the wrong captions (18:45: 'mingles' under 'fa-asbaha hashiman').  The editors never do that: they give a caption the
 # English of ITS words, in whatever order.  split_blocks takes the captions of one verse (consecutive word ranges = blocks) and assigns every English token to exactly one block, in order of the blocks but FREE inside a block:
 # the score of a token in a block is its best affinity to ANY word of the block.
-BLK=dict(cut_chunk2=-4.0,cut_chunk1=-0.6,explain=1.0,protect=1.5,protect_mode='aff',absorb=0.0,len_pen=0.05,cut_punct=0.8,cut_func=-2.6,cut_conj=1.0,pos=1.0,cut_bracket=-1.5,next_close=-0.6,empty_cap=float(os.environ.get('QURAN_EMPTY_CAP','-4.0')),empty_gap=-0.2,max_tok=60)
+BLK=dict(cut_chunk2=-4.0,cut_chunk1=-0.6,explain=1.0,protect=1.5,protect_mode='aff',absorb=0.0,len_pen=0.05,cut_punct=0.8,cut_func=-2.6,cut_conj=1.0,pos=1.0,cut_bracket=-1.5,next_close=-0.6,empty_cap=-4.0,empty_gap=-0.2,max_tok=60)
 _CONJ=set('and but so then or for that which who whom when while because if as nor until unless although thus whoever whatever whether yet'.split())     # a clause starts here: an English caption may end right before
 _DANG=set('the a an of to in on at by for with from and but or so then that which who whom if as than not no is are was were be been being will shall would should can could may might do does did this these those his her their our your my its whose what whatever whoever when while because'.split())     # a caption never ends on these (a pronoun object like 'it' / 'them' may)
 _CLOSE=re.compile(r"^[,;:.\-—!?\"”)\]।॥۔،؛؟]+$")
@@ -341,7 +341,7 @@ def _tables(s,a,segs,P,tid=None):
         elif PF.core(t) in PF.dang: sc+=P['cut_func']             # So | when, the | night, of | gold: never
         elif nxt in PF.conj: sc+=P['cut_conj']                    # ... with it | and [then] it becomes ...: a clause begins
         elif PF.is_func(t): sc+=P['cut_func']*0.4
-        if depth[c]>0: sc+=P['cut_bracket']*(BRACKET_BOOST if CHF is not None else 1.0)          # a cut INSIDE the translator's own bracket ('(they ask | that)') splits an insertion that belongs to one clause
+        if depth[c]>0: sc+=P['cut_bracket']
         if _CLOSE.match(E[c]): sc+=P['next_close']
         if CHF is not None and 0<c<M: sc+=(P['cut_chunk2'] if CHF[c]==2 else (P['cut_chunk1'] if CHF[c]==1 else 0.0))          # a boundary INSIDE a phrase (the dependency parse of the translation: tools/chunks.py)
         return sc
@@ -427,9 +427,8 @@ def _chunk_flags(s,a,tid):
     if not CHUNKS or (tid or TRN.DEFAULT)==TRN.DEFAULT: return None
     import chunks as CHK
     return CHK.flags(s,a,tid) if CHK.available(tid) else None
-PUNCT_BOOST=float(os.environ.get('QURAN_CHUNK_PUNCT','2.0'))          # where the translation has a phrase model, the translator's own clause punctuation counts more than the alignment noise
-BRACKET_BOOST=float(os.environ.get('QURAN_CHUNK_BRACKET','1.0'))
-SNAP_REACH=int(os.environ.get('QURAN_CHUNK_REACH','6')); SNAP_COST=float(os.environ.get('QURAN_CHUNK_COST','0.15')); SNAP_EMPTY=float(os.environ.get('QURAN_CHUNK_EMPTY','1000')); SNAP_TOL=float(os.environ.get('QURAN_CHUNK_TOL','100'))          # (tried 2.5: boundaries inside a phrase kept where the tokens are tied to their own caption: Haleem 20 : 5 AGAINST, Yusuf 10 : 9 - the affinity of a free paraphrase is not reliable enough to overrule the grammar)
+PUNCT_BOOST=2.0          # where the translation has a phrase model, the translator's own clause punctuation counts more than the alignment noise
+SNAP_REACH=6; SNAP_COST=0.15          # the snap moves a cut inside a phrase to the nearest phrase boundary within 6 tokens (4 was too short for the runs of bound tokens of Urdu: check_phrase_cuts failed); 0.15 per token moved. Tried and rejected by blind reading: keeping a strong cut where the tokens are tied to their caption by the alignment (tolerance 2.5)
 def _chunk_snap(s,a,segs,cuts,tid):
     """NO CAPTION BOUNDARY INSIDE A PHRASE (non-default sources with a parse file): a cut that falls between a function word and the word it belongs to ('de | leur Seigneur', 'nek logon | ko', 'He | willeth', 'kare | ga') moves to the nearest
     phrase boundary within SNAP_REACH tokens, on the side where the tokens' own affinity says they fit better (a shown caption keeps at least one token).  Whatever produced the cut (monotone alignment, block reading,
@@ -442,17 +441,16 @@ def _chunk_snap(s,a,segs,cuts,tid):
     for k in range(1,K):
         c=cuts[k]
         if c<=0 or c>=M or f[c]<2 or not (segs[k-1][2] or segs[k][2]): continue
-        lo=cuts[k-1]; hi=(cuts[k+1] if k+1<len(cuts) else M)          # a neighbouring shown caption may be left EMPTY (it then shows '...' or its own words, like a caption whose words the translator folded into the next clause), at a price: 'dan mereka | memikirkan' = 'wa-yatafakkarun'
+        lo=cuts[k-1]; hi=(cuts[k+1] if k+1<len(cuts) else M)
         cand=[]
         for q in range(max(lo,c-SNAP_REACH),min(hi,c+SNAP_REACH)+1):
             if q==c or q<=0 or q>=M or f[q]>=2 or _CLOSE.match(E[q]) or re.fullmatch(r"[(\[«“\"‘']+",E[q-1]): continue          # a caption never OPENS with closing punctuation ('? L'alliance', '; mais') nor ENDS on an opening bracket
             if q>c: g=sum(best(j,k-1)-best(j,k) for j in range(c,q))          # tokens c..q-1 go to the caption before
             else: g=sum(best(j,k)-best(j,k-1) for j in range(q,c))           # tokens q..c-1 go to the caption after
-            pen=SNAP_EMPTY*((q==cuts[k-1] and segs[k-1][2]) + (q==(cuts[k+1] if k+1<len(cuts) else M) and segs[k][2] and k+1<len(cuts)))
-            cand.append((g-SNAP_COST*abs(q-c)-pen,-abs(q-c),q))
+            if (q==cuts[k-1] and segs[k-1][2]) or (q==(cuts[k+1] if k+1<len(cuts) else M) and segs[k][2] and k+1<len(cuts)): continue          # never leave a SHOWN neighbouring caption empty (read blind: forcing text into them or emptying them both read worse)
+            cand.append((g-SNAP_COST*abs(q-c),-abs(q-c),q))
         if cand:
-            best_=max(cand)
-            if best_[0]>=-SNAP_TOL: cuts[k]=best_[2]          # a boundary inside a phrase is given up only when the tokens that would move are not strongly tied to the caption they are in (on the scale of the block objective: 'Who | are active', 'are active' = fa'iluna stays with its own Arabic word; 'de | leur Seigneur' has no such tie and moves)
+            cuts[k]=max(cand)[2]          # the nearest phrase boundary on the side where the tokens fit better
     return cuts
 def _edge_fix(s,a,segs,cuts,tid,fixed=None):
     c2=_chunk_snap(s,a,segs,_edge_fix_core(s,a,segs,cuts,tid),tid)

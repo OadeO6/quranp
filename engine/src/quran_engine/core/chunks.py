@@ -8,7 +8,6 @@ usage: python tools/chunks.py build <id> ... (dump the inputs; rules-only source
 import sys,os,re,json,hashlib,functools,warnings; warnings.filterwarnings('ignore')
 HERE=os.path.dirname(os.path.abspath(__file__)); ROOT=os.path.dirname(HERE); sys.path.insert(0,HERE)
 ON=os.environ.get('QURAN_CHUNKS','1')=='1'
-XR=os.environ.get('QURAN_X_RULES','1')=='1'          # round 15d rules (read blind separately): postverbal negation, 'even though', adjacent adjective, flat-name safeguard
 STANZA_LANG={'en':'en','tr':'tr','fa':'fa','es':'es','de':'de','ru':'ru','fr':'fr','id':'id'}
 # LICENCES OF THE PARSERS (docs/LICENCES.md section 11): a Stanza parser is a model trained on a Universal Dependencies treebank, and the treebank's licence follows the model.  Only parsers trained on treebanks with a licence that allows commercial
 # use are used: English EWT (CC BY-SA 4.0), Spanish AnCora (CC BY 4.0), German GSD (CC BY-SA 4.0), French Sequoia (LGPL-LR), Indonesian CSUI (CC BY-SA 4.0), Turkish BOUN (CC BY-SA 4.0), Russian GSD (CC BY-SA 4.0), Persian PerDT (CC BY-SA 4.0).
@@ -166,8 +165,8 @@ def flags_from_parse(rec,E=None,POSTNEG=False):
         if h>=M: continue
         if ng and h>=0 and not wh:          # a negation particle belongs to the word it negates, on whichever side that is ('ne | nadeyalis', 'no | cumpli', 'weiss | nicht')
             bind(j,h,2)
-            if XR and POSTNEG and j>0 and rec[j-1][2] in ('VERB','AUX') and not (E is not None and j-1<len(E) and CLAUSE_END.search(E[j-1])): bind(j-1,j,2)          # archaic / postverbal negation ('believe not', 'Profane not'): the parser may attach 'not' to the noun that follows, the verb before it still owns it
-            elif XR and POSTNEG and j>1 and rec[j-1][2]=='PRON' and rec[j-2][2] in ('VERB','AUX') and not (E is not None and j-2<len(E) and CLAUSE_END.search(E[j-2])): bind(j-2,j,2)          # 'Fear ye not'
+            if POSTNEG and j>0 and rec[j-1][2] in ('VERB','AUX') and not (E is not None and j-1<len(E) and CLAUSE_END.search(E[j-1])): bind(j-1,j,2)          # archaic / postverbal negation ('believe not', 'Profane not'): the parser may attach 'not' to the noun that follows, the verb before it still owns it
+            elif POSTNEG and j>1 and rec[j-1][2]=='PRON' and rec[j-2][2] in ('VERB','AUX') and not (E is not None and j-2<len(E) and CLAUSE_END.search(E[j-2])): bind(j-2,j,2)          # 'Fear ye not'
             continue
         if rel=='case:gen':          # a genitive linker ('ka / ki / ke'): never a caption boundary before it (the possessor) nor after it (the possessed)
             f[j]=2
@@ -177,8 +176,8 @@ def flags_from_parse(rec,E=None,POSTNEG=False):
             # a conjunction / subordinator opens the clause or conjunct that FOLLOWS it: the boundary after it is never a caption boundary; the boundary BEFORE it is the natural one (Urdu 'rakhen | halanke')
             if j+1<M: f[j+1]=max(f[j+1],2)
             continue
-        if XR and base=='flat' and (up not in FLAT_OK or rec[h][2] not in FLAT_OK): continue          # a name chain is made of names: 'them Wert thou' (archaic 'wert thou' read as a name) is a parser error, not a phrase
-        if XR and base=='advmod' and up=='ADV' and j+1<M and rec[j+1][1].split(':')[0]=='mark' and rec[j+1][0]==h: bind(j,j+1,2)          # 'even | though', 'only | if': the adverb and the subordinator it modifies are one connective
+        if base=='flat' and (up not in FLAT_OK or rec[h][2] not in FLAT_OK): continue          # a name chain is made of names: 'them Wert thou' (archaic 'wert thou' read as a name) is a parser error, not a phrase
+        if base=='advmod' and up=='ADV' and j+1<M and rec[j+1][1].split(':')[0]=='mark' and rec[j+1][0]==h: bind(j,j+1,2)          # 'even | though', 'only | if': the adverb and the subordinator it modifies are one connective
         if wh and j+1<M: f[j+1]=max(f[j+1],2); continue          # a relative / interrogative pronoun belongs to the clause it introduces ('those who | believe', 'jo | ...').  (Tried SOFT because the Arabic caption often ends on 'alladhi / ma': read worse, Haleem 4 : 7, Yusuf 4 : 7, French 6 : 9)
         if h<0: continue
         if rel in FUNC or base in ('case','aux','cop','det','fixed','flat','clf','goeswith','expl') or rel in FUNC_PLAIN or rel in NEG: bind(j,h,2)
@@ -187,7 +186,7 @@ def flags_from_parse(rec,E=None,POSTNEG=False):
             if abs(j-h)==1: bind(j,h,2)          # 'He | willeth', 'they | said'
             elif h>j and h-j<=MAXSPAN-1 and not (E is not None and j<len(E) and CLAUSE_END.search(E[j])): bind(j,j+1,2)          # 'they | could not see', 'ye | are', and in a verb-final language ('tu | anan ra nemishnasi'): the subject pronoun never ends a caption, whatever stands between it and its verb
         elif rel=='nmod:poss' and up=='PRON' and h>j: bind(j,h,2)          # a possessive PRONOUN ('onlarin | sozleri', 'ego | druga') never ends a caption: the possessed follows
-        elif XR and base in ('amod','nummod') and h==j+1 and up in ('ADJ','NUM'): bind(j,h,2)          # an adjective / numeral right before its noun never ends a caption ('righteous | deeds', 'two | men')
+        elif base in ('amod','nummod') and h==j+1 and up in ('ADJ','NUM'): bind(j,h,2)          # an adjective / numeral right before its noun never ends a caption ('righteous | deeds', 'two | men')
         elif rel in SOFT or base in ('amod','nummod'): bind(j,h,1)
     return f
 TYPO_MIN=4; TYPO_SHARE=0.7
