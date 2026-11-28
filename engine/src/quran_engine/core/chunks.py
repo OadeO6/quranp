@@ -178,6 +178,7 @@ def flags_from_parse(rec,E=None,POSTNEG=False):
             continue
         if base=='flat' and (up not in FLAT_OK or rec[h][2] not in FLAT_OK): continue          # a name chain is made of names: 'them Wert thou' (archaic 'wert thou' read as a name) is a parser error, not a phrase
         if base=='advmod' and up=='ADV' and j+1<M and rec[j+1][1].split(':')[0]=='mark' and rec[j+1][0]==h: bind(j,j+1,2)          # 'even | though', 'only | if': the adverb and the subordinator it modifies are one connective
+        if base=='advmod' and up=='ADV' and h==j+1 and rec[h][2] in ('ADJ','ADV'): bind(j,h,2)          # a degree adverb right before the adjective / adverb it modifies ('en | güzel', 'daha | büyük', 'more | beautiful') never ends a caption
         if wh and j+1<M: f[j+1]=max(f[j+1],2); continue          # a relative / interrogative pronoun belongs to the clause it introduces ('those who | believe', 'jo | ...').  (Tried SOFT because the Arabic caption often ends on 'alladhi / ma': read worse, Haleem 4 : 7, Yusuf 4 : 7, French 6 : 9)
         if h<0: continue
         if rel in FUNC or base in ('case','aux','cop','det','fixed','flat','clf','goeswith','expl') or rel in FUNC_PLAIN or rel in NEG: bind(j,h,2)
