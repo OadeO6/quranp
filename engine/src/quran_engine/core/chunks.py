@@ -5,7 +5,7 @@ split off for the parser and mapped back) and the raw parse (head token, relatio
 boundary c (between token c-1 and token c), 0 = free, 1 = soft (a modifier and its head), 2 = strong (a function word and the word it belongs to), from the stored parse with the rules below; the rules can be
 changed without parsing again.  A language without a parser (Bengali) gets the same file built from the profile's postposition / light-verb lists.
 usage: python tools/chunks.py build <id> ... (dump the inputs; rules-only sources are finished here)  ->  modal run tools/modal_chunks.py --ids a,b (the parsing, GPU)  ->  python tools/chunks.py convert <id> ...   |   python tools/chunks.py show <id> <surah> <ayah>   |   python tools/chunks.py check [<id> ...]"""
-import sys,os,re,json,hashlib,functools,warnings; warnings.filterwarnings('ignore')
+import sys,os,re,json,hashlib,functools,collections,warnings; warnings.filterwarnings('ignore')
 HERE=os.path.dirname(os.path.abspath(__file__)); ROOT=os.path.dirname(HERE); sys.path.insert(0,HERE)
 ON=os.environ.get('QURAN_CHUNKS','1')=='1'
 STANZA_LANG={'en':'en','tr':'tr','fa':'fa','es':'es','de':'de','ru':'ru','fr':'fr','id':'id'}
@@ -98,7 +98,9 @@ RULE_LISTS={
     pron=frozenset('وہ وه ہم تم تو آپ یہ یہی وہی'.split()),
     gen=frozenset('کا کی کے'.split()), gen_verb=frozenset(['کی']), verb_after=frozenset('ہے ہیں تھی تھیں ہو ہوگی'.split()),
     neg=frozenset(['نہیں']),
-    ctx_pron=frozenset(['میں']), ctx_before=frozenset('کہ اور تو اگر جب پھر مگر لیکن بلکہ'.split())),
+    ctx_pron=frozenset(['میں']), ctx_before=frozenset('کہ اور تو اگر جب پھر مگر لیکن بلکہ'.split()),
+    ctx_verb='کیا', ask_before=frozenset('وہ وه ہم تم تو آپ یہ یہی وہی انہیں انھیں تمہیں تمھیں ہمیں مجھے تجھے اسے کسے آخر بھلا بھی سو پس'.split()),          # Urdu 'kya' = 'what' (opens a question) AND 'kiya' = 'did' (closes a compound verb: 'paida | kiya'): the same spelling;
+    ask_after=frozenset(['ہو'])),          # after a pronoun / particle, or before 'ho' ('tumhen kya ho gaya' = what happened to you), it is the question word
  'bn':dict(
     left=frozenset('জন্য থেকে কাছে মধ্যে সাথে সঙ্গে দিকে পর্যন্ত ছাড়া মতো মত দ্বারা উপর নিচে পরে আগে পূর্বে বিরুদ্ধে প্রতি নিকট সামনে পিছনে ভিতরে বাইরে কর্তৃক হিসেবে হিসাবে অনুযায়ী বদলে হতে '
                    'করে করা করতে করবে করো করুন করুক করেছে করেছিল করছে করছি করছ করেন করি করব করেছি করেছেন করত করল করলে করার '
@@ -112,6 +114,18 @@ def rule_parse(tid):
     from sahih_split import etoks
     import sahih_split2 as SS
     tr=TRN.get(tid); PF=tr.profile; orph=getattr(PF,'orphan',frozenset()); L=RULE_LISTS.get(tr.language,{}); left=L.get('left',frozenset()); right=L.get('right',frozenset()); pron=L.get('pron',frozenset()); gen=L.get('gen',frozenset()); negb=L.get('neg',frozenset()); ctx_pron=L.get('ctx_pron',frozenset()); ctx_before=L.get('ctx_before',frozenset()); verb_after=L.get('verb_after',frozenset()); out={}
+    cv=L.get('ctx_verb'); partners=set(); ask_before=L.get('ask_before',frozenset()); ask_after=L.get('ask_after',frozenset())
+    def only_verb(E,j):          # an auxiliary, the end of the clause or of the verse follows: the question word cannot stand there
+        if any(t_.rstrip('"”’»)]').endswith(('؟','?')) for t_ in E[j:j+3]): return False          # 'gha ti kya hai?' (what is the steep path?): a question may use any of these positions
+        return j+1>=len(E) or bool(CLAUSE_END.search(E[j])) or PF.core(E[j+1]) in verb_after-ask_after
+    def can_partner(E,j): return j>0 and not CLAUSE_END.search(E[j-1]) and PF.core(E[j-1]) not in right|ctx_before|left|ask_before and not (j+1<len(E) and PF.core(E[j+1]) in ask_after)
+    if cv:
+        seen=collections.Counter()
+        for s,a in tr.verse_keys():
+            E=etoks(tr.text(s,a))
+            for j,t in enumerate(E):
+                if PF.core(t)==cv and only_verb(E,j) and can_partner(E,j): seen[PF.core(E[j-1])]+=1
+        partners={w for w,n in seen.items() if n>=2}          # twice or more in the 6 236 verses: a compound verb of this translator, not an accident
     for s,a in tr.verse_keys():
         E=etoks(tr.text(s,a)); rec=[[-1,'dep','X'] for _ in E]
         for j,t in enumerate(E):
@@ -121,7 +135,8 @@ def rule_parse(tid):
             is_gen=c in gen and not CLAUSE_END.search(t) and not (c in L.get('gen_verb',frozenset()) and (nxt in verb_after or nxt in right or not nxt))          # the genitive linker ('ka / ki / ke') joins the possessor to the possessed: a caption never ends on it ('ki' is also the verb 'did': then an auxiliary or the end follows)
             is_ctx=c in ctx_pron and j>0 and PF.core(E[j-1]) in ctx_before and not CLAUSE_END.search(t)          # Urdu 'mein' = 'in' after a noun, 'I' after 'ke / aur / to'
             prevend=j>0 and CLAUSE_END.search(E[j-1])
-            if c in negb and j>0 and not prevend and not CLAUSE_END.search(t) and j+1<len(E) and nxt not in right: rec[j]=[j-1,'case:gen','ADP']          # Urdu 'nahin' after the word it negates ('kuch shak | nahin', 'pahunch | nahin sakte'): bound to it AND to the verb that follows (unless a conjunction follows: 'nahin | ke')
+            if cv and c==cv and can_partner(E,j) and (only_verb(E,j) or PF.core(E[j-1]) in partners): rec[j]=[j-1,'case','ADP']          # the VERB reading: it stays with the word before
+            elif c in negb and j>0 and not prevend and not CLAUSE_END.search(t) and j+1<len(E) and nxt not in right: rec[j]=[j-1,'case:gen','ADP']          # Urdu 'nahin' after the word it negates ('kuch shak | nahin', 'pahunch | nahin sakte'): bound to it AND to the verb that follows (unless a conjunction follows: 'nahin | ke')
             elif c in negb and j>0 and not prevend: rec[j]=[j-1,'case','ADP']
             elif is_gen and j>0 and j+1<len(E): rec[j]=[j-1,'case:gen','ADP']          # binds BOTH sides: the possessor before it, the possessed after it
             elif (c in right or (c in pron and not CLAUSE_END.search(t)) or is_gen or is_ctx) and j+1<len(E): rec[j]=[j+1,'cc','CCONJ']

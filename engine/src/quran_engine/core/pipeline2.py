@@ -3,7 +3,7 @@ import sys,os,json,time,tempfile,subprocess,warnings; warnings.filterwarnings('i
 ROOT='/home/ubuntu/quran_exp/engine1-fork'; sys.path.insert(0,ROOT+'/tools'); sys.path.insert(0,ROOT)
 import numpy as np
 def log(*a): print(*a,file=sys.stderr,flush=True)
-def run_wav(wav,name='audio',model_path=None,lam=1.0,bias=1.0,second_pass=True,lp=None,verbose=True,stages=None,translations=None):
+def run_wav(wav,name='audio',model_path=None,lam=1.0,bias=1.0,second_pass=True,lp=None,verbose=True,stages=None,translations=None,sentence_captions=False):
     import analysis2 as A2,boundary_data as BD,seg2,qjson2 as QJ
     import quran_timeline as QT
     import hashlib,soundfile as sf
@@ -14,7 +14,7 @@ def run_wav(wav,name='audio',model_path=None,lam=1.0,bias=1.0,second_pass=True,l
     t1=time.time(); an=A2.analyze_full(kid,lp,wav,second_pass=second_pass); t2=time.time()
     seq=BD.seq_of(an); mp=model_path or ROOT+'/data/break_model_v2.pkl'
     p=seg2.predict2(an,seq,mp) if len(seq) else np.zeros(0); ph=seg2.segment2(an,seq,p,lam=lam,bias=bias) if len(seq) else []
-    J=QJ.build(kid,an,ph,video_name=name,translations=translations); t3=time.time()
+    J=QJ.build(kid,an,ph,video_name=name,translations=translations,sentences=sentence_captions); t3=time.time()
     if stages is not None: stages.update(acoustic=t1-t0,analysis=t2-t1,segmentation_json=t3-t2,audio_seconds=an['dur'])
     if verbose: log(f"acoustic {t1-t0:.1f}s | decode+repair {t2-t1:.1f}s | segmentation+json {t3-t2:.1f}s | audio {an['dur']:.1f}s | recitation {J['summary']['recitation_percent']}%")
     return J,an

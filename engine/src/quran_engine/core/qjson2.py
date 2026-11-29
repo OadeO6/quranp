@@ -15,6 +15,7 @@ def _balance(t,op='[',cl=']'):
     o,c=t.count(op),t.count(cl)
     if c>o and cl in t and (t.find(cl)<t.find(op) if op in t else True): t=op+'…'+t
     if o>c and op in t and (t.rfind(op)>t.rfind(cl)): t=t+'…'+cl
+    if o==c and o and t.find(cl)<t.find(op) and t.rfind(op)>t.rfind(cl): t=op+'…'+t+'…'+cl      # equal counts but in the wrong order: the caption starts inside one insertion and ends inside the next ('…hai) … kya (hargiz nahin')
     return t
 def _bal(t,tid=None):
     tr=TRN.get(tid); return t if tr.insert==TRN.NO_INSERT else _balance(t,tr.open,tr.close)
@@ -44,13 +45,20 @@ def part_text(parts,tid=None):
             hi+=1; e_=SS.english_for(s,a,i0,hi,tid)
         en.append(e_)
     return _bal(' '.join(en),tid)
-def fill_translations(segs,tids):
-    """sets sg['tr'][tid] and sg['en'] (= the primary source) of every segment (type, parts, tr/en already there for formulas): the one place where the text under the Arabic is chosen, used by build() and by retranslate"""
+def fill_translations(segs,tids,sentences=False):
+    """sets sg['tr'][tid] and sg['en'] (= the primary source) of every segment (type, parts, tr/en already there for formulas): the one place where the text under the Arabic is chosen, used by build() and by retranslate.
+    sentences (optional, default off): the whole sentence(s) of the translation under every caption (tools/sentences.py) instead of the piece cut out for exactly its words"""
     for sg in segs:
         sg['tr']={}
         for t_ in tids: sg['tr'][t_]=part_text(sg['parts'],t_) if sg['type']=='verse' else _stext(sg['type'],t_)
     if EN_BLOCKS:
         for t_ in tids: assign_english_blocks(segs,t_)
+    if sentences:                               # the piece stays as the fallback of the reading-speed rule (sentences.fit_all, run once the caption times are known)
+        import sentences as SN
+        for sg in segs:
+            sg['piece']=dict(sg['tr'])
+            if sg['type']=='verse':
+                for t_ in tids: sg['tr'][t_]=SN.caption(t_,sg['parts'])
     for sg in segs: sg['en']=sg['tr'][tids[0]]
 EN_BLOCKS=os.environ.get('QURAN_EN_BLOCKS','1')=='1'      # 0 = the monotone alignment only (every source has one: sahih_split2.align_verse_tr)
 def _cut_runs(runs,tid,default):
@@ -129,7 +137,7 @@ def assign_english_blocks(segs,tid=None):
         if sg['type']!='verse': continue
         ps=[piece.get((si,pi)) for pi in range(len(sg['parts']))]
         if all(p_ is not None and p_.strip() for p_ in ps): sg['tr'][tid]=_bal(' '.join(ps),tid)
-def build(k,an,ranges,duration=None,video_name=None,translations=None):
+def build(k,an,ranges,duration=None,video_name=None,translations=None,sentences=False):
     """translations: ids of the sources to show (a list or a comma string; default env QURAN_TRANSLATION / Sahih International); the first is the PRIMARY one: its text is `en` of every segment, the others
     (and the primary) are in `tr` {id: text} when more than one is asked for.  The segmentation never depends on them."""
     tids=TRN.ids(translations); seq=BD.seq_of(an); dur=an['dur'] if duration is None else duration
@@ -137,7 +145,7 @@ def build(k,an,ranges,duration=None,video_name=None,translations=None):
     for n,(i,j) in enumerate(ranges):
         ws=seq[i:j+1]; typ,parts,ar,en,aend=phrase_text(ws,tids[0])
         segs.append(dict(i=i,j=j,type=typ,parts=parts,ar=ar,en=en,ayah_end=aend,ws=ws))
-    fill_translations(segs,tids)
+    fill_translations(segs,tids,sentences)
     # display times (v2): start = first word onset; end = end of the sound after the last word (floor-relative pauses from the
     # voice-flow layer, so slowly fading holds are not cut early), plus the fitted hold convention
     vf=an.get('vf')
@@ -171,6 +179,8 @@ def build(k,an,ranges,duration=None,video_name=None,translations=None):
             if a0<sg['start']-0.1: sg['head_start']=sg['start']; sg['start']=a0; sg['ws'][0]['start']=a0
     for n in range(1,len(segs)):          # no overlap
         if segs[n]['start']<segs[n-1]['end']: segs[n-1]['end']=max(segs[n-1]['start']+0.1,segs[n]['start'])
+    if sentences:
+        import sentences as SN; SN.fit_all(segs,tids)          # a sentence that would be read too fast is split into its clauses (or shows the piece)
     out=[]; surah_secs={}; tot=0.0; covered_ranges=[]
     for n,sg in enumerate(segs,1):
         d=dict(id=n,type=sg['type'])
@@ -213,4 +223,5 @@ def build(k,an,ranges,duration=None,video_name=None,translations=None):
         has_basmala=any(d['type']=='basmala' for d in out),has_istiadha=any(d['type']=='istiadha' for d in out))
     J=dict(schema='quran-translation-timeline/1',input=dict(file=video_name or k,duration=r2(dur)),translation=TRN.get(tids[0]).meta(),summary=summary,segments=out)
     if len(tids)>1: J['translations']=[TRN.get(t_).meta() for t_ in tids]
+    if sentences: J['translation_mode']='sentence'          # absent = one piece per caption (the default)
     return J

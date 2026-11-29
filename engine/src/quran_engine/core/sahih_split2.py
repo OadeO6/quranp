@@ -7,10 +7,13 @@ PK='/home/ubuntu/quran_exp/engine1-fork/data/ibm.pkl'
 def arab_unit(u):
     s=skel(u)
     return s
-EM_RATE=[float(os.environ.get('QURAN_EM_RATE','5.0'))]      # decay of the positional prior exp(-rate*|relative position difference|) of the EM lexicon; 5.0 = the default source's lexicon (frozen); other sources: build(tr, rate=...)
+LEX_RATE={'turkish_ozek':2.0}
+LEX_RATE_DEFAULT=5.0      # decay of the positional prior exp(-rate*|relative position difference|) of the EM lexicon.  5.0 (a nearly monotone reading) is right for the default source (frozen) and for every language whose word order follows the Arabic's
+                          # (French and Spanish READ WORSE blind with a weaker prior: 6:18 and 6:16 at rate 1.0; Yusuf Ali and Pickthall did not gain).  Verb-final sources whose lexicon had learned verbs under the wrong Arabic word ('mühürleriz' = 'we seal' under 'tukallimuna'
+                          # instead of 'nakhtimu') read better with a weaker prior (Turkish, rate 2.0: new:old = 28:15 on the 101 videos over two readers and 16:12 on 30 unseen-verse captions; Hindi 15:9 then 15:14 and Persian 14:9 then 9:15 did NOT hold on unseen verses and keep 5.0: docs/TRANSLATIONS.md round 16)
 def build(tr=None,rate=None):
     import translation as TRN
-    tr=tr or TRN.get(TRN.DEFAULT); RT_=EM_RATE[0] if rate is None else rate
+    tr=tr or TRN.get(TRN.DEFAULT); RT_=LEX_RATE.get(tr.id,LEX_RATE_DEFAULT) if rate is None else rate
     import langprofile as LP
     PF=LP.EnglishProfile() if tr.language=='en' else tr.profile          # the lexicon needs only the token key and the glosses: for an English source the FULL profile (EnglishPlusProfile) reads the lexicon itself (its learned cue words use the alignment entropy), so a first build recursed forever (found when Pickthall was re-sourced)
     pairs=[]
@@ -519,6 +522,12 @@ def _edge_fix_core(s,a,segs,cuts,tid):
             if ok_: c-=1
         while c<hi-1 and _CLOSE.match(E[c]): c+=1          # (again: an orphan that moved back can leave closing punctuation at the start: 'pujya | hai ? ...')
         while c<hi-1 and orphan and sentp(E[c]) and not endp(E[c-1]) and PF.core(E[c]) in orphan: c+=1          # (head-final languages) the LAST word of the sentence that the caption before is in the middle of ('... dharti mein | hai. Kaun hai'): it completes that sentence
+        if both and segs[k][2] and c-1>lo and c<hi-1 and not endp(E[c-1]) and not _CLOSE.match(E[c-1]):          # SENTENCE TAIL (only between two captions SHOWN in this pass: words not recited yet belong to a later caption): the SHORT TAIL (<= 3 tokens up to the sentence-final stop) of the sentence that the caption before is in the middle of completes that sentence ('... hiçbir delil | indirmemiştir. Onlar ancak zanna': the verb comes back to its clause).
+            t=c                                                                                                           # Only '.', '?' and their equivalents end a tail: a short stretch ending in '!' is an INTERJECTION that opens the next clause ('Lo! we are Allah's and lo! unto Him'), never a tail.
+            while t<hi-1 and t-c<2 and not sentp(E[t]): t+=1
+            cont=[j for j in range(c,min(t+1,len(E))) if PF.core(E[j]) and not Ef_[j]]          # NOT when the word-by-word glosses place EVERY content word of the tail under the NEXT caption's Arabic and none under this one's (unless ALL of them also occur in the verse up to here):
+            nxtw=range(segs[k][0],segs[k][1]+1); theirs=bool(gl) and bool(cont) and all(any(En_[j] in gl[i-1] for i in nxtw) and not any(En_[j] in gl[i-1] for i in range(w1_,w2_+1)) for j in cont) and not all(any(En_[j] in gl[i-1] for i in range(1,w2_+1)) for j in cont)          # then it is that caption's own text ('at Mecca.' under 'bi-bakkata'), not a leftover of this one
+            if sentp(E[t]) and t<hi-1 and not theirs and not re.search(r"![\"”')\]]*$",E[t]): c=t+1
         cuts[k]=c
     return cuts
 def _hybrid_raw(s,a,blocks,margin=None,P=None,tid=None,fixed=None):

@@ -16,6 +16,7 @@ def seq_of(an):
     for si,sp in enumerate(an['spans']):
         for w in sp['words']: seq.append(dict(w,span=si))
     seq.sort(key=lambda w:w['start'])
+    import twins; twins.relabel(seq)          # a verse that occurs twice in the Qur'an is labelled by its neighbours (tools/twins.py)
     return seq
 def ref_boundaries(k,seq):
     """label[p]=1 if a reference phrase break lies after seq position p"""

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """quran_timeline: audio/video of (possibly partial) Quran recitation -> JSON of translation phrases with timings (CPU only).
 
-usage: python quran_timeline.py INPUT [-o OUT.json] [--preview PREVIEW.mp4]
+usage: python quran_timeline.py INPUT [-o OUT.json] [--preview PREVIEW.mp4] [--translation ID[,ID]] [--sentence-captions]
 """
 import sys,os,json,time,argparse,subprocess,tempfile,warnings
 warnings.filterwarnings('ignore')
@@ -79,11 +79,11 @@ def run_v1(src,out_json=None,preview=None):
     if preview:
         import render_preview as RP; RP.render(src,out_json,preview); log("preview:",preview)
     return J
-def run(src,out_json=None,preview=None,translations=None):
+def run(src,out_json=None,preview=None,translations=None,sentence_captions=False):
     import pipeline2 as P2
-    return P2.run(src,out_json,preview,translations=translations)
+    return P2.run(src,out_json,preview,translations=translations,sentence_captions=sentence_captions)
 if __name__=="__main__":
-    ap=argparse.ArgumentParser(); ap.add_argument('input',nargs='?'); ap.add_argument('-o','--output'); ap.add_argument('--preview'); ap.add_argument('--waqf',default=None,choices=['off','strict'],help="strict = caption boundaries follow the mushaf's stop signs (opt-in; default off: the captions follow the reciter's sound)"); ap.add_argument('--translation',default=None,help='translation source id(s), comma separated, the first is primary (default: env QURAN_TRANSLATION or yusuf_ali; --list-translations shows every source with its copyright status)'); ap.add_argument('--list-translations',action='store_true',help='print the supported translation sources with their status (available / unclear / unavailable) and exit'); ap.add_argument('--force-unverified',action='store_true',help="allow translation sources whose status is 'unavailable' (they need the rights holder's explicit permission): without this flag they are refused")
+    ap=argparse.ArgumentParser(); ap.add_argument('input',nargs='?'); ap.add_argument('-o','--output'); ap.add_argument('--preview'); ap.add_argument('--waqf',default=None,choices=['off','strict'],help="strict = caption boundaries follow the mushaf's stop signs (opt-in; default off: the captions follow the reciter's sound)"); ap.add_argument('--translation',default=None,help='translation source id(s), comma separated, the first is primary (default: env QURAN_TRANSLATION or yusuf_ali; --list-translations shows every source with its copyright status)'); ap.add_argument('--list-translations',action='store_true',help='print the supported translation sources with their status (available / unclear / unavailable) and exit'); ap.add_argument('--force-unverified',action='store_true',help="allow translation sources whose status is 'unavailable' (they need the rights holder's explicit permission): without this flag they are refused"); ap.add_argument('--sentence-captions',action='store_true',help='optional: show the WHOLE sentence of the translation under every caption instead of the piece for exactly its words (longer text; useful where the word order differs from the Arabic: Turkish, Persian, Bengali, Urdu, Hindi)')
     a=ap.parse_args()
     sys.path.insert(0,os.path.join(os.path.dirname(os.path.abspath(__file__)),'tools')); import translation as TRN
     if a.list_translations: TRN.print_listing(); sys.exit(0)
@@ -93,4 +93,4 @@ if __name__=="__main__":
     except TRN.TranslationNotAllowed as e: print('error: '+str(e),file=sys.stderr); sys.exit(2)
     out=a.output or os.path.splitext(a.input)[0]+'.quran.json'
     if a.waqf: os.environ['QURAN_WAQF']=a.waqf
-    J=run(a.input,out,a.preview,translations=a.translation); print(out)
+    J=run(a.input,out,a.preview,translations=a.translation,sentence_captions=a.sentence_captions); print(out)
