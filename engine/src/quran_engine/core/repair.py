@@ -153,7 +153,7 @@ def pass_B(an,lp,diag,min_piece=0.5,iters=4):
     for it in range(iters):
         cov=covered(words); pieces=free_pieces(units,cov,min_piece); added=False
         for (a,b) in pieces:
-            prev=[w for w in words if w['end']<=a+0.5]; nxt=[w for w in words if w['start']>=b-0.5]
+            prev=sorted([w for w in words if w['end']<=a+0.5],key=lambda w:w['end']); nxt=sorted([w for w in words if w['start']>=b-0.5],key=lambda w:w['start'])      # by time: `words` grows as this pass adds words
             starts=set(); anc=[]
             if prev and WORDS[prev[-1]['g']][0]>0: g=prev[-1]['g']; starts|=set(range(g-7,g+2)); anc.append(g+1)
             if nxt and WORDS[nxt[0]['g']][0]>0: g=nxt[0]['g']; starts|=set(range(g-8,g)); anc.append(g-1)
@@ -340,8 +340,21 @@ def pass_W(an,lp,words,diag,k,wav,G=None):
                 if blk and g!=blk[-1]+1: break
                 blk.append(g)
             if not blk or run_words(blk[0],len(blk)) is None: continue
-            pv=[w for w in out if w['end']<=ra+0.3 and WORDS[w['g']][0]>0]; nx=[w for w in out if w['start']>=rb-0.3 and WORDS[w['g']][0]>0]
+            pv=sorted([w for w in out if w['end']<=ra+0.3 and WORDS[w['g']][0]>0],key=lambda w:w['end']); nx=sorted([w for w in out if w['start']>=rb-0.3 and WORDS[w['g']][0]>0],key=lambda w:w['start'])      # BY TIME: words this pass added for earlier regions are appended at the end of `out`
             pg=pv[-1]['g'] if pv else None; ng=nx[0]['g'] if nx else None; ok=False
+            # IDENTICAL TEXT: the words Whisper heard may be the same words of several verses (59:22 and 59:23 both begin 'huwa llahu lladhi la ilaha illa huwa'); the decoded neighbours decide which occurrence this is (the one next to them)
+            if len(blk)>=3 and (pg is not None or ng is not None):
+                def _nd(a_,L_):
+                    d_=[abs(a_-(pg+1))] if (pg is not None and WORDS[pg][0]==WORDS[a_][0]) else []
+                    if ng is not None and WORDS[ng][0]==WORDS[a_][0]: d_.append(abs(a_+L_-ng))
+                    return min(d_) if d_ else 10**6
+                best_oc,best_d=blk[0],_nd(blk[0],len(blk))
+                for oc in word_ngram_occurrences(blk[:3]):
+                    wsx=run_words(oc,len(blk))
+                    if wsx is None or oc==blk[0] or any(PB.word_letters(x_).tobytes()!=PB.word_letters(y_).tobytes() for x_,y_ in zip(wsx,blk)): continue
+                    d_=_nd(oc,len(blk))
+                    if d_<best_d: best_oc,best_d=oc,d_
+                if best_oc!=blk[0]: blk=list(range(best_oc,best_oc+len(blk)))
             # Whisper's run may start with words that were just decoded (it heard the whole phrase): trim them, keep the continuation
             while blk and pg is not None and blk[0]<=pg and pg-blk[0]<=4 and not vf.pauses_in(pv[-1]['end']-0.1,ra+0.25,0.2): blk=blk[1:]
             if not blk or run_words(blk[0],len(blk)) is None: continue
@@ -533,7 +546,7 @@ def pass_O(an,words,diag,k,wav,ratio=0.75,min_dur=0.4,max_gap=1.2,maxw=3):
     for (u0,u1) in vf.units(0.25):
         if u1-u0<min_dur or u1-u0>2.0: continue
         if any(w['start']<u1-0.1 and w['end']>u0+0.1 for w in out): continue                    # any word overlapping the unit: not an orphan
-        nxt=[w for w in real if w['start']>=u1-0.05]; prv=[w for w in real if w['end']<=u0+0.05]
+        nxt=sorted([w for w in real if w['start']>=u1-0.05],key=lambda w:w['start']); prv=sorted([w for w in real if w['end']<=u0+0.05],key=lambda w:w['end'])
         txt=unit_text(k,wav,u0,u1); nq=len(FZ.letters_of_text(txt.split()))
         if nq<4: continue
         best=None
@@ -732,7 +745,7 @@ def pass_G(an,lp,words,diag,k,G=None,dry=False):
     for it in range(4):
         cov=covered(out); pieces=free_pieces(vf.units(0.25),cov,G['min_piece']); added=False
         for (a,b) in pieces:
-            prev=[w for w in out if w['end']<=a+0.5 and WORDS[w['g']][0]>0]; nxt=[w for w in out if w['start']>=b-0.5 and WORDS[w['g']][0]>0]
+            prev=sorted([w for w in out if w['end']<=a+0.5 and WORDS[w['g']][0]>0],key=lambda w:w['end']); nxt=sorted([w for w in out if w['start']>=b-0.5 and WORDS[w['g']][0]>0],key=lambda w:w['start'])      # by time: `out` grows as this pass adds words
             pg=prev[-1]['g'] if prev else None; ng=nxt[0]['g'] if nxt else None
             starts=set(); anc=[]
             if pg is not None: starts|=set(range(pg-7,pg+2)); anc.append(pg+1)
@@ -894,7 +907,7 @@ def pass_H(an,lp,words,diag,k,dry=False,wav=None):
     return sorted(out,key=lambda w:w['start'])
 # ---------------------------------------------------------------- pass T: word STUBS (a decoded word that has far too little time for its letters)
 # ---------------------------------------------------------------- pass X: a word CUT by the clip boundary (clip-edge fragment)
-X_FRAG=dict(min_len=0.25,max_len=1.2,touch=0.25,pause=0.15,T=-12.0,TH=-6.5,F=0.0,N=40,ctxn=3,foll=2,K=3,ZA=3.0,ZB=1.5)      # calibrated by construction (tools/frag_calib.py: 96 cut-off cases): the word must be RANK 1 among N random Quran words scored on the same audio (self-calibrating: no absolute scale, so Whisper precision / device do not matter), >= T (floor), beat the filler; 20 nulls: recall 38 % (57 % at 0.5 s), false accept 1.8 %
+X_FRAG=dict(min_len=0.25,max_len=1.2,touch=0.25,pause=0.15,gap=4.0,T=-12.0,TH=-6.5,F=0.0,N=40,ctxn=3,foll=2,K=3,ZA=3.0,ZB=1.5)      # calibrated by construction (tools/frag_calib.py: 96 cut-off cases): the word must be RANK 1 among N random Quran words scored on the same audio (self-calibrating: no absolute scale, so Whisper precision / device do not matter), >= T (floor), beat the filler; 20 nulls: recall 38 % (57 % at 0.5 s), false accept 1.8 %
 FILLER_TXT='\u0648\u0627\u0644\u0645\u0624\u0645\u0646\u064a\u0646'       # Whisper's habitual hallucination on non-speech (outro music, noise), letters only
 _SCACHE={}
 def whisper_scores(k,wav,a,b,texts,ctx='',rev=False):
@@ -937,7 +950,7 @@ def pass_X(an,lp,words,diag,k,wav,G=None):
         return len(t)>=2 and t!=FILLER_TXT
     first,last=real[0],real[-1]
     # ---- tail
-    tail=[u for u in units if u[0]>=last['end']+G['pause'] and u[1]>=dur-G['touch'] and G['min_len']<=u[1]-u[0]<=G['max_len']]
+    tail=[u for u in units if last['end']+G['pause']<=u[0]<=last['end']+G['gap'] and u[1]>=dur-G['touch'] and G['min_len']<=u[1]-u[0]<=G['max_len']]      # the cut word FOLLOWS the recitation: sound 19 s after the last word (speech after a quoted verse) is not its continuation
     g=last['g']+1
     if tail and g<len(WORDS) and WORDS[g][0]==WORDS[last['g']][0] and not any(w['g']==g and w['start']>=last['end'] for w in out):
         u0,u1=tail[0]
@@ -954,7 +967,7 @@ def pass_X(an,lp,words,diag,k,wav,G=None):
     # the lead-in region = the voiced sound from the start of the audio to the first word (the cut word is normally followed at once by the next word: no pause needed at this end; a tail needs one, a held
     # vowel at the clip end would look like a new word)
     head=[(u[0],min(u[1],first['start'])) for u in units if u[0]<=G['touch'] and u[1]>first['start']-0.05-1e-9 or (u[0]<=G['touch'] and u[1]<=first['start']-G['pause'])]
-    head=[h for h in head if G['min_len']<=h[1]-h[0]<=G['max_len']]
+    head=[h for h in head if G['min_len']<=h[1]-h[0]<=G['max_len'] and first['start']-h[1]<=G['gap']]
     g=first['g']-1
     if head and g>=0 and WORDS[g][0]==WORDS[first['g']][0] and not any(w['g']==g and w['end']<=first['start'] for w in out):
         u0,u1=head[-1]
@@ -1231,7 +1244,7 @@ def _letter_word_set():
         u=Q[str(s)]['verses'][a-1]['words'][0]['u']; base=[c for c in u if unicodedata.category(c).startswith('L')]
         if base and all(c in LETTER_NAMES for c in base): S.add(VERSE_START[(s,a)])
     return S
-LETTER_WORDS=_letter_word_set()
+LETTER_WORDS=_letter_word_set(); LETTER_JOIN=1.0; LETTER_MAX_S=20.0; LETTER_PAD=0.8; LETTER_GAP=3.0
 def letter_variants(g):
     s,a,i=WORDS[g]; u=Q[str(s)]['verses'][a-1]['words'][i-1]['u']; base=[c for c in u if unicodedata.category(c).startswith('L')]
     vs=[' '.join(LETTER_NAMES[c] for c in base),''.join(base),' '.join(base)]
@@ -1312,6 +1325,23 @@ def pass_C(an,lp,words,diag,k=None,wav=None):
                 elif u1-u0<=6.0 and t_s-u1<=1.7 and (best is None or best[0][0]>=0.0):
                     out.append(dict(g=target,start=u0+0.05,end=u1-0.05,src='C1')); diag.append(dict(p='C1',word=WORDS[target][:3],z=round(best[0][0],1) if best else None,t=round(u0,2),mode='structural'))
                     us=us[:consumed_to]
+                elif t_s-u1<=LETTER_GAP:
+                    # Neither the voiced unit alone nor the structure decided.  Reverb and noise lower the voiced mask: a held letter's quiet onset and tail fall outside the unit (the same letters score z 0.5 in the unit and 2.9 in the unit
+                    # padded by LETTER_PAD s; the quiet tail may also leave a larger gap to the verse, up to LETTER_GAP s, since the evidence test decides), and the letter NAMES (alif, lam, mim) are spelled with short pauses between them, so the opening may be a CHAIN of unexplained units.  Padded unit first, then the chain.
+                    wins=[(u0,u1,consumed_to)]; c0=consumed_to; cu0=u0
+                    for j in range(len(cand)-2,-1,-1):
+                        if us.index(cand[j])>=c0 or cu0-cand[j][1]>LETTER_JOIN or u1-cand[j][0]>LETTER_MAX_S: break
+                        cu0=cand[j][0]; c0=us.index(cand[j])
+                    if c0<consumed_to: wins.append((cu0,u1,c0))
+                    for (w0_,w1_,cc) in wins:
+                        pa,pb=max(region0,w0_-LETTER_PAD),min(t_s-0.05,w1_+LETTER_PAD); best=None
+                        for v in letter_variants(target):
+                            r=_spot_win(lp,pa,pb,text_tokens(v))
+                            if r and (best is None or r[0]>best[0][0]): best=(r,v)
+                        if best and best[0][0]>=2.5 and best[0][1]>=-4.0:
+                            (z,sc,fr,f0),v=best; ts=(f0+fr[0])*FR; te=(f0+fr[-1])*FR+0.1
+                            out.append(dict(g=target,start=min(ts,w0_+0.05) if ts-w0_<1.0 else ts,end=max(te,ts+0.3),src='C1')); diag.append(dict(p='C1',word=WORDS[target][:3],variant=v,z=round(z,1),score=round(sc,2),t=round(ts,2),mode='padded' if cc==consumed_to else 'chain'))
+                            us=us[:cc]; break
         # (2) basmala (not for surah 9; 1:1 is itself the basmala)
         if 'basmala' not in have and s not in (9,) and not (s==1 and a==1) and us:
             ftxt=FORMULA_TEXT['basmala']; toks=text_tokens(' '.join(ftxt)); best=None

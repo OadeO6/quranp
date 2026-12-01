@@ -78,6 +78,7 @@ def whisper_ratio(utext,chain_edge_words,add,side):
     left=q[:max(0,m.b-m.a)] if side=='head' else q[m.b+m.size+(len(cl)-(m.a+m.size)):]
     if len(left)<2: return 0.0
     mm=sum(b.size for b in difflib.SequenceMatcher(None,wl,left,autojunk=False).get_matching_blocks()); return mm/max(1,min(len(wl),len(left)+1))
+NB_GAP_S=3.0
 def candidates(lp,words,units,dry=False,utext=None,escore=None):
     """words: decoded words (dicts g,start,end,src), real words only. Returns the list of evaluated candidates (best k per chain edge), each with 'ok' and the reason when rejected."""
     A=sorted(words,key=lambda w:w['start']); W=[w for w in A if WORDS[w['g']][0]>0]; C=chains(W); out=[]; T=len(lp)*FR      # A: all words (formula words limit the window too)
@@ -100,6 +101,9 @@ def candidates(lp,words,units,dry=False,utext=None,escore=None):
                 edge_t=t0 if side=='head' else t1
                 ue=[u for u in units if u[0]-0.05<=edge_t<=u[1]+0.05]
                 dup=any(w['g'] in add and any(u[0]<=(w['start']+w['end'])/2<=u[1] for u in ue) for w in others if abs(((w['start']+w['end'])/2)-edge_t)<8.0)
+                # the word that is decoded RIGHT AFTER the chain's tail (or right before its head) is the word this extension would add: nothing is missing, the occurrence is there (only a gap, a pause, lies between)
+                nb=[w for w in others if w['start']>=t1-0.05][:1] if side=='tail' else [w for w in others if w['end']<=t0+0.05][-1:]
+                if nb and nb[0]['g'] in add and abs((nb[0]['start'] if side=='tail' else nb[0]['end'])-edge_t)<=NB_GAP_S: dup=True       # only a word that follows the chain CLOSELY is its continuation: the same word 6 s earlier is the recitation this chain restarts (a repeat after a long pause)
                 sp0,sp1=r['added'][0][1],r['added'][-1][2]; dur=sp1-sp0
                 abut=(sp1>b-P['margin']) if side=='tail' else (sp0<a+P['margin'] and a>0.0)
                 why=[]

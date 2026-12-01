@@ -3,22 +3,52 @@
 import sys,os,re,json,numpy as np
 sys.path.insert(0,'/home/ubuntu/quran_exp/engine1-fork/tools')
 from qtext import WORDS,Q,FORMULA_TEXT,VERSE_START
-import sahih_split2 as SS,translation as TRN
+import sahih_split2 as SS,translation as TRN,twins as TW
 import boundary_data as BD
 import tail as TL
 def _stext(nm,tid=None): tr=TRN.get(tid); return tr.basmala if nm=='basmala' else tr.istiadha
 HOLD_MAX=0.6; HOLD_FRAC=0.5
 END_PAUSE_MIN=0.12      # a dip must last this long to count as the end of the sound (caption end)
 def r2(x): return round(float(x),2)
-def _balance(t,op='[',cl=']'):
-    """a caption that starts / ends INSIDE one of the translator's bracketed insertions ('[i.e., the Qur'an]'; '(…)' in Yusuf Ali / Pickthall / Indonesian) gets the missing bracket with an ellipsis, so no bracket is left dangling"""
-    o,c=t.count(op),t.count(cl)
-    if c>o and cl in t and (t.find(cl)<t.find(op) if op in t else True): t=op+'…'+t
-    if o>c and op in t and (t.rfind(op)>t.rfind(cl)): t=t+'…'+cl
-    if o==c and o and t.find(cl)<t.find(op) and t.rfind(op)>t.rfind(cl): t=op+'…'+t+'…'+cl      # equal counts but in the wrong order: the caption starts inside one insertion and ends inside the next ('…hai) … kya (hargiz nahin')
+def _scan(t,op,cl):
+    """(closers that have no opener before them, openers still open at the end of t), nesting counted"""
+    d=0; need=0
+    for ch in t:
+        if ch==op: d+=1
+        elif ch==cl:
+            if d: d-=1
+            else: need+=1
+    return need,d
+def _balance(t,op='[',cl=']',skip=None,quote=False):
+    """a caption that starts / ends INSIDE one of the translator's bracketed insertions ('[i.e., the Qur'an]'; '(…)' in Yusuf Ali / Pickthall / Indonesian) gets the missing bracket(s) with an ellipsis, so no bracket is left dangling; nesting is
+    counted ('( a (b) c' needs one closer; a text that starts inside one insertion and ends inside the next, '…hai) … kya (hargiz nahin', needs both).
+    skip = (open, close) of the brackets: a quote mark added at an edge where the bracket repair already put its ellipsis ('[…text', 'text…]') reuses that ellipsis instead of stacking a second one;
+    quote: a quote closed right after a full stop or question mark needs no ellipsis ('word.»', not 'word.…»': 37 of 37 read blind); after '!' (mostly a vocative: 'Ey Rabbimiz!') it keeps it, else it would look finished (18 of 26)"""
+    need,d=_scan(t,op,cl)
+    if not need and not d: return t
+    lead='' if (skip and t.startswith(skip[0]+'…')) else '…'
+    tail='' if (skip and t.endswith('…'+skip[1])) or (quote and re.search(r'[.?؟۔।]["”’»)\]]*$',t)) else '…'
+    if need: t=op*need+lead+t
+    if d: t=t+tail+cl*d
     return t
-def _bal(t,tid=None):
-    tr=TRN.get(tid); return t if tr.insert==TRN.NO_INSERT else _balance(t,tr.open,tr.close)
+QUOTE_PAIRS={'abdel_haleem':[('“','”')],'french_hamidullah':[('“','”')],'spanish_garcia':[('“','”')],'russian_kuliev':[('«','»')],'turkish_ozek':[('«','»')],'persian_rwwad':[('«','»')]}          # quote marks that are never apostrophes or the ʿayn (the Bengali / English '‘ ’' are, and are not repaired); the default source has none
+def _quote_ok(v,op,cl):
+    d=0
+    for ch in v:
+        if ch==op: d+=1
+        elif ch==cl:
+            d-=1
+            if d<0: return False
+    return d==0
+def _bal(t,tid=None,verses=None):
+    """the translator's brackets and (verses = [(surah, ayah), ...] of the caption) quote marks, closed with the ellipsis where OUR cut opened or closed them.  A quote is repaired only where the published verse itself is balanced: a quote that
+    runs on into the next verse, or a text that never closes its quotes (German Bubenheim), is shown as published."""
+    tr=TRN.get(tid)
+    if tr.insert!=TRN.NO_INSERT and (not verses or all(_quote_ok(tr.text(s,a),tr.open,tr.close) for s,a in verses)): t=_balance(t,tr.open,tr.close)          # a published verse that is itself unbalanced (Urdu Junagarhi 41:31: '(' never closed, a stray '﴾') is shown as published
+    if verses:
+        for op,cl in QUOTE_PAIRS.get(tid,()):
+            if all(_quote_ok(tr.text(s,a),op,cl) for s,a in verses): t=_balance(t,op,cl,(tr.open,tr.close) if tr.insert!=TRN.NO_INSERT else None,True)
+    return t
 def phrase_text(ws,tid=None):
     """ws: list of seq word dicts (same type). returns (type, parts, ar, en, ayah_end); en = the text of translation `tid` (default: the primary one)"""
     g0=WORDS[ws[0]['g']]
@@ -44,7 +74,7 @@ def part_text(parts,tid=None):
         while not e_.strip() and hi<nk_:        # first word without own English: extend to the right instead
             hi+=1; e_=SS.english_for(s,a,i0,hi,tid)
         en.append(e_)
-    return _bal(' '.join(en),tid)
+    return _bal(' '.join(en),tid,[(s,a) for s,a,_,_ in parts])
 def fill_translations(segs,tids,sentences=False):
     """sets sg['tr'][tid] and sg['en'] (= the primary source) of every segment (type, parts, tr/en already there for formulas): the one place where the text under the Arabic is chosen, used by build() and by retranslate.
     sentences (optional, default off): the whole sentence(s) of the translation under every caption (tools/sentences.py) instead of the piece cut out for exactly its words"""
@@ -136,7 +166,7 @@ def assign_english_blocks(segs,tid=None):
     for si,sg in enumerate(segs):
         if sg['type']!='verse': continue
         ps=[piece.get((si,pi)) for pi in range(len(sg['parts']))]
-        if all(p_ is not None and p_.strip() for p_ in ps): sg['tr'][tid]=_bal(' '.join(ps),tid)
+        if all(p_ is not None and p_.strip() for p_ in ps): sg['tr'][tid]=_bal(' '.join(ps),tid,[(p_[0],p_[1]) for p_ in sg['parts']])
 def build(k,an,ranges,duration=None,video_name=None,translations=None,sentences=False):
     """translations: ids of the sources to show (a list or a comma string; default env QURAN_TRANSLATION / Sahih International); the first is the PRIMARY one: its text is `en` of every segment, the others
     (and the primary) are in `tr` {id: text} when more than one is asked for.  The segmentation never depends on them."""
@@ -191,8 +221,12 @@ def build(k,an,ranges,duration=None,video_name=None,translations=None,sentences=
             if rep: d['repeat']=rep
             covered_ranges.append((g0,VERSE_START[(p[-1][0],p[-1][1])]+p[-1][3]-1))
         d.update(start=r2(sg['start']),end=r2(sg['end']),ar=sg['ar'],en=sg['en'])
+        if sg.get('hold'): d['hold']=r2(sg['hold'])          # sentence captions only: the text may stay this long after `end` (never into the next caption)
         if len(tids)>1: d['tr']={t_:sg['tr'][t_] for t_ in tids}
-        if sg['type']=='verse': d['ayah_end']=bool(sg['ayah_end'])
+        if sg['type']=='verse':
+            d['ayah_end']=bool(sg['ayah_end'])
+            tw=TW.TWINS.get((p[0][0],p[0][1]))
+            if tw: d['identical_verses']=[[s_,a_] for s_,a_ in sorted(tw)]          # the same Arabic text occurs in these verses too: the audio cannot tell them apart, the label was chosen by context (twins.py, the dominant surah)
         ww=[[float(w['start']),float(w['end'])] for w in sg['ws']]
         for i_ in range(1,len(ww)):                    # word times must be non-overlapping and increasing
             if ww[i_][0]<ww[i_-1][1]: ww[i_-1][1]=max(ww[i_-1][0],ww[i_][0])

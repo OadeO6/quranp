@@ -15,7 +15,8 @@ def retranslate(J,translations=None,sentences=False):
         import sentences as SN; SN.fit_all(segs,tids)          # the reading-speed rule needs the caption times, which this JSON has
     out=json.loads(json.dumps(J))
     for sg,d in zip(out['segments'],segs):
-        sg['en']=d['en']; sg.pop('tr',None)
+        sg['en']=d['en']; sg.pop('tr',None); sg.pop('hold',None)
+        if d.get('hold'): sg['hold']=round(d['hold'],2)
         if len(tids)>1: sg['tr']={t:d['tr'][t] for t in tids}
     out['translation']=TRN.get(tids[0]).meta(); out.pop('translations',None)
     if len(tids)>1: out['translations']=[TRN.get(t).meta() for t in tids]
