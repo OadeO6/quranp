@@ -741,7 +741,7 @@ def pass_G(an,lp,words,diag,k,G=None,dry=False):
     and the words are not decoded right before / after it (no duplicate)."""
     import ctcll as CL
     G=G or G_FILL; vf=an['vf']; out=sorted(words,key=lambda w:w['start']); rows=[]
-    lpfull=an.get('lpraw',lp)
+    lpfull=an.get('lpraw',lp); ear=an.get('ear')
     for it in range(4):
         cov=covered(out); pieces=free_pieces(vf.units(0.25),cov,G['min_piece']); added=False
         for (a,b) in pieces:
@@ -756,7 +756,7 @@ def pass_G(an,lp,words,diag,k,G=None,dry=False):
                 for (wa,wb) in wins_:
                     f0=max(0,int((wa-0.1)/FR)); lpw=lpfull[f0:min(len(lpfull),int((wb+0.1)/FR)+1)]; T=len(lpw)*FR
                     if len(lpw)<10: continue
-                    cands=[]
+                    cands=[]; by2_={}
                     for s0 in sorted(starts):
                         for Ln in range(1,G['maxlen']+1):
                             ws=run_words(s0,Ln)
@@ -767,13 +767,29 @@ def pass_G(an,lp,words,diag,k,G=None,dry=False):
                             toks,cnt=run_tokens(ws)
                             if 3<=len(toks)<=int(22*T)+3: cands.append((ws,toks,kind))
                     if not cands: continue
-                    lls=CL.ll_batch(lpw,[t for _,t,_ in cands]); nullc={}
+                    lls=CL.ll_batch(lpw,[t for _,t,_ in cands]); nullc={}; zs_=[]
                     for i_,(ws,toks,kind) in enumerate(cands):
                         n=len(toks); nb=max(4,int(round(n/2.0))*2)
                         if nb not in nullc: nullc[nb]=CL.null_stats(lpw,nb,G['m'])
-                        mu,sd=nullc[nb]; z_=float((lls[i_]/n-mu)/max(sd,0.05)); need=G['z_rep'] if kind=='repeat' else G['z']
+                        mu,sd=nullc[nb]; zs_.append(float((lls[i_]/n-mu)/max(sd,0.05)))
+                    # the second ear (ear2.py) is asked when no candidate passes its own bar with the first: its z counts when it is EAR2_PEN higher than the first ear's would have to be (a sung, reverberant stretch the first model hardly hears)
+                    l2w=None
+                    if ear and not any(z_>=(G['z_rep'] if c_[2]=='repeat' else G['z']) for z_,c_ in zip(zs_,cands)):
+                        l2=ear()
+                        if l2 is not None: l2w=l2[f0:min(len(l2),int((wb+0.1)/FR)+1)]
+                    if l2w is not None and len(l2w)==len(lpw):
+                        lls2=CL.ll_batch(l2w,[t for _,t,_ in cands]); null2={}
+                        for i_,(ws,toks,kind) in enumerate(cands):
+                            n=len(toks); nb=max(4,int(round(n/2.0))*2)
+                            if nb not in null2: null2[nb]=CL.null_stats(l2w,nb,G['m'])
+                            mu,sd=null2[nb]; z2_=float((lls2[i_]/n-mu)/max(sd,0.05))
+                            ws_i=cands[i_][0]; near_p=bool(prev) and wa-prev[-1]['end']<=EAR2_ANCHOR_S; near_n=bool(nxt) and nxt[0]['start']-wb<=EAR2_ANCHOR_S
+                            anch=(pg is not None and ws_i[0]==pg+1 and near_p) or (ng is not None and ws_i[-1]==ng-1 and near_n) or (ng is not None and ws_i[0]<=ng<=ws_i[-1]<=ng+1 and near_n)          # the structure that anchors a candidate (the word it continues, the word it leads into, the chain it repeats) must be NEAR the window: a 'continuation' of a word 19 s earlier is no continuation
+                            if anch and z2_-EAR2_PEN>zs_[i_]: zs_[i_]=z2_-EAR2_PEN; by2_[i_]=True
+                    for i_,(ws,toks,kind) in enumerate(cands):
+                        z_=zs_[i_]; need=G['z_rep'] if kind=='repeat' else G['z']
                         if (wa,wb)==wins_[0] and (zwhole is None or z_>zwhole): zwhole=z_
-                        c_=dict(z=z_,ws=ws,toks=toks,kind=kind,win=(wa,wb),need=need,ok=z_>=need)
+                        c_=dict(z=z_,ws=ws,toks=toks,kind=kind,win=(wa,wb),need=need,ok=z_>=need,by2=bool(by2_.get(i_)))
                         if best_ is None or (c_['ok'],z_)>(best_['ok'],best_['z']): best_=c_          # among the hypotheses that pass their OWN threshold the strongest z wins (z-need would favour the kind with the lower bar)
                 return best_,zwhole
             L_=b-a; best_all,zwhole=eval_windows([(a,b)])
@@ -787,7 +803,7 @@ def pass_G(an,lp,words,diag,k,G=None,dry=False):
             # (ctcll.append_z: zapp >= prune_z); an edge word that does not (e.g. the opening of the next verse after a repeat: zapp -0.5) is dropped, and the hypothesis is EXTENDED by its next
             # Quran word(s) as long as the same test is clearly passed (zapp >= ext_z: a sung stretch holds two sibling words 'mutasaddiqin mutasaddiqat' but the best single-run z cannot tell 1 word from 2).
             if not dry:
-                f0_=max(0,int((wa-0.1)/FR)); lpw_=lpfull[f0_:min(len(lpfull),int((wb+0.1)/FR)+1)]; kind_=best_all['kind']
+                f0_=max(0,int((wa-0.1)/FR)); lpsrc_=ear() if best_all.get('by2') else lpfull; lpw_=lpsrc_[f0_:min(len(lpsrc_),int((wb+0.1)/FR)+1)]; kind_=best_all['kind']
                 zapp_of=lambda base_ws,add_g,side_: zapp_edge(lpw_,base_ws,add_g,side_)
                 while len(ws)>1:
                     z_last=zapp_of(ws[:-1],ws[-1],'tail'); z_first=zapp_of(ws[1:],ws[0],'head')
@@ -817,9 +833,12 @@ def pass_G(an,lp,words,diag,k,G=None,dry=False):
             if best_all['kind']=='repeat':                    # the repeat must be separated from the next chain by a pause or a long gap, not touch it
                 nstart=nxt[0]['start']
                 if nstart-wb<0.3 and not vf.pauses_in(wb-0.1,nstart,0.12): continue
-            best=best_run(lp if lpfull is lp else lpfull,wa-0.1,wb+0.1,None,fixed=[(ws,0)],gate_z=-99,gate_s=-99,long_rules=False)
+            best=best_run(ear() if best_all.get('by2') else (lp if lpfull is lp else lpfull),wa-0.1,wb+0.1,None,fixed=[(ws,0)],gate_z=-99,gate_s=-99,long_rules=False)
             if not best: continue
             tw=times_from(best)
+            if best_all.get('by2'):          # carried by the second ear alone: physically possible? (three words faster than EAR2_MAXRATE letters / s are a long text squeezed over a held stretch)
+                nl_=[len(PB.word_letters(g)) for g,_,_ in tw]
+                if any(sum(nl_[i:i+3])/max(tw[i+2][2]-tw[i][1],0.05)>EAR2_MAXRATE for i in range(len(tw)-2)): continue
             for g,s_,e_ in tw: out.append(dict(g=g,start=max(s_,wa-0.1),end=max(min(e_,wb+0.1),s_+0.06),src='G'))
             diag.append(dict(p='G',unit=(round(wa,2),round(wb,2)),added=[(best_all['kind'],[WORDS[g][:3] for g in ws])],removed=[],whisper='',z=round(zb,1)))
             out.sort(key=lambda w:w['start']); added=True; break
@@ -983,7 +1002,7 @@ def pass_X(an,lp,words,diag,k,wav,G=None):
 FILLER_TXT_AR='\u0648\u064e\u0627\u0644\u0652\u0645\u064f\u0624\u0652\u0645\u0650\u0646\u0650\u064a\u0646\u064e'
 # ---------------------------------------------------------------- pass L: liturgy that follows a recitation (closing formula, supplications) is not a verse
 # ---------------------------------------------------------------- pass F: is this group really recited?  (open-set listening + the words before / after)
-F_RULE=dict(pause=0.25,unit_pause=0.25,gap=0.8,pad=0.15,min_inner=6,reliab=0.8,P_max=0.5,P_low=0.35,dll_low=2.0,P_excess=0.55,dll_min=3.0,excess=1.8,short=30,ctx_min=5,ctx_dll=2.0,ctx_P=0.75,weak=8,near=1.0,suspect_dll=2.0,suspect_P=0.7,link=3,hconf_min=0.0,file_hconf_min=0.85,gauge_P=0.75,off=False)
+F_RULE=dict(pause=0.25,unit_pause=0.25,gap=0.8,pad=0.15,min_inner=6,reliab=0.8,P_max=0.5,P_low=0.35,dll_low=2.0,P_excess=0.55,dll_min=3.0,excess=1.8,short=30,ctx_min=5,ctx_dll=2.0,ctx_P=0.75,weak=8,near=1.0,sandwich=3.0,suspect_dll=2.0,suspect_P=0.7,link=3,hconf_min=0.0,file_hconf_min=0.85,gauge_P=0.75,off=False)
 def _heard(lp,a,b,conf=False):
     """what the acoustic model FREELY hears in [a,b] s (greedy CTC, no verse text): [(letter id, time)] - an open-vocabulary transcript of the sound, independent of the Quran text.
     conf=True also returns the model's posterior of every heard letter ([(id, time, posterior)]): crisp speech is heard with ~1, noise / a competing voice / heavy singing with much less"""
@@ -1063,6 +1082,17 @@ def group_verdicts(rows,G=None):
             w=np.array([r['nexp'] for r in ref],float); fh=float((w*np.array([r.get('hconf',1.0) for r in ref])).sum()/w.sum())
             if fh<G['file_hconf_min']: return [None]*len(rows)      # a degraded recording: what the model 'hears' there is no evidence against a caption, so pass F does not judge
     v=[group_verdict(r,G) for r in rows]
+    # SANDWICHED RUN.  Groups judged only by the CONTEXT verdict (the speech heard around them: under a competing voice that speech is the other talker's) that together are exactly the text between two KEPT groups - the group
+    # before ends at the word before the run, the group after starts at the word after it, each within `sandwich` s - are recitation: a quoted phrase does not fall between two recited words that continue it (found by
+    # 51:21 'wa-fi' / 'anfusikum' between 51:20:4 and 51:21:3, recited under a competing voice: both removed, the verse shown without its first half)
+    i=0
+    while i<len(rows):
+        if v[i]!='context': i+=1; continue
+        j=i
+        while j+1<len(rows) and v[j+1]=='context' and rows[j+1]['g0']==rows[j]['g1']+1 and rows[j+1]['t0']-rows[j]['t1']<G['sandwich']: j+=1
+        if (i>0 and j+1<len(rows) and v[i-1] is None and v[j+1] is None and rows[i-1]['g1']+1==rows[i]['g0'] and rows[j]['g1']+1==rows[j+1]['g0']
+                and rows[i]['t0']-rows[i-1]['t1']<G['sandwich'] and rows[j+1]['t0']-rows[j]['t1']<G['sandwich']): v[i:j+1]=[None]*(j-i+1)
+        i=j+1
     sus=lambda r: r['nexp']<=G['weak'] and r['dll']>=G['suspect_dll'] and r['P']<G['suspect_P']
     def links(i,j):
         a,b=(rows[j],rows[i]) if j<i else (rows[i],rows[j])
@@ -1491,7 +1521,53 @@ def pass_M(an,lp,words,diag,G=None):
                 diag.append(dict(p='M',word=list(WORDS[x['g']][:3]),t=(round(x['start'],2),round(x['end'],2)),per_token=round(d,2),removed_src=y.get('src','q')))
                 break
     return sorted(out,key=lambda w:w['start'])
+EAR2_MAXRATE=11.0      # letters / s over three words in a row that recitation never exceeds (= Q_RATE['lim'], analysis2.EAR2_MAXRATE)
+EAR2_ANCHOR_S=3.0     # a candidate carried by the second ear needs its structural anchor (the word it continues / leads into) within this many seconds
+EAR2_PEN=1.0          # the second ear's z must beat the first ear's bar by this much (analysis2.EAR2_PEN, the same value)
 N_OV=0.15; N_OV_MIN=0.04; N_OV_FRAC=0.6; N_NEAR=1.5; N_TRIM_MIN=0.05; N_TRIM_KEEP=0.4; N_Z=4.0; N_ISLAND_GAP=3.0          # pass N: overlap that is a conflict (s; a shorter overlap only when it covers >= N_OV_FRAC of the shorter word); neighbour distance that still counts as continuing a verse (s)
+V_GAP=1.5; V_Z=4.0; V_MARGIN=2.0; V_MAXCONT=4
+def pass_V(an,lp,words,diag):
+    """SKIP AND RETURN.  Recitation repeats and holds words but does not SKIP words of a verse and then go back: x -> y (the text reads further, 2+ words missing, the groups follow each other without a pause between the words of the group) ... and then the next word returns to a word BEFORE y
+    (found by 51:25 repeated: 'fa-qalu' (4) / 'salamun qawmun munkarun' (7 8 9, the third in 0.06 s) / 'qala' (6) 'salamun' (7) ...: the sound of 'salaman' (5) was read as 'salamun' (7), the words the decode had for 5 and 6 were
+    squeezed to 0.1 s and pass Q dropped them - the group is then the only thing the sound has).  The group's sound is read again as the TEXT CONTINUATION of x - the words between x and the returning word - and the group is
+    replaced when the continuation is clearly the better reading of the same sound by relative evidence (z against random Quran letters, either ear): z >= V_Z and V_MARGIN above the group's own z."""
+    import ctcll as CL
+    out=sorted(words,key=lambda w:w['start']); vf=an['vf']; ear=an.get('ear'); lpf=an.get('lpraw',lp)
+    def z_of(a,b,toks):
+        f0,f1=max(0,int(a/FR)),int(b/FR)+1
+        if len(toks)<3 or f1-f0<len(toks): return -9.0
+        z=CL.z_rel(lpf[f0:f1],toks)
+        if z<V_Z and ear:
+            l2=ear()
+            if l2 is not None: z=max(z,CL.z_rel(l2[f0:f1],toks)-EAR2_PEN)
+        return z
+    changed=True
+    while changed:
+        changed=False; real=[w for w in out if WORDS[w['g']][0]>0]
+        for i in range(len(real)-2):
+            x,y=real[i],real[i+1]
+            if WORDS[x['g']][:2]!=WORDS[y['g']][:2] or y['g']<x['g']+2 or y['start']-x['end']>V_GAP or vf.pauses_in(x['end'],y['start'],0.25): continue
+            grp=[y]; j=i+2
+            while j<len(real) and real[j]['g']==grp[-1]['g']+1 and real[j]['start']-grp[-1]['end']<0.45: grp.append(real[j]); j+=1
+            if j>=len(real): continue
+            r=real[j]
+            if any(w.get('src','q') in WHISPER_SRC for w in grp): continue          # words a Whisper pass added because Whisper HEARD them keep that positive evidence
+            if WORDS[r['g']][:2]!=WORDS[y['g']][:2] or r['g']>=y['g'] or r['start']-grp[-1]['end']>2.0: continue          # the return: the next word reads BACK
+            cont=list(range(x['g']+1,min(r['g'],x['g']+1+V_MAXCONT)))
+            if not cont: continue
+            a=x['end']; b=grp[-1]['end']+0.1; tc=[int(t) for t in PB.letters_of(cont)]; tg=[int(t) for t in PB.letters_of([w['g'] for w in grp])]
+            zc=z_of(a,b,tc); zg=z_of(grp[0]['start']-0.1,b,tg)
+            if zc<V_Z or zc<zg+V_MARGIN: continue
+            f0=max(0,int(a/FR)); sc,fr=PB.spot(lpf[f0:int(b/FR)+1],tc)
+            if len(fr)!=len(tc): continue
+            new=[]; i0=0
+            for g in cont:
+                c=len(PB.word_letters(g)); ts=(f0+fr[i0])*FR; te=(f0+fr[i0+c-1])*FR+0.06; i0+=c; new.append(dict(g=g,start=ts,end=max(te,ts+0.06),src='V'))
+            if any(sum(len(PB.word_letters(new[k_+q]['g'])) for q in range(3))/max(new[k_+2]['end']-new[k_]['start'],0.05)>EAR2_MAXRATE for k_ in range(len(new)-2)): continue          # squeezed words are no continuation
+            gi={id(w) for w in grp}; out=sorted([w for w in out if id(w) not in gi]+new,key=lambda w:w['start']); changed=True
+            diag.append(dict(p='V',unit=(round(a,2),round(b,2)),added=[('continuation',[WORDS[g][:3] for g in cont])],removed=[WORDS[w['g']][:3] for w in grp],whisper='',z=round(float(zc),1),z_group=round(float(zg),1)))
+            break
+    return out
 def pass_N(an,lp,words,diag):
     """TWIN OVERLAP: two words of DIFFERENT verses never share one sound.  Verses that open with the same word ('wa-ma' 81:24 / 81:25, 'wa-anna' 72:8 / 72:9) or repeat a phrase give the decoder, the unexplained-sound fill and the
     prior spotting more than one reading of the same few letters; the readings of different passes end up over the same sound (found on the generated set: 23 pairs in 509 outputs; none on the 101 real videos or the QAB
@@ -1607,6 +1683,7 @@ def repair(an,k,passes=None,wav=None):
     if _EC.ON: words=pass_H(an,lp,words,diag,k,wav=wav); T('H',words)      # head/tail words by relative evidence (needs no Whisper)
     if _os.environ.get('QURAN_PASS_X','1')=='1': words=pass_X(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('X',words)      # a word cut by the clip boundary
     if _os.environ.get('QURAN_PASS_Q','1')=='1': words=pass_Q(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('Q',words)      # an impossibly fast group that Whisper does not hear is not recitation
+    words=pass_V(an,lp,words,diag); T('V',words)      # skip and return: a group that skips text and is followed by a return is re-read as the continuation
     if _os.environ.get('QURAN_PASS_F','1')=='1': words=pass_F(an,lp,words,diag); T('F',words)      # Quran or just Arabic: what is heard (open vocabulary) and the words before / after (replaces the list of supplications)
     if _os.environ.get('QURAN_PASS_M','1')=='1': words=pass_M(an,lp,words,diag); T('M',words)      # one word or two: every adjacent same-word pair needs the acoustic model's likelihood of TWO occurrences
     if _os.environ.get('QURAN_PASS_T','1')=='1': words=pass_T(an,lp,words,diag,k); T('T',words)      # stubs get their own sound

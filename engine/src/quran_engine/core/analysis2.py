@@ -172,8 +172,8 @@ def rescue_spans(an):
             for run in runs:
                 i0,i1=run[0],run[-1]
                 if i0>0 and i1<len(ws)-1 and ws[i0-1]['g'] in had and ws[i1+1]['g'] in had: ok_idx.update(run); continue
-                L_=[int(t) for t in PB.letters_of([ws[i]['g'] for i in run])]; wn_=lp[max(0,int((ws[i0]['start']-0.1)/0.02)):int((ws[i1]['end']+0.1)/0.02)+1]
-                if len(L_)>=ARB_LETTERS and len(wn_)>=len(L_) and CL.z_rel(wn_,L_)>=SPOT_Z: ok_idx.update(run)
+                L_=[int(t) for t in PB.letters_of([ws[i]['g'] for i in run])]; a_i,b_i=max(0,int((ws[i0]['start']-0.1)/0.02)),int((ws[i1]['end']+0.1)/0.02)+1
+                if len(L_)>=ARB_LETTERS and b_i-a_i>=len(L_) and _zx(lp,an.get('ear'),a_i,b_i,L_,SPOT_Z)>=SPOT_Z: ok_idx.update(run)
             ws=[r for i,r in enumerate(ws) if r['g'] in had or i in ok_idx]
             if len(ws)<RESCUE_MIN_WORDS: continue
             t0,t1=ws[0]['start'],ws[-1]['end']; g0,g1=ws[0]['g'],ws[-1]['g']
@@ -212,7 +212,7 @@ def surah_prior_verses(an,dur):
     lo=max(1,min(vs)-int(np.ceil(max(0.0,t0)/PRIOR_FWD_S))-PRIOR_BACK); hi=max(vs)+int(np.ceil(max(0,dur-tl)/PRIOR_FWD_S))+PRIOR_FWD_PLUS
     return [(s,a) for a in range(lo,hi+1) if (s,a) in QP.VIDX]
 ARB_MARGIN=2.0; ARB_ANCHOR=4; ARB_JOIN=0.3; ARB_GAP=6.0; ARB_Z=4.0; ARB_LETTERS=8; ARB_PHRASE=3
-def arbitrate_prior(an0,an1,lp,pv):
+def arbitrate_prior(an0,an1,lp,pv,ear=None):
     """The first decode (verses nominated from what was heard) and the decode restricted to the prior verses are compared where they DIFFER.  Words both found at the same time are kept as they are; the rest are grouped into
     stretches (words closer than ARB_JOIN s).  A stretch only the prior decode has becomes words when it is a real anchor on its own (ARB_ANCHOR words at a speaking rate, and not inside what the first decode explains: a hole there
     is a skipped word, which the repair passes fill from evidence).  A stretch both decodes read differently goes to the prior reading when it explains the sound better by ARB_MARGIN nats of CTC log-likelihood
@@ -286,8 +286,10 @@ def arbitrate_prior(an0,an1,lp,pv):
         ok=len(ws_)>=ARB_ANCHOR and rate>=SPOT_RATE[0]
         z=None
         if not ok and nl>=ARB_LETTERS:
-            L_=[int(t) for t in PB.letters_of([w['g'] for w in ws_])]; wn_=lp[max(0,int((lo_-0.1)/FR)):int((hi_+0.1)/FR)+1]
-            if len(wn_)>=len(L_): z=CL.z_rel(wn_,L_); ok=z>=ARB_Z
+            L_=[int(t) for t in PB.letters_of([w['g'] for w in ws_])]; a_i,b_i=max(0,int((lo_-0.1)/FR)),int((hi_+0.1)/FR)+1
+            if b_i-a_i>=len(L_):
+                z=_zx(lp,ear,a_i,b_i,L_,ARB_Z); ok=z>=ARB_Z
+                if ok and ear and CL.z_rel(lp[a_i:b_i],L_)<ARB_Z and _ear_suspect(ws_,WORDS[ws_[0]['g']][:2],w0,an0['vf']): ok=False          # lifted over the bar by the second ear alone: the structural guards of such an addition
         if ok:
             take1.update(id(w) for w in ws_)
             for w in ws_: w['pf']=True          # a prior FRAGMENT: the spotting step may complete it with the whole verse
@@ -318,7 +320,30 @@ def arbitrate_prior(an0,an1,lp,pv):
         if ws: add.append(dict(sp,words=ws,rt0=ws[0]['start'],rt1=ws[-1]['end']))
     an0['spans']=sorted(kept+add,key=lambda sp:sp['words'][0]['start']); return an0
 SPOT_Z=4.0; SPOT_MARGIN=1.0; SPOT_MIN_S=1.5; SPOT_SHORT_S=0.9; SPOT_COVER=0.3; SPOT_JOIN=0.8; SPOT_RATE=(2.0,20.0)
-def spot_prior(an0,lp,pv):
+def _zx(lp,ear,a,b,t,need):
+    """z_rel of the letters t over frames [a,b) of lp; when it is below `need` and a second ear is at hand, the second ear's z minus EAR2_PEN if that is higher (the second ear is asked only when the first does not settle it)"""
+    import ctcll as CL
+    a=max(0,a); b=min(b,len(lp))
+    if b-a<len(t): return -9.0          # the window (clipped to the audio) cannot hold the letters
+    z=CL.z_rel(lp[a:b],t)
+    if z>=need or not ear: return z
+    l2=ear()
+    return z if l2 is None else max(z,CL.z_rel(l2[a:b],t)-EAR2_PEN)
+EAR2_MAXRATE=11.0          # letters per second over three words in a row: recitation never runs faster (repair.Q_RATE, corpus p99 7.7)
+def _ear_suspect(ws,v,words,vf,own=()):
+    """An addition that only the SECOND ear vouches for is rejected when it is physically or structurally impossible (the likelihood ratio does not separate a sung HELD TAIL read as words from real words: round 18, and again here):
+    (1) a group of three words faster than EAR2_MAXRATE letters / s (a long verse squeezed over a sung stretch: its words come out 0.1 s each);
+    (2) it starts within a second of a decoded word of the same surah, with no pause between, and reads a verse TWO OR MORE verses further on (a breath does not skip whole verses: 36:14 then 36:16 over a held last word)"""
+    import probe as PB
+    nl=[len(PB.word_letters(w['g'])) for w in ws]
+    for i in range(len(ws)-2):
+        if sum(nl[i:i+3])/max(ws[i+2]['end']-ws[i]['start'],0.05)>EAR2_MAXRATE: return True
+    prev=[w for w in words if WORDS[w['g']][0]>0 and w['end']<=ws[0]['start']+0.05 and id(w) not in own]
+    if prev:
+        p=max(prev,key=lambda w:w['end'])
+        if ws[0]['start']-p['end']<1.0 and not vf.pauses_in(p['end'],ws[0]['start'],0.25) and WORDS[p['g']][0]==v[0] and v[1]>=WORDS[p['g']][1]+2: return True
+    return False
+def spot_prior(an0,lp,pv,ear=None):
     """A stretch (>= SPOT_SHORT_S, and >= SPOT_MIN_S unless the verse has >= ARB_LETTERS letters) of voiced units that the decode explains with less than SPOT_COVER of their time is scored against EVERY verse of the prior set by relative evidence: the CTC likelihood per letter of the verse text in the
     unit's window against random Quran letter strings of the same length in the same window (z, as probe / ctcll use it).  The best verse is taken when z >= SPOT_Z, it leads the runner-up by SPOT_MARGIN, and its letters fit the
     unit at a human speaking rate (SPOT_RATE letters per second).  Its words (times from a monotone letter alignment) replace the few words the decode had there.  Noisy audio flattens the posteriors the constrained decoder
@@ -335,24 +360,35 @@ def spot_prior(an0,lp,pv):
     for (u0,u1) in poor:
         if u1-u0<SPOT_SHORT_S: continue
         inside=[w for w in words if u0-0.05<=(w['start']+w['end'])/2<=u1+0.05]
-        a=max(0,int((u0-0.1)/FR)); lpw=lp[a:int((u1+0.1)/FR)+1]; sc=[]
-        for v,t in toks.items():
-            n=len(t)
-            if n<4 or len(lpw)<n or not (SPOT_RATE[0]<=n/(u1-u0)<=SPOT_RATE[1]) or (u1-u0<SPOT_MIN_S and n<ARB_LETTERS): continue          # a stretch shorter than SPOT_MIN_S needs a verse of >= ARB_LETTERS letters
-            sc.append((CL.z_rel(lpw,t),v))
+        a=max(0,int((u0-0.1)/FR)); b=int((u1+0.1)/FR)+1; lpw=lp[a:b]; sc=[]
+        cand=[(v,t) for v,t in toks.items() if not (len(t)<4 or len(lpw)<len(t) or not (SPOT_RATE[0]<=len(t)/(u1-u0)<=SPOT_RATE[1]) or (u1-u0<SPOT_MIN_S and len(t)<ARB_LETTERS))]          # a stretch shorter than SPOT_MIN_S needs a verse of >= ARB_LETTERS letters
+        zs=[CL.z_rel(lpw,t) for v,t in cand]; lp2w=None
+        o_=sorted(zs,reverse=True)
+        if ear and len(cand)>=2 and (o_[0]<SPOT_Z or o_[0]-o_[1]<SPOT_MARGIN):          # the first ear does not settle the stretch: ask the second (ear2.py)
+            l2=ear(); lp2w=l2[a:b] if l2 is not None else None
+        zf=[CL.z_rel(lp2w,t) for v,t in cand] if lp2w is not None else [None]*len(cand)
+        sc=[(z1 if z2 is None else max(z1,z2-EAR2_PEN),v,z2 is not None and z2-EAR2_PEN>z1) for (v,t),z1,z2 in zip(cand,zs,zf)]
         if len(sc)<2: continue
-        sc.sort(reverse=True); z,v=sc[0]
+        # what the FIRST ear alone would have decided (the second ear only counts as the cause of an addition when it changed the decision: it lifted the verse over the bar, or settled a tie)
+        eo=sorted(((z1,v) for (v,t),z1 in zip(cand,zs)),reverse=True); eng_pick=eo[0][1] if eo and eo[0][0]>=SPOT_Z and (len(eo)<2 or eo[0][0]-eo[1][0]>=SPOT_MARGIN) else None
+        sc.sort(reverse=True); z,v,by2=sc[0]
         if z<SPOT_Z: continue
         if z-sc[1][0]<SPOT_MARGIN:          # two verses fit about equally well, typically one inside the other ('al-qari3a' 101:1 / 'ma al-qari3a' 101:2): the raw likelihood decides - the longer text must explain the sound better, the blank frames of the shorter one pay for the sound it leaves out
-            close=[(z_,v_) for z_,v_ in sc if z-z_<SPOT_MARGIN and z_>=SPOT_Z]; ll_=CL.ll_batch(lpw,[toks[v_] for _,v_ in close]); o=sorted(range(len(close)),key=lambda j:-ll_[j])
+            close=[(z_,v_,b_) for z_,v_,b_ in sc if z-z_<SPOT_MARGIN and z_>=SPOT_Z]; ll_=CL.ll_batch(lpw,[toks[v_] for _,v_,_ in close])
+            if lp2w is not None: ll_=ll_+0.5*CL.ll_batch(lp2w,[toks[v_] for _,v_,_ in close])          # the second ear's 40 ms frames are each counted twice on the 20 ms grid
+            o=sorted(range(len(close)),key=lambda j:-ll_[j])
             if len(o)<2 or ll_[o[0]]-ll_[o[1]]<ARB_MARGIN: continue
-            z,v=close[o[0]]
-        _,fr=PB.spot(lpw,toks[v])
+            z,v,by2=close[o[0]]
+        if lp2w is not None and v!=eng_pick and inside:          # an addition the second ear carried REPLACES the words the decode had there: it must read the sound clearly better than they do (a verse laid over a held tail must not wipe out correct words)
+            t_old=[int(x) for x in PB.letters_of([w['g'] for w in sorted(inside,key=lambda w:w['start'])])]
+            if len(t_old)>=3 and len(lpw)>=len(t_old) and z<_zx(lp,ear,a,b,t_old,SPOT_Z)+SPOT_REPLACE: continue
+        _,fr=PB.spot(lp2w if by2 else lpw,toks[v])          # the word times come from the ear that hears the verse better
         if len(fr)!=len(toks[v]): continue
         g0=VERSE_START[v]; i0=0; ws=[]
         for g in range(g0,g0+len(Q[str(v[0])]['verses'][v[1]-1]['words'])):
             c=len(PB.word_letters(g)); ts=(a+fr[i0])*FR; te=(a+fr[i0+c-1])*FR+0.06; i0+=c; ws.append(dict(g=g,id=WORDS[g],start=ts,end=max(te,ts+0.06),src='P'))
         if implausible_words(ws): continue
+        if lp2w is not None and v!=eng_pick and _ear_suspect(ws,v,words,vf,{id(x) for x in inside}): continue          # accepted by the second ear alone: the structural guards of an addition the first ear cannot confirm
         if any(w['end']>ws[0]['start']-0.05 and w['start']<ws[-1]['end']+0.05 for w in words if id(w) not in {id(x) for x in inside}): continue         # the stretch is only PARTLY unexplained: a verse laid over words that are already decoded would double them
         drop|={id(w) for w in inside}; add.append(dict(qw0=g0,qw1=ws[-1]['g'],frac=1.0,score=float(z),words=ws,rt0=ws[0]['start'],rt1=ws[-1]['end']))
     if not add and not drop: return an0
@@ -361,7 +397,25 @@ def spot_prior(an0,lp,pv):
         ws=[w for w in sp['words'] if id(w) not in drop]
         if ws: kept.append(dict(sp,words=ws,rt0=ws[0]['start'],rt1=ws[-1]['end']))
     an0['spans']=sorted(kept+add,key=lambda sp:sp['words'][0]['start']); return an0
+SPOT_REPLACE=2.0          # z a verse must have over the words it replaces
+EAR2_PEN=1.0          # the second ear (ear2.py) counts when its z is this much HIGHER than the first ear's would have to be (QAB: 393 true verses vs 4 716 wrong ones of the same length in the same windows: accepted at z >= 4 98.7 % instead of 96.7 %, the same 8 false acceptances)
 ENH_MIN_UNEXPLAINED_S=12.0; ENH_UNEXPLAINED_FRAC=0.5; ENH_COMPLETE=0.875
+ENH_WORD_S=0.25
+def _completeness(ws0,vf,pv):
+    """share of the words a recitation of the prior surah must have said that the decode found: the decoded words D of the surah over D plus the words MISSING between two decoded words that follow each other in time (the next one reads the text
+    further on).  A clip may cut the beginning of its first verse and the end of its last one (8 words of 2:255 are a complete recording), so only what lies BETWEEN decoded words counts - holes inside a verse included - and
+    only as much of it as the SOUND between them can hold (ENH_WORD_S per word): a reciter who SELECTS verses (Al-Kahf 1-10, then 101-110) leaves no sound for the verses he skips, a failing recognition leaves sound with no word.
+    Measured first-pass values: the three noisy QAB recordings that gain from the fallback 0.72 - 0.85, a held recitation 0.87, a very noisy own video 0.90, clean recordings 1.0."""
+    if not pv: return 1.0
+    s_=pv[0][0]; ds=sorted((w for w in ws0 if WORDS[w['g']][0]==s_),key=lambda w:w['start'])
+    if not ds: return 1.0
+    D={w['g'] for w in ds}; miss=0.0
+    for x,y in zip(ds,ds[1:]):
+        m=sum(1 for g in range(x['g']+1,y['g']) if g not in D)          # a word that is decoded elsewhere (a repeat) is not missing
+        if m<=0 or y['start']<x['end']: continue
+        snd=(y['start']-x['end'])-sum(min(p['t1'],y['start'])-max(p['t0'],x['end']) for p in vf.pauses_in(x['end'],y['start'],0.25))
+        miss+=min(m,max(0.0,snd)/ENH_WORD_S)
+    return len(D)/(len(D)+miss)
 def enhance_fill(an0,k,lp,wav,feats,pv,cache):
     """the fallback must never cost the recording its first result: any failure (memory, a signal-processing error) leaves the analysis as it was"""
     if cache.get('failed'): return an0
@@ -379,12 +433,7 @@ def _enhance_fill(an0,k,lp,wav,feats,pv,cache):
     sound,un=vf.sound_audit([(w['start'],w['end']) for w in ws0])
     # two ways a recording is seen to be failing: much of its sound has no decoded word near it, or the verses it IS found in are far from complete (a recitation says every word of its verses: with a surah in hand, one word in eight
     # of the verses between the first and the last decoded one missing is recognition failing, not the reciter skipping; measured first-pass values: the three noisy QAB recordings that gain from the fallback 0.72 - 0.85, a held recitation 0.87, a very noisy own video 0.90, clean recordings 1.0)
-    complete=1.0
-    if pv:
-        s_=pv[0][0]; D={w['g'] for w in ws0 if WORDS[w['g']][0]==s_}
-        if D:          # what a clip can cut is the beginning of its first verse and the end of its last one (8 words of 2:255 are a complete recording, not a failing one): the words expected are those from the first decoded word of the first verse to the last decoded word of the last, holes inside a verse included
-            ix=sorted((WORDS[g][1],WORDS[g][2]) for g in D); a0,a1=ix[0][0],ix[-1][0]; lo={a0:min(i for a,i in ix if a==a0)}; hi={a1:max(i for a,i in ix if a==a1)}
-            tot=sum(hi.get(a,len(Q[str(s_)]['verses'][a-1]['words']))-lo.get(a,1)+1 for a in range(a0,a1+1)); complete=len(D)/max(tot,1)
+    complete=_completeness(ws0,vf,pv)
     if not ((un>=ENH_MIN_UNEXPLAINED_S and un>=ENH_UNEXPLAINED_FRAC*sound) or complete<ENH_COMPLETE): return an0
     if 'enh' not in cache:
         import quran_timeline as QT,enhance as EN
@@ -414,22 +463,35 @@ def _enhance_fill(an0,k,lp,wav,feats,pv,cache):
         if pset is None and len(r)<ARB_ANCHOR and not bridge: continue
         if implausible_words(r): continue
         if bridge: add.append(dict(qw0=r[0]['g'],qw1=r[-1]['g'],frac=1.0,score=0.0,words=[dict(g=w['g'],id=WORDS[w['g']],start=w['start'],end=w['end']) for w in r],rt0=a_,rt1=b_)); continue
-        L_=[int(t) for t in PB.letters_of([w['g'] for w in r])]; wn_=lpE[max(0,int((a_-0.1)/FR)):int((b_+0.1)/FR)+1]
-        if len(L_)<ARB_LETTERS or len(wn_)<len(L_) or len(L_)/max(b_-a_,0.05)>SPOT_RATE[1] or CL.z_rel(wn_,L_)<SPOT_Z: continue
+        L_=[int(t) for t in PB.letters_of([w['g'] for w in r])]; a_i,b_i=max(0,int((a_-0.1)/FR)),int((b_+0.1)/FR)+1
+        if len(L_)<ARB_LETTERS or b_i-a_i<len(L_) or len(L_)/max(b_-a_,0.05)>SPOT_RATE[1] or _zx(lpE,an0.get('ear'),a_i,b_i,L_,SPOT_Z)<SPOT_Z: continue
         add.append(dict(qw0=r[0]['g'],qw1=r[-1]['g'],frac=1.0,score=0.0,words=[dict(g=w['g'],id=WORDS[w['g']],start=w['start'],end=w['end']) for w in r],rt0=a_,rt1=b_))
     sys.stderr.write(f'enhancement fallback: {un:.0f} s of {sound:.0f} s of sound unexplained, verses {100*complete:.0f} % complete: {sum(len(a_["words"]) for a_ in add)} words added in {len(add)} runs\n')
     if add: an0['spans']=sorted(an0['spans']+add,key=lambda sp:sp['words'][0]['start'])
     return an0
+def _ear(k,lp,wav):
+    """the second ear (ear2.py) as a lazy getter, or None when its files are absent / the audio file is not at hand (the enhanced pass has none: its audio is a derived one)"""
+    import ear2 as E2
+    if not wav or not E2.available(): return None
+    st={}
+    def get():
+        # the second ear must never cost the recording its first result: a failure (memory, a runtime error of the onnx session) is logged once and the engine goes on with one ear
+        if 'lp' not in st:
+            try: st['lp']=E2.logprobs(k,wav,len(lp))
+            except Exception as e: st['lp']=None; sys.stderr.write(f'second ear failed ({type(e).__name__}: {str(e)[:120]}): one ear\n')
+        return st['lp']
+    return get
 def decode_pass(k,lp,wav,feats,extra=None,pv=None):
     """ONE decode of the whole audio: the verses nominated from what is heard (+ `extra`), then the CONTEXT PRIOR: a recitation is a passage of one surah, so the verses of the dominant surah are decoded again
     and compared / spotted where the first decode is weak (surah_prior_verses, arbitrate_prior, spot_prior).  `pv` = the prior of an earlier pass over the same audio (the surah is a property of the recording, not of
     one decode).  Returns (analysis, prior verses)"""
     an0=analyze2(k,lp=lp,wav=wav,feats=feats,extra=extra)
     pv=pv or surah_prior_verses(an0,len(lp)*0.02)          # a poor first decode (noise) may show no dominant surah that the second, Whisper-nominated decode does show: the surah is decided again until one is found
+    ear=_ear(k,lp,wav); an0['ear']=ear          # the second ear, asked only when the first does not settle a test
     if pv:
         an1=analyze2(k,lp=lp,wav=wav,feats=feats,only_verses=pv)
-        if an1['spans']: an0=arbitrate_prior(an0,an1,lp,pv); an0['verses']=sorted(set(an0['verses'])|set(pv))
-        an0=spot_prior(an0,lp,pv)
+        if an1['spans']: an0=arbitrate_prior(an0,an1,lp,pv,ear); an0['verses']=sorted(set(an0['verses'])|set(pv))
+        an0=spot_prior(an0,lp,pv,ear); an0['ear']=ear
     return an0,pv
 def analyze_full(k,lp,wav,feats=None,second_pass=True,extra=None):
     """production entry: decode + repair, then (if sound remains unexplained) nominate verses with Whisper and decode once more.  The second decode REPLACES the first, so it carries the first one's context prior: without
@@ -446,7 +508,7 @@ def analyze_full(k,lp,wav,feats=None,second_pass=True,extra=None):
                 an2,pv2=decode_pass(k,lp,wav,feats,ex,pv); an=RP.repair(enhance_fill(an2,k,lp,wav,feats,pv2,cache),k,wav=wav)
     an['spans']=rescue_spans(an)          # recall rescue for slow / held recitation
     if 'lpq' in an: an['pnb']=(1-np.exp(an['lpq'][:,0])).astype(np.float16)       # 'a letter is emitted' probability per 20 ms frame (held-tail detection, caption builder)
-    an.pop('lpq',None); an.pop('lpraw',None); an['wav']=wav; return an
+    an.pop('lpq',None); an.pop('lpraw',None); an.pop('ear',None); an['wav']=wav; return an
 
 def analyze_prod(k,lp=None,wav=None,feats=None,extra=None):
     """production path (no v1 information).  1) decode; 2) every sound unit that NO decoded word touches (>=1 s) is transcribed by Whisper and its
