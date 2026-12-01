@@ -1161,8 +1161,11 @@ def pass_T(an,lp,words,diag,k,G=None):
     drop=set()
     for i,w in enumerate(real):
         nl=len(PB.word_letters(w['g'])); d=w['end']-w['start']
-        if nl<G['min_letters'] or d>=G['frac']*G['per_letter']*nl: continue
         prv=real[i-1] if i>0 else None; nx=real[i+1] if i+1<len(real) else None
+        if 2<=nl<G['min_letters']:          # a SHORT word (2-3 letters) is judged only as a double, with a wider window than the 0.5 s of longer words: under 0.05 s a letter, and the same word follows within 1.5 s at least twice as long (88:10:1 'fi' 0.08 s, 74:52:1 'bal' 0.09 s, then the word itself)
+            if d<0.05*nl and nx is not None and nx['g']==w['g'] and nx['start']-w['end']<1.5 and nx['end']-nx['start']>=2*d: drop.add(id(w)); diag.append(dict(p='T',unit=(round(w['start'],2),round(w['end'],2)),added=[],removed=[('stub-double-short',[WORDS[w['g']][:3]])],whisper='',was=(round(w['start'],2),round(w['end'],2))))
+            continue
+        if nl<G['min_letters'] or d>=G['frac']*G['per_letter']*nl: continue
         isolated=(prv is None or prv['g']!=w['g']-1 or w['start']-prv['end']>1.5) and (nx is None or nx['g']!=w['g']+1 or nx['start']-w['end']>1.5)
         double=nx is not None and nx['g']==w['g'] and nx['start']-w['end']<0.5
         if isolated or double:
@@ -1488,11 +1491,101 @@ def pass_M(an,lp,words,diag,G=None):
                 diag.append(dict(p='M',word=list(WORDS[x['g']][:3]),t=(round(x['start'],2),round(x['end'],2)),per_token=round(d,2),removed_src=y.get('src','q')))
                 break
     return sorted(out,key=lambda w:w['start'])
+N_OV=0.15; N_OV_MIN=0.04; N_OV_FRAC=0.6; N_NEAR=1.5; N_TRIM_MIN=0.05; N_TRIM_KEEP=0.4; N_Z=4.0; N_ISLAND_GAP=3.0          # pass N: overlap that is a conflict (s; a shorter overlap only when it covers >= N_OV_FRAC of the shorter word); neighbour distance that still counts as continuing a verse (s)
+def pass_N(an,lp,words,diag):
+    """TWIN OVERLAP: two words of DIFFERENT verses never share one sound.  Verses that open with the same word ('wa-ma' 81:24 / 81:25, 'wa-anna' 72:8 / 72:9) or repeat a phrase give the decoder, the unexplained-sound fill and the
+    prior spotting more than one reading of the same few letters; the readings of different passes end up over the same sound (found on the generated set: 23 pairs in 509 outputs; none on the 101 real videos or the QAB
+    recordings, where no two words of different verses overlap at all).  The word that does NOT continue its own verse with the words around it loses: a word's support is the number of its two time-neighbours (the
+    opponent left out) that are the previous / next word of its own verse within N_NEAR s.  Equal support: both stay (nothing decides).  Two words of the SAME verse that overlap are a timing defect, never a twin, and are left alone."""
+    out=sorted(words,key=lambda w:w['start'])
+    # A HELD WORD never runs over its own TEXT SUCCESSOR: when the next word in time is the next word of the text (in the same verse or the first word of the next verse), the earlier one ends where it starts - first of all, so that
+    # a held last word of a verse is cut back instead of being judged against the words that follow its successor (112:2:2 held over 112:3:1-3)
+    real=[w for w in out if WORDS[w['g']][0]>0]
+    for x,z in zip(real,real[1:]):
+        if z['g']==x['g']+1 and z['start']-x['start']>=0.06 and x['end']-z['start']>N_TRIM_MIN:
+            diag.append(dict(p='N',trim=list(WORDS[x['g']][:3]),end=(round(x['end'],2),round(z['start'],2)))); x['end']=z['start']
+    # AN ISLAND: a word of another verse between two CONSECUTIVE words of one verse (nothing can come between 'tushrika' and 'bi': 23:62:5 / 6:152:21 / 23:62:6, 35:6:6 / 35:5:13 / 35:6:7) is a misreading of the sound of
+    # one of them or of a hold, not a word (2 of 644 audited outputs; none on the 101 real videos or the QAB recordings)
+    changed=True
+    while changed:
+        changed=False; real=[w for w in out if WORDS[w['g']][0]>0]
+        for i in range(1,len(real)-1):
+            p_,w_,n_=real[i-1],real[i],real[i+1]
+            if WORDS[p_['g']][:2]==WORDS[n_['g']][:2]!=WORDS[w_['g']][:2] and n_['g']==p_['g']+1 and n_['start']-p_['end']<=N_ISLAND_GAP and w_['end']-w_['start']>=ISO_MIN:          # a shorter one is an isolated stub: the end of repair() removes it (and keeps the span break the segmentation was calibrated on)
+                diag.append(dict(p='N',island=list(WORDS[w_['g']][:3]),t=(round(w_['start'],2),round(w_['end'],2)),between=[list(WORDS[p_['g']][:3]),list(WORDS[n_['g']][:3])])); out=[x for x in out if x is not w_]; changed=True; break
+    def support(w,rest):
+        r=sorted(rest+[w],key=lambda x:x['start']); i=next(j for j,x in enumerate(r) if x is w); n=0
+        if i>0 and r[i-1]['g']==w['g']-1 and WORDS[r[i-1]['g']][:2]==WORDS[w['g']][:2] and w['start']-r[i-1]['end']<N_NEAR: n+=1          # same verse only: across a verse boundary a repeated pair of verses (81:24 / 81:25) would support the stray as much as the word
+        if i+1<len(r) and r[i+1]['g']==w['g']+1 and WORDS[r[i+1]['g']][:2]==WORDS[w['g']][:2] and r[i+1]['start']-w['end']<N_NEAR: n+=1
+        return n
+    changed=True
+    while changed:
+        changed=False; real=[w for w in out if WORDS[w['g']][0]>0]
+        for i,x in enumerate(real):
+            for y in real[i+1:]:
+                if y['start']>=x['end']: break
+                if WORDS[x['g']][:2]==WORDS[y['g']][:2] or abs(x['g']-y['g'])==1: continue          # the same verse (a timing defect), or the NATURAL NEIGHBOURS across a verse boundary (the held last word of one verse and the first word of the next are never twins: see the trim below)
+                ov=min(x['end'],y['end'])-max(x['start'],y['start']); md=min(x['end']-x['start'],y['end']-y['start'])
+                if not (ov>N_OV or (ov>N_OV_MIN and ov>=N_OV_FRAC*md)): continue
+                rest=[w for w in real if w is not x and w is not y]; sx,sy=support(x,rest),support(y,rest)
+                if sx==sy: continue
+                lose=x if sx<sy else y; keep=y if lose is x else x
+                if len(Q[str(WORDS[lose['g']][0])]['verses'][WORDS[lose['g']][1]-1]['words'])==1 and max(sx,sy)<2: continue          # the only word of a one-word verse ('Alif Lam Mim', 55:1) goes only against a word that is clearly in its context
+                if lose['end']-lose['start']<ISO_MIN: continue          # a stub: an isolated one (a single-word span) is removed by the end of repair() as it always was (the span break it leaves is what the segmentation was calibrated on); a stub inside a chain stays
+                out=[w for w in out if w is not lose]; changed=True
+                diag.append(dict(p='N',word=list(WORDS[lose['g']][:3]),t=(round(lose['start'],2),round(lose['end'],2)),kept=list(WORDS[keep['g']][:3]),overlap=round(ov,2)))
+                break
+            if changed: break
+    # A HOLD never runs over the sound of the next word of its own verse: the earlier word ends where the later one starts (a word held 2.3 s whose tail lies 0.3 s over the next word, a repeat that restarts under the
+    # held end of the previous pass).  Only when the earlier word keeps a real duration (>= N_TRIM_KEEP of its length and >= 0.1 s): a stack of mistimed words (the end of one is the middle of another) is not a hold and is left as the defect it is.
+    real=sorted([w for w in out if WORDS[w['g']][0]>0],key=lambda w:w['start'])
+    for x,y in zip(real,real[1:]):
+        if (WORDS[x['g']][:2]!=WORDS[y['g']][:2] and y['g']!=x['g']+1) or x['g']==y['g'] or x['end']-y['start']<=N_TRIM_MIN: continue
+        ne=y['start']
+        if ne-x['start']>=max(0.1,N_TRIM_KEEP*(x['end']-x['start'])):
+            diag.append(dict(p='N',trim=list(WORDS[x['g']][:3]),end=(round(x['end'],2),round(ne,2)))); x['end']=ne
+    # WHAT IS LEFT is a word that lies over the sound of its neighbours: (a) the earlier word has a LATER word of the verse (a held 'sung' word the decoder stretched over three words that the fill passes then put in front of it:
+    # 35:7:6 over 35:7:3-5): it is searched again after the words it overlaps, by relative evidence (a monotone letter alignment against random Quran letters, z >= N_Z) and moved there, or kept as it is;
+    # (b) the later word starts under the earlier one (a word that begins while the previous word is still sounding): the boundary is the middle of the overlap
+    real=sorted([w for w in out if WORDS[w['g']][0]>0],key=lambda w:w['start'])
+    for x in list(real):
+        ys=[y for y in real if y is not x and WORDS[y['g']][:2]==WORDS[x['g']][:2] and y['g']<x['g'] and y['start']>x['start'] and min(x['end'],y['end'])-y['start']>N_OV]
+        if not ys: continue
+        t0=max(y['end'] for y in ys); nxt=[w for w in real if w is not x and w['start']>=t0-0.05]; t1=min(nxt[0]['start']+0.1 if nxt else t0+6.0,t0+6.0); nl=len(PB.word_letters(x['g']))
+        if x['end']-x['start']>=ISO_MIN and any(w['g']==x['g'] and t0-0.05<=w['start']<=t0+6.0 for w in real if w is not x):          # the same word is decoded properly right after the words it overlaps: the stretched one is its stray first reading
+            diag.append(dict(p='N',dropped=list(WORDS[x['g']][:3]),t=(round(x['start'],2),round(x['end'],2)))); out=[w for w in out if w is not x]; real=[w for w in real if w is not x]; continue
+        if t1-t0<0.04*nl: continue
+        pr=PB.probe(lp,t0,t1,[x['g']])
+        if pr['z']>=N_Z and len(pr['times'])>=2:
+            a,b=float(pr['times'][0]),float(pr['times'][-1])+0.06
+            diag.append(dict(p='N',moved=list(WORDS[x['g']][:3]),was=(round(x['start'],2),round(x['end'],2)),now=(round(a,2),round(b,2)),z=round(float(pr['z']),1))); x['start'],x['end']=a,b
+            real.sort(key=lambda w:w['start'])
+    real=sorted([w for w in out if WORDS[w['g']][0]>0],key=lambda w:w['start'])
+    for x,y in zip(real,real[1:]):
+        if (WORDS[x['g']][:2]!=WORDS[y['g']][:2] and y['g']!=x['g']+1) or x['g']>=y['g'] or x['end']-y['start']<=N_OV: continue
+        m=0.5*(y['start']+x['end'])          # nothing says which of the two is early / late: the boundary is the middle of the overlap
+        if m-x['start']>=0.05 and y['end']-m>=max(0.1,N_TRIM_KEEP*(y['end']-y['start'])):
+            diag.append(dict(p='N',boundary=[list(WORDS[x['g']][:3]),list(WORDS[y['g']][:3])],was=(round(x['end'],2),round(y['start'],2)),now=round(m,2))); x['end']=y['start']=m
+    return sorted(out,key=lambda w:w['start'])
+ORPHAN_GAP=4.0
+def relabel_orphans(words):
+    """An ORPHAN is a decoded word that continues neither of its time-neighbours in the text (the word before it is not its text predecessor, the word after it is not its text successor).  Its sound is often the same letters
+    as the word that WOULD continue a neighbour: the text predecessor of the next word, or the text successor of the previous one ('al-qari3a' decoded as the second word of 101:2 and followed by 101:2:1 'ma' - it is
+    101:1, the whole verse, which leads straight into 101:2:1; 69:1 / 69:2 likewise).  It takes that label when the letters are the same and the neighbour is within ORPHAN_GAP s: the continuity of the text decides a tie the
+    audio cannot.  Audited on the outputs of 639 samples: one such word besides the two montage samples, and its new label was as right as the old one."""
+    real=sorted([w for w in words if WORDS[w['g']][0]>0],key=lambda w:w['start'])
+    for i,w in enumerate(real):
+        p_=real[i-1] if i>0 else None; n_=real[i+1] if i+1<len(real) else None
+        if (p_ is not None and w['g']==p_['g']+1 and w['start']-p_['end']<=ORPHAN_GAP) or (n_ is not None and n_['g']==w['g']+1 and n_['start']-w['end']<=ORPHAN_GAP): continue
+        for cand,near in (((n_['g']-1) if n_ is not None else None,n_ is not None and n_['start']-w['end']<=ORPHAN_GAP),((p_['g']+1) if p_ is not None else None,p_ is not None and w['start']-p_['end']<=ORPHAN_GAP)):
+            if cand is not None and near and 0<=cand<len(WORDS) and cand!=w['g'] and WORDS[cand][0]>0 and PB.word_letters(cand).tobytes()==PB.word_letters(w['g']).tobytes(): w['g']=cand; break
 # ---------------------------------------------------------------- entry point
 def repair(an,k,passes=None,wav=None):
     P=dict(PASSES); P.update(passes or {})
     lp=an['lpq'] if 'lpq' in an else np.load(f'/home/ubuntu/quran_exp/engine1-fork/work/ctc/{k}.npy').astype(np.float32)
     diag=[]; words=cap_holds(clamp_pauses(flat(an),an['vf']))
+    import twins as _TW; _TW.relabel(sorted(words,key=lambda w:w['start']))          # a verse that occurs twice is labelled by its neighbours BEFORE the passes use its context (pass C looks for the letter opening of the verse it sees: 39:1 has none, the same text as 45:2 has 'Ha-Mim'); the output stage does the same
+    relabel_orphans(words)
     TR=[] if os.environ.get('QURAN_TRACE') else None                      # opt-in: word list after every pass (stability analysis: where does a perturbed run first diverge?)
     def T(name,w):
         if TR is not None: TR.append((name,sorted((x['g'],round(x['start'],2),round(x['end'],2),x.get('src','q')) for x in w)))
@@ -1517,6 +1610,7 @@ def repair(an,k,passes=None,wav=None):
     if _os.environ.get('QURAN_PASS_F','1')=='1': words=pass_F(an,lp,words,diag); T('F',words)      # Quran or just Arabic: what is heard (open vocabulary) and the words before / after (replaces the list of supplications)
     if _os.environ.get('QURAN_PASS_M','1')=='1': words=pass_M(an,lp,words,diag); T('M',words)      # one word or two: every adjacent same-word pair needs the acoustic model's likelihood of TWO occurrences
     if _os.environ.get('QURAN_PASS_T','1')=='1': words=pass_T(an,lp,words,diag,k); T('T',words)      # stubs get their own sound
+    words=pass_N(an,lp,words,diag); T('N',words)      # two words of different verses never share one sound
     words=clamp_pauses(words,an['vf']); T('clamp',words)        # invariant must also hold for words added by the passes (interpolated/probed)
     if TR is not None: an['trace']=TR
     spans=regroup(words)

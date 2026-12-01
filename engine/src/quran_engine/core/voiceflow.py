@@ -120,6 +120,15 @@ class VoiceFlow:
                 cur=p['t1']
         if self.n*FR-cur>0.15: us.append((cur,self.n*FR))
         return us
+    def sound_audit(self,intervals,margin=0.3,floor_db=-50.0,min_unit=0.3):
+        """(sound seconds, seconds of it NOT explained): sound = the voice-flow units >= min_unit s whose frames are louder than floor_db (digital silence and a dead line are no sound; noise, music and speech are: a level
+        cannot tell them from a voice); explained = within `margin` s of one of `intervals` (the words that were captioned).  One definition for the JSON summary (qjson2) and for the enhancement fallback (analysis2)."""
+        n=self.n; act=np.zeros(n,bool)
+        for a,b in self.units(0.25):
+            if b-a>=min_unit: act[int(a/FR):min(n,int(b/FR)+1)]=True
+        act&=np.asarray(self.level)>=floor_db; cov=np.zeros(n,bool)
+        for a,b in intervals: cov[max(0,int((a-margin)/FR)):min(n,int((b+margin)/FR)+1)]=True
+        return float(act.sum())*FR,float((act&~cov).sum())*FR
     # ---- prosodic descriptors used by the break model
     def pitch_med(self,t0,t1):
         a=int(max(0,t0)/FR); b=int(max(a+1,t1/FR)); x=self.f0[a:b]; x=x[(x>75)&(x<480)]

@@ -167,6 +167,18 @@ def assign_english_blocks(segs,tid=None):
         if sg['type']!='verse': continue
         ps=[piece.get((si,pi)) for pi in range(len(sg['parts']))]
         if all(p_ is not None and p_.strip() for p_ in ps): sg['tr'][tid]=_bal(' '.join(ps),tid,[(p_[0],p_[1]) for p_ in sg['parts']])
+SOUND_MIN_S=10.0; UNEXPLAINED_WARN_S=20.0; UNEXPLAINED_WARN_FRAC=0.5; SOUND_FLOOR_DB=-50.0
+def _audit_sound(an,out):
+    """WHAT THE CAPTIONS DO NOT EXPLAIN.  An empty (or nearly empty) result is correct for speech, silence or music, and wrong for a recitation the engine could not recognise (a reverberant mosque, loud noise): the two look the same
+    to whoever reads the JSON.  `sound_seconds` = seconds of sound above the noise floor (voice-flow units >= 0.3 s whose frames are louder than SOUND_FLOOR_DB: digital silence and a dead line do not count; noise, music and speech
+    do, the engine cannot tell them from a voice by level); `unexplained_sound_seconds` = the part of it further than 0.3 s from every captioned word; `warnings` lists what a consumer should look at, each with a code and a sentence:
+    no_recitation_found (sound, but not one caption), mostly_unexplained (the captions explain less than half of >= 20 s of sound)."""
+    vf=an.get('vf')
+    if vf is None: return dict(warnings=[])
+    sound,un=vf.sound_audit([(d['words'][0][0],d['words'][-1][1]) for d in out if d.get('words')],floor_db=SOUND_FLOOR_DB); w=[]
+    if not out and sound>=SOUND_MIN_S: w.append(dict(code='no_recitation_found',message=f'{sound:.0f} s of sound but no recitation was recognised: speech, noise or music, or a recitation too reverberant / noisy to recognise'))
+    elif out and un>=UNEXPLAINED_WARN_S and un>=UNEXPLAINED_WARN_FRAC*sound: w.append(dict(code='mostly_unexplained',message=f'{un:.0f} s of {sound:.0f} s of sound are not captioned: speech between recitations, or recitation the engine could not recognise'))
+    return dict(sound_seconds=r2(sound),unexplained_sound_seconds=r2(un),warnings=w)
 def build(k,an,ranges,duration=None,video_name=None,translations=None,sentences=False):
     """translations: ids of the sources to show (a list or a comma string; default env QURAN_TRANSLATION / Sahih International); the first is the PRIMARY one: its text is `en` of every segment, the others
     (and the primary) are in `tr` {id: text} when more than one is asked for.  The segmentation never depends on them."""
@@ -255,6 +267,7 @@ def build(k,an,ranges,duration=None,video_name=None,translations=None,sentences=
     summary=dict(duration=r2(dur),recitation_seconds=r2(tot),recitation_percent=r2(100*tot/dur) if dur else 0,
         segments=len(out),surahs=surahs,verses=verses,repeated_segments=sum(1 for d in out if d.get('repeat')),
         has_basmala=any(d['type']=='basmala' for d in out),has_istiadha=any(d['type']=='istiadha' for d in out))
+    summary.update(_audit_sound(an,out))
     J=dict(schema='quran-translation-timeline/1',input=dict(file=video_name or k,duration=r2(dur)),translation=TRN.get(tids[0]).meta(),summary=summary,segments=out)
     if len(tids)>1: J['translations']=[TRN.get(t_).meta() for t_ in tids]
     if sentences: J['translation_mode']='sentence'          # absent = one piece per caption (the default)

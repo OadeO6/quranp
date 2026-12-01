@@ -132,6 +132,12 @@ def analyze2(k,lp=None,wav=None,extra=None,feats=None,second_pass=True,verbose=F
     spans=sorted(fspans+spans,key=lambda x:x['words'][0]['start'])
     res=dict(k=k,dur=len(lp)*0.02,rwords=[(w['text'],w['f0']*0.02,w['f1']*0.02) for w in rw],spans=spans,feats=feats,vf=vf,verses=vs,lpq=lpq,lpraw=lp)
     return res
+WORD_MAX_S_PER_LETTER=1.5; WORD_MAX_FLOOR_S=2.0; RESCUE_MAX_GAP_S=4.0          # gaps between consecutive words of correct rescued spans: p99 2.8 s, max 3.6 s (448 words, slowed recitation)
+def implausible_words(ws):
+    """A forced alignment can stretch a word over sound that is not it (a spoken 'bismillah' inside a sentence became words of 7.6 and 10.3 s).  A recited word lasts at most WORD_MAX_S_PER_LETTER seconds per letter (the slowest
+    held words measured, slowed mujawwad: 1.35 s per letter over 448 words of correct spans) and at least WORD_MAX_FLOOR_S seconds are always allowed.  ws = aligned word dicts (g,start,end)."""
+    import probe as PB
+    return any(w['end']-w['start']>max(WORD_MAX_FLOOR_S,WORD_MAX_S_PER_LETTER*len(PB.word_letters(w['g']))) for w in ws)
 RESCUE_MIN_WORDS=3; RESCUE_MIN_FRAC=0.8; RESCUE_MIN_SCORE=-0.3; RESCUE_MIN_NEW_SECONDS=0.6
 def rescue_spans(an):
     """RECALL RESCUE for recitation that the decode could not make: slow, held words (a drawn-out tarannum recitation of 4 words: the decoder recovers 2 and the clean-up needs an anchor of 4) leave NO span or only part of one.  The letter-stream
@@ -139,39 +145,73 @@ def rescue_spans(an):
     text align, at least RESCUE_MIN_FRAC of it is in the recognised stream and the forced alignment scores at least RESCUE_MIN_SCORE per frame; where no span exists it is added, where spans exist it replaces them only when it contains all their
     words (same verse text, in order, inside its time range) and adds at least RESCUE_MIN_NEW_SECONDS of aligned speech.  Calibrated on 180 short recitations (the correct spans score -0.14 or better; the single span that 160 clips of ordinary Arabic speech gave had 2 words and scored -1.54).
     Returns the new list of spans (docs/VERIFY.md)."""
+    import probe as PB,ctcll as CL
     lp=an['lpraw']; rw=C.greedy(lp); spans=list(an['spans'])
     for s in R.decode(rw):
         if s.get('formula'): continue
         res,sc=A.align_span(lp,rw,s,margin=0.25); ws=[r for r in res if r]
         if len(ws)<RESCUE_MIN_WORDS or len(ws)<len(res) or s['frac']<RESCUE_MIN_FRAC or sc<RESCUE_MIN_SCORE: continue
-        t0,t1=ws[0]['start'],ws[-1]['end']; g0,g1=ws[0]['g'],ws[-1]['g']
-        over=[sp for sp in spans if t0-0.3<sp['words'][-1]['end'] and t1+0.3>sp['words'][0]['start']]
-        if over:
-            inside=all(g0<=w['g']<=g1 and t0-0.3<=w['start'] and w['end']<=t1+0.3 for sp in over for w in sp['words'])
-            if not inside or sum(len(sp['words']) for sp in over)>=len(ws): continue
+        parts=[[ws[0]]]                      # a recitation does not stop for seconds between two consecutive words: the forced alignment bridges a stretch of speech with blank frames (a spoken 'bismillah' and the Fatiha 8 s later were ONE span of 28 words)
+        for w in ws[1:]:
+            if w['start']-parts[-1][-1]['end']>RESCUE_MAX_GAP_S: parts.append([w])
+            else: parts[-1].append(w)
+        for ws in parts:
+            if len(ws)<RESCUE_MIN_WORDS: continue
+            if implausible_words(ws) or all(WORDS[r['g']][:2]==(1,1) for r in ws): continue          # stretched words are no recitation; the basmala text alone is the formula machinery's business (pass C), not a verse to rescue
+            over=[sp for sp in spans if ws[0]['start']-0.3<sp['words'][-1]['end'] and ws[-1]['end']+0.3>sp['words'][0]['start']]
             had={w['g'] for sp in over for w in sp['words']}
-            if sum(r['end']-r['start'] for r in ws if r['g'] not in had)<RESCUE_MIN_NEW_SECONDS: continue          # a forced alignment squeezes a neighbouring word into a few frames at a span's edge although the recogniser emitted nothing there (3 of 101 videos: one word of 0.2-0.3 s): only a substantial extension counts
-        words=[dict(g=r['g'],id=WORDS[r['g']],start=r['start'],end=r['end']) for r in ws]
-        spans=[sp for sp in spans if sp not in over]+[dict(qw0=g0,qw1=g1,frac=float(s['frac']),score=float(sc),words=words,rt0=t0,rt1=t1)]
+            # WHAT THE RESCUE ADDS must be evidenced: a run of new words BETWEEN two decoded words of the same text is a hole in a recitation that exists (continuity is the evidence); a run at an edge, or a span with no
+            # decoded word at all, needs the likelihood test every word the prior adds needs (its letters far more likely in their sound than random Quran letters: z >= SPOT_Z, at least ARB_LETTERS letters).  A word of the next
+            # surah appended over a spoken 'amen': z 2.5 on 3 letters; the genuine rescues: z 6.5 to 15.2 on 9 to 37 letters.
+            runs=[]; 
+            for i,r in enumerate(ws):
+                if r['g'] in had: continue
+                if runs and runs[-1][-1]==i-1: runs[-1].append(i)
+                else: runs.append([i])
+            ok_idx=set()
+            for run in runs:
+                i0,i1=run[0],run[-1]
+                if i0>0 and i1<len(ws)-1 and ws[i0-1]['g'] in had and ws[i1+1]['g'] in had: ok_idx.update(run); continue
+                L_=[int(t) for t in PB.letters_of([ws[i]['g'] for i in run])]; wn_=lp[max(0,int((ws[i0]['start']-0.1)/0.02)):int((ws[i1]['end']+0.1)/0.02)+1]
+                if len(L_)>=ARB_LETTERS and len(wn_)>=len(L_) and CL.z_rel(wn_,L_)>=SPOT_Z: ok_idx.update(run)
+            ws=[r for i,r in enumerate(ws) if r['g'] in had or i in ok_idx]
+            if len(ws)<RESCUE_MIN_WORDS: continue
+            t0,t1=ws[0]['start'],ws[-1]['end']; g0,g1=ws[0]['g'],ws[-1]['g']
+            over=[sp for sp in spans if t0-0.3<sp['words'][-1]['end'] and t1+0.3>sp['words'][0]['start']]
+            if over:
+                inside=all(g0<=w['g']<=g1 and t0-0.3<=w['start'] and w['end']<=t1+0.3 for sp in over for w in sp['words'])
+                if not inside or sum(len(sp['words']) for sp in over)>=len(ws): continue
+                had={w['g'] for sp in over for w in sp['words']}
+                if sum(r['end']-r['start'] for r in ws if r['g'] not in had)<RESCUE_MIN_NEW_SECONDS: continue          # a forced alignment squeezes a neighbouring word into a few frames at a span's edge although the recogniser emitted nothing there (3 of 101 videos)
+            words=[dict(g=r['g'],id=WORDS[r['g']],start=r['start'],end=r['end']) for r in ws]
+            spans=[sp for sp in spans if sp not in over]+[dict(qw0=g0,qw1=g1,frac=float(s['frac']),score=float(sc),words=words,rt0=t0,rt1=t1)]
     return sorted(spans,key=lambda x:x['words'][0]['start'])
-PRIOR_SHARE=0.6; PRIOR_BACK=3; PRIOR_FWD_S=2.0; PRIOR_FWD_PLUS=3
-def surah_prior_verses(an,dur):
-    """A recitation is, far more often than not, a passage of ONE surah: the verses of the dominant surah from a little before its first decoded verse to as far after its last as the undecoded tail can hold are the likely candidates.
-    Dominant = the surah that most DISTINCT decoded words support (a surah recited three times must not look dominant by repetition alone), and only if it supports at least PRIOR_SHARE of them.  A word of a verse whose whole
-    text occurs in another surah too supports BOTH surahs (the audio cannot tell them apart: a noisy recording of 35:1 was decoded as its twin 24:45 and then no surah looked dominant)."""
+PRIOR_SHARE=0.75; PRIOR_BACK=3; PRIOR_FWD_S=2.0; PRIOR_FWD_PLUS=3
+def prior_dominance(an):
+    """(dominant surah, share, occurrences) of the decoded words.  Dominant = the surah that most DISTINCT decoded words support (a surah recited three times must not look dominant by repetition alone); share = its
+    distinct words over all distinct decoded words.  A word of a verse whose whole text occurs in another surah too supports BOTH surahs (the audio cannot tell them apart: a noisy recording of 35:1 was decoded as its twin 24:45
+    and then no surah looked dominant).  occurrences = [(ayah, start, end)] of the dominant surah's words."""
     import collections
     ws=[w for sp in an['spans'] for w in sp['words'] if WORDS[w['g']][0]>0]
     if not ws: return None
     dw=collections.defaultdict(set); occ=collections.defaultdict(list)
     for w in ws:
         s_,a_,i_=WORDS[w['g']]
-        for (s2,a2) in [(s_,a_)]+list(TW.TWINS.get((s_,a_),[])): dw[s2].add(w['g']); occ[s2].append((a2,w['end']))
+        for (s2,a2) in [(s_,a_)]+list(TW.TWINS.get((s_,a_),[])): dw[s2].add(w['g']); occ[s2].append((a2,w['start'],w['end']))
     total=len({w['g'] for w in ws}); s=max(dw,key=lambda x:(len(dw[x]),-x))
-    if len(dw[s])/total<PRIOR_SHARE: return None
-    vs=[a for a,e in occ[s]]; tl=max(e for a,e in occ[s])
-    lo=max(1,min(vs)-PRIOR_BACK); hi=max(vs)+int(np.ceil(max(0,dur-tl)/PRIOR_FWD_S))+PRIOR_FWD_PLUS
+    return s,len(dw[s])/total,occ[s]
+def surah_prior_verses(an,dur):
+    """A recitation is, far more often than not, a passage of ONE surah: the verses of the dominant surah from as far before its first decoded verse as the undecoded head can hold to as far after its last as the undecoded tail
+    can hold are the likely candidates.  Applied only when the dominant surah supports at least PRIOR_SHARE of the decoded words: a recording of SEVERAL surahs (a montage, a recitation with quoted verses, letter openers of
+    four surahs) must not be pulled into one.  Measured on the engine's outputs of 400 samples: the dominant share is >= 0.86 in every single-surah recording and <= 0.67 in every multi-surah one.
+    Returns None when there is no dominant surah, else the candidate verses."""
+    d=prior_dominance(an)
+    if d is None or d[1]<PRIOR_SHARE: return None
+    s,_,occ=d; vs=[a for a,b,e in occ]; t0=min(b for a,b,e in occ); tl=max(e for a,b,e in occ)
+    # the audio BEFORE the first decoded verse can hold as many verses as the audio after the last one (a noisy recording whose first 98 s were not decoded: the verses before it were never candidates)
+    lo=max(1,min(vs)-int(np.ceil(max(0.0,t0)/PRIOR_FWD_S))-PRIOR_BACK); hi=max(vs)+int(np.ceil(max(0,dur-tl)/PRIOR_FWD_S))+PRIOR_FWD_PLUS
     return [(s,a) for a in range(lo,hi+1) if (s,a) in QP.VIDX]
-ARB_MARGIN=2.0; ARB_ANCHOR=4; ARB_JOIN=0.3
+ARB_MARGIN=2.0; ARB_ANCHOR=4; ARB_JOIN=0.3; ARB_GAP=6.0; ARB_Z=4.0; ARB_LETTERS=8; ARB_PHRASE=3
 def arbitrate_prior(an0,an1,lp,pv):
     """The first decode (verses nominated from what was heard) and the decode restricted to the prior verses are compared where they DIFFER.  Words both found at the same time are kept as they are; the rest are grouped into
     stretches (words closer than ARB_JOIN s).  A stretch only the prior decode has becomes words when it is a real anchor on its own (ARB_ANCHOR words at a speaking rate, and not inside what the first decode explains: a hole there
@@ -179,8 +219,34 @@ def arbitrate_prior(an0,an1,lp,pv):
     (speech a reading leaves out is paid for by the blank frames), or when both read the same letters and the first decode's verse lies outside the prior set (a verse text that occurs elsewhere too: the context decides the tie).  Formulae are never touched."""
     import probe as PB,ctcll as CL
     FR=0.02; mid=lambda w:(w['start']+w['end'])/2
-    w0=[w for sp in an0['spans'] if not sp.get('formula') for w in sp['words']]; w1=[w for sp in an1['spans'] if not sp.get('formula') for w in sp['words'] if WORDS[w['g']][0]==pv[0][0]]       # the prior decode pads its verses with neighbours across the surah border: only the prior surah's words count
+    w0=[w for sp in an0['spans'] if not sp.get('formula') for w in sp['words'] if WORDS[w['g']][0]>0]; w1=[w for sp in an1['spans'] if not sp.get('formula') for w in sp['words'] if WORDS[w['g']][0]==pv[0][0]]       # Quran words only: a decoded basmala / isti'adha word has no letters of its own in the verse tables       # the prior decode pads its verses with neighbours across the surah border: only the prior surah's words count
     ovl=lambda a,b: min(a['end'],b['end'])-max(a['start'],b['start'])
+    # IDENTICAL PHRASES: a run of >= ARB_PHRASE consecutive words of the first decode whose verse lies OUTSIDE the prior set, and that the prior decode reads as a run of the SAME letters on the same sound (same words, other verse:
+    # the tail of 35:11 is word for word the whole of 22:70), is the prior's verse: the audio cannot tell them apart and the context (the surah the recitation is in) decides
+    pvs_=set(pv); w1s=sorted(w1,key=lambda w:w['start']); i=0; w0s=sorted(w0,key=lambda w:w['start'])
+    def edge_ok(a,gg):          # the edge word of the phrase belongs to the prior's verse when it reads the same letters, or when the prior decode itself read that very word of its verse at this spot (29:8 'li-tushrika' / 31:15 'tushrika': the verses differ in one letter at the edge of an identical phrase)
+        return PB.word_letters(a['g']).tobytes()==PB.word_letters(gg).tobytes() or any(b['g']==gg and b['start']<=a['end']+ARB_JOIN and b['end']>=a['start']-ARB_JOIN for b in w1s)
+    while i<len(w0s):
+        j=i
+        while j+1<len(w0s) and w0s[j+1]['g']==w0s[j]['g']+1 and WORDS[w0s[j+1]['g']][:2]==WORDS[w0s[i]['g']][:2]: j+=1
+        run=w0s[i:j+1]; i=j+1
+        if len(run)<ARB_PHRASE or WORDS[run[0]['g']][:2] in pvs_: continue
+        mate=[next((b for b in w1s if ovl(a,b)>0.5*min(a['end']-a['start'],b['end']-b['start']) and PB.word_letters(a['g']).tobytes()==PB.word_letters(b['g']).tobytes()),None) for a in run]
+        seg=[]
+        for a,b in list(zip(run,mate))+[(None,None)]:          # maximal segments of matched words whose prior verse words are consecutive too
+            if a is not None and b is not None and WORDS[b['g']][:2] in pvs_ and (not seg or b['g']==seg[-1][1]['g']+1): seg.append((a,b)); continue
+            if len(seg)>=ARB_PHRASE:
+                k0=run.index(seg[0][0]); k1=run.index(seg[-1][0]); tr=[(a_,b_['g']) for a_,b_ in seg]
+                for k in range(k0-1,-1,-1):          # the words of the same phrase at its edges follow the same correspondence (one word of the phrase may be heard differently by the two decodes)
+                    gg=seg[0][1]['g']-(k0-k)
+                    if gg<0 or WORDS[gg][:2] not in pvs_ or not edge_ok(run[k],gg): break
+                    tr.append((run[k],gg))
+                for k in range(k1+1,len(run)):
+                    gg=seg[-1][1]['g']+(k-k1)
+                    if gg>=len(WORDS) or WORDS[gg][:2] not in pvs_ or not edge_ok(run[k],gg): break
+                    tr.append((run[k],gg))
+                for a_,gg in tr: a_['g']=gg; a_['id']=WORDS[gg]
+            seg=[(a,b)] if (a is not None and b is not None and WORDS[b['g']][:2] in pvs_) else []
     com0=set(); com1=set()
     for a in w0:
         for b in w1:
@@ -190,15 +256,13 @@ def arbitrate_prior(an0,an1,lp,pv):
     for w,side in d:
         if comps and w['start']<=comps[-1]['hi']+ARB_JOIN: comps[-1]['w'].append((w,side)); comps[-1]['hi']=max(comps[-1]['hi'],w['end'])
         else: comps.append(dict(w=[(w,side)],hi=w['end']))
-    take1=set(); drop0=set(); cands=[]; pvs=set(pv); hull=[(sp['words'][0]['start'],sp['words'][-1]['end']) for sp in an0['spans'] if not sp.get('formula')]
+    take1=set(); drop0=set(); cands=[]; only1=[]; pvs=set(pv); hull=[(sp['words'][0]['start'],sp['words'][-1]['end']) for sp in an0['spans'] if not sp.get('formula')]
     for c in comps:
         A0=[w for w,s_ in c['w'] if s_==0]; A1=[w for w,s_ in c['w'] if s_==1]
         if not A1: continue
         lo=min(w['start'] for w,_ in c['w']); hi=max(w['end'] for w,_ in c['w'])
         if not A0:
-            nl=len(PB.letters_of([w['g'] for w in A1]))
-            if len(A1)>=ARB_ANCHOR and SPOT_RATE[0]<=nl/max(hi-lo,0.05)<=SPOT_RATE[1] and not any(a<=lo and hi<=b for a,b in hull) and not any(ovl(dict(start=lo,end=hi),w)>0 for w in w0 if id(w) in com0): take1|={id(w) for w in A1}
-            continue
+            only1.append((lo,hi,sorted(A1,key=lambda w:w['start']))); continue
         common=[w for w in w0 if id(w) in com0 and lo-0.1<=mid(w)<=hi+0.1]
         s0=sorted(A0+common,key=lambda w:w['start']); s1=sorted(A1+common,key=lambda w:w['start'])
         L0=[int(t) for t in PB.letters_of([w['g'] for w in s0])]; L1=[int(t) for t in PB.letters_of([w['g'] for w in s1])]
@@ -207,6 +271,26 @@ def arbitrate_prior(an0,an1,lp,pv):
         l0,l1=CL.ll_batch(win,[L0,L1])
         if not ((L0==L1 and any(WORDS[w['g']][:2] not in pvs for w in A0)) or (L0!=L1 and l1>l0+ARB_MARGIN)): continue
         A1s=sorted(A1,key=lambda w:w['start']); cands.append((A0,A1s,len(A1s)>=3 and all(b['g']==a['g']+1 for a,b in zip(A1s,A1s[1:]))))
+    # STRETCHES ONLY THE PRIOR DECODE HAS: consecutive words of the verse text (a word and the next one of the same recitation, closer than ARB_GAP s, the decoder's own continuation window in clean2) are ONE stretch; it becomes words when it is an anchor of
+    # ARB_ANCHOR words at a speaking rate, or on EVIDENCE: its letters are far more likely in the sound than random Quran letters of the same length are (z >= ARB_Z, at least ARB_LETTERS letters).  A short verse
+    # recited three times (69:27, 3 words) is never an anchor by its word count, and it is no less real for that.  Not inside what the first decode explains (a hole there is a skipped word, the repair passes fill it)
+    com_w=[w for w in w0 if id(w) in com0]
+    flat=sorted([w for _,_,ws_ in only1 for w in ws_ if not any(ovl(w,c)>0 for c in com_w)],key=lambda w:w['start'])        # a word that lies on sound the first decode explains with a word of its own is contested: not the prior's to add
+    merged=[]
+    for w in flat:
+        if merged and w['g']==merged[-1][2][-1]['g']+1 and w['start']-merged[-1][1]<=ARB_GAP: merged[-1]=(merged[-1][0],w['end'],merged[-1][2]+[w])
+        else: merged.append((w['start'],w['end'],[w]))
+    for lo_,hi_,ws_ in merged:
+        nl=len(PB.letters_of([w['g'] for w in ws_])); rate=nl/max(hi_-lo_,0.05)
+        if any(a<=lo_ and hi_<=b for a,b in hull) or rate>SPOT_RATE[1]: continue
+        ok=len(ws_)>=ARB_ANCHOR and rate>=SPOT_RATE[0]
+        z=None
+        if not ok and nl>=ARB_LETTERS:
+            L_=[int(t) for t in PB.letters_of([w['g'] for w in ws_])]; wn_=lp[max(0,int((lo_-0.1)/FR)):int((hi_+0.1)/FR)+1]
+            if len(wn_)>=len(L_): z=CL.z_rel(wn_,L_); ok=z>=ARB_Z
+        if ok:
+            take1.update(id(w) for w in ws_)
+            for w in ws_: w['pf']=True          # a prior FRAGMENT: the spotting step may complete it with the whole verse
     cur=list(w0)+[w for w in w1 if id(w) in take1]
     def _take(A0,A1s): 
         a0ids={id(w) for w in A0}; take1.update(id(w) for w in A1s); drop0.update(a0ids); cur[:]=[w for w in cur if id(w) not in a0ids]+list(A1s)
@@ -233,37 +317,42 @@ def arbitrate_prior(an0,an1,lp,pv):
         ws=[w for w in sp['words'] if id(w) in take1]
         if ws: add.append(dict(sp,words=ws,rt0=ws[0]['start'],rt1=ws[-1]['end']))
     an0['spans']=sorted(kept+add,key=lambda sp:sp['words'][0]['start']); return an0
-SPOT_Z=4.0; SPOT_MARGIN=1.0; SPOT_MIN_S=1.5; SPOT_COVER=0.3; SPOT_JOIN=0.8; SPOT_RATE=(2.0,20.0)
+SPOT_Z=4.0; SPOT_MARGIN=1.0; SPOT_MIN_S=1.5; SPOT_SHORT_S=0.9; SPOT_COVER=0.3; SPOT_JOIN=0.8; SPOT_RATE=(2.0,20.0)
 def spot_prior(an0,lp,pv):
-    """A stretch (>= SPOT_MIN_S) of voiced units that the decode explains with less than SPOT_COVER of their time is scored against EVERY verse of the prior set by relative evidence: the CTC likelihood per letter of the verse text in the
+    """A stretch (>= SPOT_SHORT_S, and >= SPOT_MIN_S unless the verse has >= ARB_LETTERS letters) of voiced units that the decode explains with less than SPOT_COVER of their time is scored against EVERY verse of the prior set by relative evidence: the CTC likelihood per letter of the verse text in the
     unit's window against random Quran letter strings of the same length in the same window (z, as probe / ctcll use it).  The best verse is taken when z >= SPOT_Z, it leads the runner-up by SPOT_MARGIN, and its letters fit the
     unit at a human speaking rate (SPOT_RATE letters per second).  Its words (times from a monotone letter alignment) replace the few words the decode had there.  Noisy audio flattens the posteriors the constrained decoder
     needs (its jump penalty is an absolute number); the likelihood ratio against a null does not depend on their scale."""
     import probe as PB,ctcll as CL
-    FR=0.02; vf=an0['vf']; words=[w for sp in an0['spans'] if not sp.get('formula') for w in sp['words']]
+    FR=0.02; vf=an0['vf']; words=[w for sp in an0['spans'] if not sp.get('formula') for w in sp['words']]; base=[w for w in words if not w.get('pf')]          # coverage is judged WITHOUT the prior's own fragments (arbitrate_prior): a stretch of which only a few words were found is still to be completed
     toks={v:[int(t) for t in PB.letters_of(list(range(VERSE_START[v],VERSE_START[v]+len(Q[str(v[0])]['verses'][v[1]-1]['words']))))] for v in pv}
     drop=set(); add=[]; poor=[]
     for (b0,b1) in vf.units(0.25):
-        ins=[w for w in words if b0-0.05<=(w['start']+w['end'])/2<=b1+0.05]
+        ins=[w for w in base if b0-0.05<=(w['start']+w['end'])/2<=b1+0.05]
         if sum(min(w['end'],b1)-max(w['start'],b0) for w in ins)>=SPOT_COVER*(b1-b0): continue
         if poor and b0-poor[-1][1]<=SPOT_JOIN: poor[-1]=(poor[-1][0],b1)          # the pauses between the WORDS of a slow verse are shorter than the pause between verses
         else: poor.append((b0,b1))
     for (u0,u1) in poor:
-        if u1-u0<SPOT_MIN_S: continue
+        if u1-u0<SPOT_SHORT_S: continue
         inside=[w for w in words if u0-0.05<=(w['start']+w['end'])/2<=u1+0.05]
         a=max(0,int((u0-0.1)/FR)); lpw=lp[a:int((u1+0.1)/FR)+1]; sc=[]
         for v,t in toks.items():
             n=len(t)
-            if n<4 or len(lpw)<n or not (SPOT_RATE[0]<=n/(u1-u0)<=SPOT_RATE[1]): continue
+            if n<4 or len(lpw)<n or not (SPOT_RATE[0]<=n/(u1-u0)<=SPOT_RATE[1]) or (u1-u0<SPOT_MIN_S and n<ARB_LETTERS): continue          # a stretch shorter than SPOT_MIN_S needs a verse of >= ARB_LETTERS letters
             sc.append((CL.z_rel(lpw,t),v))
         if len(sc)<2: continue
         sc.sort(reverse=True); z,v=sc[0]
-        if z<SPOT_Z or z-sc[1][0]<SPOT_MARGIN: continue
+        if z<SPOT_Z: continue
+        if z-sc[1][0]<SPOT_MARGIN:          # two verses fit about equally well, typically one inside the other ('al-qari3a' 101:1 / 'ma al-qari3a' 101:2): the raw likelihood decides - the longer text must explain the sound better, the blank frames of the shorter one pay for the sound it leaves out
+            close=[(z_,v_) for z_,v_ in sc if z-z_<SPOT_MARGIN and z_>=SPOT_Z]; ll_=CL.ll_batch(lpw,[toks[v_] for _,v_ in close]); o=sorted(range(len(close)),key=lambda j:-ll_[j])
+            if len(o)<2 or ll_[o[0]]-ll_[o[1]]<ARB_MARGIN: continue
+            z,v=close[o[0]]
         _,fr=PB.spot(lpw,toks[v])
         if len(fr)!=len(toks[v]): continue
         g0=VERSE_START[v]; i0=0; ws=[]
         for g in range(g0,g0+len(Q[str(v[0])]['verses'][v[1]-1]['words'])):
             c=len(PB.word_letters(g)); ts=(a+fr[i0])*FR; te=(a+fr[i0+c-1])*FR+0.06; i0+=c; ws.append(dict(g=g,id=WORDS[g],start=ts,end=max(te,ts+0.06),src='P'))
+        if implausible_words(ws): continue
         if any(w['end']>ws[0]['start']-0.05 and w['start']<ws[-1]['end']+0.05 for w in words if id(w) not in {id(x) for x in inside}): continue         # the stretch is only PARTLY unexplained: a verse laid over words that are already decoded would double them
         drop|={id(w) for w in inside}; add.append(dict(qw0=g0,qw1=ws[-1]['g'],frac=1.0,score=float(z),words=ws,rt0=ws[0]['start'],rt1=ws[-1]['end']))
     if not add and not drop: return an0
@@ -272,12 +361,71 @@ def spot_prior(an0,lp,pv):
         ws=[w for w in sp['words'] if id(w) not in drop]
         if ws: kept.append(dict(sp,words=ws,rt0=ws[0]['start'],rt1=ws[-1]['end']))
     an0['spans']=sorted(kept+add,key=lambda sp:sp['words'][0]['start']); return an0
+ENH_MIN_UNEXPLAINED_S=12.0; ENH_UNEXPLAINED_FRAC=0.5; ENH_COMPLETE=0.875
+def enhance_fill(an0,k,lp,wav,feats,pv,cache):
+    """the fallback must never cost the recording its first result: any failure (memory, a signal-processing error) leaves the analysis as it was"""
+    if cache.get('failed'): return an0
+    try: return _enhance_fill(an0,k,lp,wav,feats,pv,cache)
+    except Exception as e:
+        cache['failed']=True; sys.stderr.write(f'enhancement fallback failed ({type(e).__name__}: {str(e)[:120]}): first analysis kept\n'); return an0
+def _enhance_fill(an0,k,lp,wav,feats,pv,cache):
+    """FALLBACK for a recording the first decode explains little of (a reverberant hall, loud background: a real recording with RT60 2 s returned NO caption).  When at least ENH_MIN_UNEXPLAINED_S seconds of sound and at
+    least ENH_UNEXPLAINED_FRAC of all the sound are further than 0.3 s from every decoded word, the audio is dereverberated and denoised (enhance.py), decoded again (decode_pass, the same prior), and the runs of words
+    that the enhanced decode has on UNEXPLAINED sound are added to the first analysis - never replacing a word it has - when each run is evidenced like every word the prior adds (its letters far more likely in their sound
+    than random Quran letters of the same length: z >= SPOT_Z, at least ARB_LETTERS letters, a speaking rate, plausible word lengths) and, when a prior surah exists, lies in it (otherwise it is an anchor of ARB_ANCHOR
+    words).  Measured on real recordings: enhancement helps the noisiest (QAB luhaidan-fatir F1 0.72 -> 0.90) and hurts clean ones (0.98 -> 0.87): it is never applied to the sound the first decode explains."""
+    import soundfile as sf,tempfile,probe as PB,ctcll as CL
+    vf=an0['vf']; ws0=[w for sp in an0['spans'] for w in sp['words']]
+    sound,un=vf.sound_audit([(w['start'],w['end']) for w in ws0])
+    # two ways a recording is seen to be failing: much of its sound has no decoded word near it, or the verses it IS found in are far from complete (a recitation says every word of its verses: with a surah in hand, one word in eight
+    # of the verses between the first and the last decoded one missing is recognition failing, not the reciter skipping; measured first-pass values: the three noisy QAB recordings that gain from the fallback 0.72 - 0.85, a held recitation 0.87, a very noisy own video 0.90, clean recordings 1.0)
+    complete=1.0
+    if pv:
+        s_=pv[0][0]; D={w['g'] for w in ws0 if WORDS[w['g']][0]==s_}
+        if D:          # what a clip can cut is the beginning of its first verse and the end of its last one (8 words of 2:255 are a complete recording, not a failing one): the words expected are those from the first decoded word of the first verse to the last decoded word of the last, holes inside a verse included
+            ix=sorted((WORDS[g][1],WORDS[g][2]) for g in D); a0,a1=ix[0][0],ix[-1][0]; lo={a0:min(i for a,i in ix if a==a0)}; hi={a1:max(i for a,i in ix if a==a1)}
+            tot=sum(hi.get(a,len(Q[str(s_)]['verses'][a-1]['words']))-lo.get(a,1)+1 for a in range(a0,a1+1)); complete=len(D)/max(tot,1)
+    if not ((un>=ENH_MIN_UNEXPLAINED_S and un>=ENH_UNEXPLAINED_FRAC*sound) or complete<ENH_COMPLETE): return an0
+    if 'enh' not in cache:
+        import quran_timeline as QT,enhance as EN
+        x,sr=sf.read(wav,dtype='float32'); y=EN.enhance(x if x.ndim==1 else x.mean(1)); kE=k+'_enh'
+        with tempfile.TemporaryDirectory() as td:
+            wE=td+'/e.wav'; sf.write(wE,y,sr); lpE=QT.ctc_logprobs(wE); fE=AV.audio_feats(kE,wE)
+        anE,_=decode_pass(kE,lpE,None,fE,None,pv); cache['enh']=(lpE,anE)
+    lpE,anE=cache['enh']; FR=0.02; pset=set(pv) if pv else None
+    own=sorted((w['start']-0.15,w['end']+0.15) for w in ws0)
+    cand=sorted([w for sp in anE['spans'] if not sp.get('formula') for w in sp['words'] if WORDS[w['g']][0]>0 and not any(a<w['end'] and w['start']<b for a,b in own)],key=lambda w:w['start'])
+    runs=[]
+    for w in cand:
+        if runs and w['g']==runs[-1][-1]['g']+1 and w['start']-runs[-1][-1]['end']<=ARB_GAP: runs[-1].append(w)
+        else: runs.append([w])
+    add=[]
+    ow=sorted(ws0,key=lambda w:w['start'])
+    for r in runs:
+        if pset is not None and any(WORDS[w['g']][:2] not in pset for w in r): continue
+        a_,b_=r[0]['start'],r[-1]['end']
+        # a run BETWEEN two decoded words of the same text (the previous one is the word before it, the next one the word after it, each within 3 s) is a hole in a recitation that exists: continuity is its evidence
+        pw=[w for w in ow if w['end']<=a_+0.15]; nw=[w for w in ow if w['start']>=b_-0.15]
+        bridge=bool(pw and nw and pw[-1]['g']==r[0]['g']-1 and nw[0]['g']==r[-1]['g']+1 and a_-pw[-1]['end']<=3.0 and nw[0]['start']-b_<=3.0)
+        if not bridge:          # a run that touches a decoded word with no pause between and READS AGAINST THE TEXT ORDER (a verse later than the NEXT decoded word, or earlier than the previous one: the held tail of a sung last word read as words of another verse) is that word's own sound
+            if pw and nw and not vf.pauses_in(pw[-1]['end'],a_,0.25) and WORDS[r[-1]['g']][:2]>WORDS[nw[0]['g']][:2]: continue
+            if nw and not vf.pauses_in(b_,nw[0]['start'],0.25) and WORDS[r[-1]['g']][:2]>WORDS[nw[0]['g']][:2]: continue
+            if pw and not vf.pauses_in(pw[-1]['end'],a_,0.25) and WORDS[r[0]['g']][:2]<WORDS[pw[-1]['g']][:2]: continue
+        if pset is None and len(r)<ARB_ANCHOR and not bridge: continue
+        if implausible_words(r): continue
+        if bridge: add.append(dict(qw0=r[0]['g'],qw1=r[-1]['g'],frac=1.0,score=0.0,words=[dict(g=w['g'],id=WORDS[w['g']],start=w['start'],end=w['end']) for w in r],rt0=a_,rt1=b_)); continue
+        L_=[int(t) for t in PB.letters_of([w['g'] for w in r])]; wn_=lpE[max(0,int((a_-0.1)/FR)):int((b_+0.1)/FR)+1]
+        if len(L_)<ARB_LETTERS or len(wn_)<len(L_) or len(L_)/max(b_-a_,0.05)>SPOT_RATE[1] or CL.z_rel(wn_,L_)<SPOT_Z: continue
+        add.append(dict(qw0=r[0]['g'],qw1=r[-1]['g'],frac=1.0,score=0.0,words=[dict(g=w['g'],id=WORDS[w['g']],start=w['start'],end=w['end']) for w in r],rt0=a_,rt1=b_))
+    sys.stderr.write(f'enhancement fallback: {un:.0f} s of {sound:.0f} s of sound unexplained, verses {100*complete:.0f} % complete: {sum(len(a_["words"]) for a_ in add)} words added in {len(add)} runs\n')
+    if add: an0['spans']=sorted(an0['spans']+add,key=lambda sp:sp['words'][0]['start'])
+    return an0
 def decode_pass(k,lp,wav,feats,extra=None,pv=None):
     """ONE decode of the whole audio: the verses nominated from what is heard (+ `extra`), then the CONTEXT PRIOR: a recitation is a passage of one surah, so the verses of the dominant surah are decoded again
     and compared / spotted where the first decode is weak (surah_prior_verses, arbitrate_prior, spot_prior).  `pv` = the prior of an earlier pass over the same audio (the surah is a property of the recording, not of
     one decode).  Returns (analysis, prior verses)"""
     an0=analyze2(k,lp=lp,wav=wav,feats=feats,extra=extra)
-    pv=pv or surah_prior_verses(an0,len(lp)*0.02)
+    pv=pv or surah_prior_verses(an0,len(lp)*0.02)          # a poor first decode (noise) may show no dominant surah that the second, Whisper-nominated decode does show: the surah is decided again until one is found
     if pv:
         an1=analyze2(k,lp=lp,wav=wav,feats=feats,only_verses=pv)
         if an1['spans']: an0=arbitrate_prior(an0,an1,lp,pv); an0['verses']=sorted(set(an0['verses'])|set(pv))
@@ -288,13 +436,14 @@ def analyze_full(k,lp,wav,feats=None,second_pass=True,extra=None):
     it a real noisy recording lost 6 of its 10 verses to a second decode nominated from Whisper's wrong readings (F1 0.455 -> 0.245)"""
     import repair as RP
     feats=feats or AV.audio_feats(k,wav)
-    an0,pv=decode_pass(k,lp,wav,feats,extra); an=RP.repair(an0,k,wav=wav)
+    cache={}; an0,pv=decode_pass(k,lp,wav,feats,extra); an0=enhance_fill(an0,k,lp,wav,feats,pv,cache); an=RP.repair(an0,k,wav=wav)
     if second_pass:
         first=[dict(words=[dict(start=sp['words'][0]['start'],end=sp['words'][-1]['end'])]) for sp in an['spans']]
         reg=AV.unexplained_regions(an['lpq'],first)
         if reg:
             ex=AV.whisper_verses(k,reg,wav)
-            if ex and not set(ex)<=set(an['verses']): an=RP.repair(decode_pass(k,lp,wav,feats,ex,pv)[0],k,wav=wav)
+            if ex and not set(ex)<=set(an['verses']):
+                an2,pv2=decode_pass(k,lp,wav,feats,ex,pv); an=RP.repair(enhance_fill(an2,k,lp,wav,feats,pv2,cache),k,wav=wav)
     an['spans']=rescue_spans(an)          # recall rescue for slow / held recitation
     if 'lpq' in an: an['pnb']=(1-np.exp(an['lpq'][:,0])).astype(np.float16)       # 'a letter is emitted' probability per 20 ms frame (held-tail detection, caption builder)
     an.pop('lpq',None); an.pop('lpraw',None); an['wav']=wav; return an
