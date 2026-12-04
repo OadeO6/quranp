@@ -14,7 +14,7 @@ import probe as PB,ctcdec as C,retrieve as R,voiceflow as VFM
 from qtext import WORDS,VERSE_START,Q,FORMULA_TEXT
 NQ=77429
 GATE_S=-2.8; GATE_Z=3.5; GATE_Z_LONG=4.0; GATE_Z_PRIOR=2.5; FR=0.02
-PASSES=dict(B=True,C=True,D=True,A=False,E=True,W=True,U=True)
+PASSES=dict(B=True,C=True,D=True,A=False,E=True,W=True,U=True,J=True,L=True)
 NOM_REL=float(os.environ.get('QURAN_NOM_REL','0.6')); NOM_K=int(os.environ.get('QURAN_NOM_K','4'))      # pass W: verses within NOM_REL of the top vote count (max NOM_K) are all confirmed acoustically
 def zapp_edge(lpw,base_ws,add_g,side):
     """z of APPENDING the true letters of word add_g at the edge of the run base_ws vs appending random Quran letters there (ctcll.append_z): the relative marginal evidence of one more word"""
@@ -697,6 +697,33 @@ def pass_K(an,lp,words,diag,k,wav,G=None,dry=False):
         i=j if j>i else i+1
     return rows if dry else sorted(out,key=lambda x:x['start'])
 U_GATE=dict(min_hits=8,min_frac=0.5,strong_hits=12,strong_frac=0.4,maxhead=4,maxtail=3,min_room=0.12,word_dur=0.6,orphan_gap=1.2,min_unit=1.0,probe_z=1.5,max_rate=14.0,pad=0.1,hold=0.6,one_letter_p=0.3,donor_drop=1.0,edge_touch=0.15,edge_room=0.12,edge_word=0.6,dup_gap=float(_os.environ.get('QURAN_DUP_GAP','0.45')))
+import itertools as _it
+_UC=_it.count(1)
+def _u_take(out,donor,side,new,dn):
+    """pass U adds words next to a decoded neighbour and may take time from it (the neighbour's new interval `dn`).  The new words carry a tag and the neighbour a record of what it gave up, so that
+    `give_back` can return the time when the words are gone at the end (a later pass merged / removed them: the neighbour must not stay short of the sound it really has)"""
+    tag=next(_UC)
+    for g,s_,e_ in new: out.append(dict(g=g,start=s_,end=e_,src='U',u_tag=tag))
+    if dn is not None:
+        donor.setdefault('u_rec',[]).append(dict(tag=tag,side=side,old=(donor['start'],donor['end']),new=tuple(dn)))
+        donor['start'],donor['end']=dn
+def give_back(words):
+    """the time a pass-U word took from its neighbour returns to the neighbour when that word is no longer in the output (merged into another word by pass M, dropped by F / Q / T / N): the neighbour's start (head word)
+    / end (tail word) goes back to what the decode had, as far as the words around it (of any kind) leave room"""
+    live={w.get('u_tag') for w in words if w.get('u_tag')}
+    anyw=sorted(words,key=lambda w:w['start']); real=[w for w in anyw if WORDS[w['g']][0]>0]
+    for w in real:
+        for rec in w.pop('u_rec',[]):
+            if rec['tag'] in live: continue
+            if rec['side']=='head' and abs(w['start']-rec['new'][0])<1e-3:
+                lo=max([x['end'] for x in anyw if x is not w and x['end']<=w['start']+1e-6]+[0.0])
+                if rec['old'][0]<w['start']: w['start']=max(rec['old'][0],lo)
+                w['start']=min(w['start'],w['end']-0.06)
+            elif rec['side']=='tail' and abs(w['end']-rec['new'][1])<1e-3:
+                hi=min([x['start'] for x in anyw if x is not w and x['start']>=w['end']-1e-6]+[1e9])
+                if rec['old'][1]>w['end']: w['end']=min(rec['old'][1],hi)
+                w['end']=max(w['end'],w['start']+0.06)
+    return words
 def pass_U(an,lp,words,diag,k,wav,G=None):
     """Unit completion.  Every sound unit is transcribed on its own; the text is mapped to a Quran run next to the words decoded in the unit.
     * a run that continues BEFORE the first decoded word / AFTER the last one gives the missing head / tail words (the pattern: a clause sung at
@@ -816,13 +843,11 @@ def pass_U(an,lp,words,diag,k,wav,G=None):
             if pw: lo=max(lo,max(pw))          # the earlier words of the same verse that already stand between the unit's edge and the neighbour are not moved over: the new words go into what is left (a stray of another verse there is the new words' to overlap, pass N decides)
             why[:]=['weak']; j=joint('head',head,first,lo,first['end'],padded=not pw) if first['end']-lo>0.2 else None          # (the window holds the neighbour and what is left of the room: the neighbour may give up time)
             if j:
-                for g,s_,e_ in j[0]: out.append(dict(g=g,start=s_,end=e_,src='U'))
-                first['start'],first['end']=j[1]; added.append(('head',head))
+                _u_take(out,first,'head',j[0],j[1]); added.append(('head',head))
             else:
                 gl=glue('head',head,first,u0,u1) if why==['weak'] and not orphan_next_to('head',u0,u1) else None
                 if gl:
-                    for g,s_,e_ in gl[0]: out.append(dict(g=g,start=s_,end=e_,src='U'))
-                    first['start'],first['end']=gl[1]; added.append(('head',head))
+                    _u_take(out,first,'head',gl[0],gl[1]); added.append(('head',head))
                 else:
                     ed=edge_words('head',head,first,u0,u1)
                     if ed:
@@ -834,13 +859,11 @@ def pass_U(an,lp,words,diag,k,wav,G=None):
             if nw: hi=min(hi,min(nw))
             why[:]=['weak']; j=joint('tail',tail,last,last['start'],hi,padded=not nw) if hi-last['start']>0.2 else None
             if j:
-                for g,s_,e_ in j[0]: out.append(dict(g=g,start=s_,end=e_,src='U'))
-                last['start'],last['end']=j[1]; added.append(('tail',tail))
+                _u_take(out,last,'tail',j[0],j[1]); added.append(('tail',tail))
             else:
                 gl=glue('tail',tail,last,u0,u1) if why==['weak'] and not orphan_next_to('tail',u0,u1) else None
                 if gl:
-                    for g,s_,e_ in gl[0]: out.append(dict(g=g,start=s_,end=e_,src='U'))
-                    last['start'],last['end']=gl[1]; added.append(('tail',tail))
+                    _u_take(out,last,'tail',gl[0],gl[1]); added.append(('tail',tail))
                 else:
                     ed=edge_words('tail',tail,last,u0,u1)
                     if ed:
@@ -1787,6 +1810,273 @@ def pass_N(an,lp,words,diag):
             diag.append(dict(p='N',boundary=[list(WORDS[x['g']][:3]),list(WORDS[y['g']][:3])],was=(round(x['end'],2),round(y['start'],2)),now=round(m,2))); x['end']=y['start']=m
     return sorted(out,key=lambda w:w['start'])
 ORPHAN_GAP=4.0
+# ---------------------------------------------------------------- placement audit (the end of a chain that nothing in the sound supports where it stands, with unexplained sound after it)
+J_GATE=dict(free_min=3.0,min_run=3,max_run=30,min_letters=8,z_bad=2.0,z_new=3.0,gain=2.5,max_rate=14.0,hold=0.6,max_span3=45.0,first=6.0,gap=3.5,window=60.0,voiced=0.5,pause_max=0.8)
+def pass_J(an,lp,words,diag,k,wav,G=None):
+    """PLACEMENT.  Under heavy reverberation the decoder can put the end of a recited chain where the sound is not: the letters of nine words of 41:30 spiked within five seconds while the recitation of those words went on
+    for twenty seconds after them (a slowly recited recording in a reverberant hall with loudspeaker and noise).  The words are decoded, so nothing 'misses', but they are shown where nobody says them and the sound that
+    really holds them stays unexplained.  The signature: the end of a chain of consecutive Quran words of one surah (the last 3 .. 30 words, >= 8 letters) that is NOT supported where it stands (z < z_bad, the first ear, the
+    second ear - EAR2_PEN) and is followed by a stretch of voiced sound that no word of any kind explains (>= free_min s up to the next word).  Those last words are laid again over the stretch between the word before
+    them and the next word by a monotone CTC letter alignment (the placement of pass U and L), the number of words that gains most; they move when the words are supported there (z >= z_new, first ear, else second ear,
+    else - for a recording the first two ears cannot hear - the third ear alone, asked ONCE per chain for the whole stretch), clearly better than where they stand (gain >= `gain`), at a human rate."""
+    import probe as PB
+    G=G or J_GATE; out=sorted(words,key=lambda w:w['start']); real=[w for w in out if WORDS[w['g']][0]>0]; ear=an.get('ear') if an.get('failing') else None; ear3=an.get('ear3'); dur=an['dur']; vf=an['vf']          # (the second ear only for a recording the first decode failed on: asking it loads it for the whole recording)
+    nlet=lambda gs: len(PB.letters_of(list(gs)))
+    def zp(L,t0,t1,gs): return PB.probe(L[0],t0-L[1],t1-L[1],gs,m=40)['z'] if t1-t0>0.05 and nlet(gs)>=2 else -9.0
+    def zs(L,t0,t1,gs):
+        z=zp(L,t0,t1,gs)
+        if z<G['z_new'] and ear and L[1]==0.0 and L[0] is lp:
+            l2=ear()
+            if l2 is not None: z=max(z,zp((l2,0.0),t0,t1,gs)-EAR2_PEN)
+        return z
+    units=vf.units(0.25); i=0; chains=[]
+    while i<len(real):
+        j=i
+        while (j+1<len(real) and real[j+1]['g']==real[j]['g']+1 and WORDS[real[j+1]['g']][0]==WORDS[real[j]['g']][0] and real[j+1]['start']>=real[j]['start']
+               and real[j+1]['start']-real[j]['end']<G['free_min']): j+=1          # a chain ends where the surah or the time between consecutive words says so
+        chains.append(real[i:j+1]); i=j+1
+    def place(L,gs,lo,hi):
+        rr=PB.probe(L[0],lo-L[1],hi-L[1],gs,m=40); tm=[x+L[1] for x in rr['times']]
+        if len(tm)!=rr['n']: return None
+        nl=[nlet([g]) for g in gs]; ii=0; ft=[]; lt=[]
+        for c in nl: ft.append(float(tm[ii])); lt.append(float(tm[ii+c-1])); ii+=c
+        end=lambda m: (ft[m+1] if ft[m+1]-lt[m]<=G['hold'] else lt[m]+0.06) if m+1<len(gs) else lt[m]+0.06
+        new=[(g,max(ft[m],lo),min(end(m),hi,max(ft[m],lo)+max(2.5,1.0+0.3*nl[m]))) for m,g in enumerate(gs)]
+        if any(e_-s_<0.06 for _,s_,e_ in new) or nlet(gs)/(new[-1][2]-new[0][1])>G['max_rate']: return None
+        if new[0][1]-lo>G['first'] or any(b_[1]-a_[2]>G['gap'] for a_,b_ in zip(new,new[1:])): return None          # the words lie close behind the word before them and close to each other
+        def _silent(s_,e_):
+            if sum(max(0.0,min(b,e_)-max(a,s_)) for a,b in units)>=G['voiced']*(e_-s_): return False
+            m=0.5*(s_+e_); pe=max([b for a,b in units if b<=m]+[0.0]); ns=min([a for a,b in units if a>=m]+[1e9]); return ns-pe>=G['pause_max']
+        if any(_silent(s_,e_) for _,s_,e_ in new): return None          # no word lies in a pause
+        return new
+    for chain in chains:
+        if len(chain)<G['min_run']: continue
+        last=chain[-1]; nxt=[w for w in out if w['start']>=last['end']-1e-6 and all(w is not c for c in chain)]; free_end=min(nxt[0]['start'] if nxt else dur,last['end']+G['window'])          # the next word of ANY kind (the basmala and isti'adha are sound that is explained)
+        free=sum(max(0.0,min(b,free_end)-max(a,last['end'])) for a,b in units)          # voiced sound after the chain that no word explains
+        if free<G['free_min']: continue
+        cand=[]          # (run, gs, lo, z_cur)
+        for L_ in range(min(len(chain),G['max_run']),G['min_run']-1,-1):
+            run=chain[-L_:]; gs=[w['g'] for w in run]
+            if nlet(gs)<G['min_letters']: continue
+            lo=max([w['end'] for w in out if w['end']<=run[0]['start']+1e-6 and all(w is not c for c in run)]+[0.0])
+            z_cur=zs((lp,0.0),run[0]['start'],run[-1]['end'],gs)
+            if z_cur>=G['z_bad'] or free_end-lo<=(run[-1]['end']-run[0]['start'])+1.0: continue
+            cand.append((run,gs,lo,z_cur))
+        if not cand: continue
+        def best_of(L,name,zcur_of):
+            best=None
+            for run,gs,lo,z_cur in cand:
+                new=place(L,gs,lo,free_end)
+                if new is None: continue
+                z_new=zp(L,new[0][1],new[-1][2],gs) if name=='ear3' else zs(L,new[0][1],new[-1][2],gs); z_c=zcur_of(run,gs,z_cur)
+                if z_new>=G['z_new'] and z_new>=z_c+G['gain'] and (best is None or z_new-z_c>best[0]): best=(z_new-z_c,run,new,name,z_c,z_new)
+            return best
+        best=best_of((lp,0.0),'main/fc',lambda run,gs,z_cur: z_cur)
+        if best is None and ear3 is not None:          # the first two ears cannot place or confirm it: the third ear, once for the widest stretch of this chain
+            lo_w=min(c[2] for c in cand)
+            if free_end-lo_w<G['max_span3']:
+                r3=ear3(lo_w,free_end)
+                if r3 is not None and r3[0] is not None: best=best_of(r3,'ear3',lambda run,gs,z_cur,r3=r3: zp(r3,run[0]['start'],run[-1]['end'],gs))
+        if best:
+            _,run,new,name,z_c,z_new=best
+            for w,(g,s_,e_) in zip(run,new): w['start'],w['end']=round(s_,3),round(e_,3)
+            diag.append(dict(p='J',unit=(round(new[0][1],2),round(new[-1][2],2)),added=[],removed=[],moved=[WORDS[g][:3] for g,_,_ in new],whisper='',z_cur=round(float(z_c),1),z_new=round(float(z_new),1),ear=name))
+    return sorted(out,key=lambda w:w['start'])
+# ---------------------------------------------------------------- continuity (the last word of the pipeline: nothing the recitation holds may stay unsaid)
+L_GATE=dict(max_miss=40,probe_z=2.0,ear_pen=1.0,hold=0.6,max_rate=14.0,min_word=0.08,pad=0.05,donor_drop=1.0,stray_margin=-1.0,max_stray=2,max_span3=45.0,ext_free=1.2,ext_z=5.0,ext_z3=4.0,ext_words=60,ext_verses=2,ext_first=6.0,ext_gap=3.5,ext_window=60.0,voiced=0.5,pause_max=0.8)
+def pass_L(an,lp,words,diag,k,wav,G=None):
+    """CONTINUITY.  Two words that follow each other in time and in the same surah, but not in the text (Quran words missing between them), mean either that the reciter jumped over the words or that the engine
+    lost them.  A reciter does not skip words inside a verse: the words are put back when the SOUND between the two words holds them, whatever pass removed them (pass F / Q / T dropped a sandwiched word, the decoder
+    read only a spike of it, a twin verse took its place).  The missing words are laid over the stretch from the first neighbour to the second one TOGETHER with both neighbours by a monotone CTC letter alignment (the
+    placement of pass U): word start = its first letter, end = its last letter + 0.06 s, a held neighbour gives up the time its own letters do not use.  They are accepted when their own letters are found in the span they get
+    (z >= probe_z against random Quran letter strings of the same length; first ear, else the second ear - EAR2_PEN; else, for a recording the first two ears cannot hear, the third ear places and tests them alone;
+    a single letter: its posterior), the neighbour keeps its evidence, and a group of 4 or more letters is spoken at no more than max_rate letters / s.  A gap that cannot hold the words (the neighbours abut: a real skip)
+    gets nothing.  A word of another verse that stands in the gap (a twin's reading of the same sound) is replaced when the missing words are not clearly worse supported than it is."""
+    import probe as PB
+    G=G or L_GATE; out=sorted(words,key=lambda w:w['start']); real=[w for w in out if WORDS[w['g']][0]>0]; ear=an.get('ear'); ear3=an.get('ear3'); rows=[]; add=[]; drop=set(); r3c={}; vf_units=an['vf'].units(0.25) if an.get('vf') is not None else []
+    nlet=lambda gs: len(PB.letters_of(list(gs)))
+    def vfrac(s_,e_):          # the share of a word's span that lies in voiced sound (no voiced sound = a pause: the reciter dropped the words or the engine invents them out of noise)
+        return sum(max(0.0,min(b,e_)-max(a,s_)) for a,b in vf_units)/max(e_-s_,1e-6)
+    def silent(s_,e_):          # a word lies in a PAUSE: little voiced sound under it AND the gap between the voiced units around it lasts pause_max s or more (a breath of 0.6 s between two words is not one)
+        if vfrac(s_,e_)>=G['voiced']: return False
+        m=0.5*(s_+e_); pe=max([b for a,b in vf_units if b<=m]+[0.0]); ns=min([a for a,b in vf_units if a>=m]+[1e9])
+        return ns-pe>=G['pause_max']
+    def trim_silent(t,side=None):
+        """the words at the ends of a placed run whose span has no voiced sound (< voiced) are dropped; an empty result = nothing to add"""
+        if not vf_units: return t
+        t=list(t)
+        if side in (None,'tail') :
+            while t and silent(t[-1][1],t[-1][2]): t.pop()
+        if side in (None,'head'):
+            while t and silent(t[0][1],t[0][2]): t.pop(0)
+        if side is None:
+            while t and silent(t[-1][1],t[-1][2]): t.pop()
+        return t
+    def zp(L,t0,t1,gs):
+        return PB.probe(L[0],t0-L[1],t1-L[1],gs,m=40)['z'] if t1-t0>0.05 and nlet(gs)>=2 else -9.0
+    def zs(L,t0,t1,gs):
+        z=zp(L,t0,t1,gs)
+        if z<G['probe_z'] and ear and L[1]==0.0 and L[0] is lp:          # the second ear helps the first one's alignment, never the third's
+            l2=ear()
+            if l2 is not None: z=max(z,zp((l2,0.0),t0,t1,gs)-G['ear_pen'])
+        return z
+    def evaluate(a,miss,b,stray,L):
+        gs=[a['g']]+miss+[b['g']]; extra=[]
+        r=PB.probe(L[0],a['start']-G['pad']-L[1],b['end']+G['pad']-L[1],gs,m=40); tm=[x+L[1] for x in r['times']]
+        if len(tm)!=r['n']: return None,['align'],extra
+        nl=[nlet([g]) for g in gs]; i=0; ft=[]; lt=[]
+        for c in nl: ft.append(float(tm[i])); lt.append(float(tm[i+c-1])); i+=c
+        end=lambda j: ft[j+1] if ft[j+1]-lt[j]<=G['hold'] else lt[j]+0.06
+        t=[(g,ft[j+1],end(j+1)) for j,g in enumerate(miss)]
+        t=[(g,s_,min(e_,b['start'],s_+max(2.5,1.0+0.3*nlet([g])))) for g,s_,e_ in t]          # the neighbour after the gap keeps its start; no word is held longer than a plausible hold (cap_holds): over a long gap the letters of one word may be spread far apart
+        if any(e_-s_<G['min_word'] for _,s_,e_ in t): return None,['room'],extra
+        t=trim_silent(t)
+        if not t: return None,['silent'],extra
+        miss=[g for g,_,_ in t]          # the words that are laid (the ends of the run that lie in a pause are not)
+        nn=nlet(miss)
+        if nn>=4 and nn/(t[-1][2]-t[0][1])>G['max_rate']: return None,['rate'],extra
+        a_end=min(a['end'],t[0][1]) if a['end']>t[0][1] else a['end']
+        if a_end-a['start']<0.08: return None,['donor'],extra
+        if a_end<a['end']-1e-6 and zp(L,a['start'],a_end,[a['g']])<zp(L,a['start'],a['end'],[a['g']])-G['donor_drop']: return None,['donor'],extra
+        z=zs(L,t[0][1],t[-1][2],miss)
+        if z<G['probe_z']: return (t,a_end,z),['weak'],extra
+        zst=[zs(L,x['start'],x['end'],[x['g']]) for x in stray]; extra=[round(float(v),1) for v in zst]
+        if any(v>z-G['stray_margin'] for v in zst): return (t,a_end,z),['stray'],extra          # a word of another verse in the gap: the missing words must not be clearly worse supported than it
+        return (t,a_end,z),[],extra
+    for i,a in enumerate(real[:-1]):
+        if id(a) in drop: continue          # a stray that the missing words replaced is no neighbour any more
+        for s in range(G['max_stray']+1):
+            if i+1+s>=len(real): break
+            b=real[i+1+s]; stray=real[i+1:i+1+s]; sa=WORDS[a['g']][0]
+            if WORDS[b['g']][0]!=sa or b['g']-a['g']<2 or b['g']-a['g']-1>G['max_miss'] or b['start']<a['start']: continue
+            miss=list(range(a['g']+1,b['g']))
+            if any(x['g'] in miss or WORDS[x['g']][0]==sa and a['g']<x['g']<b['g'] for x in stray): continue          # a decoded word of the gap itself: not a stray
+            if s and any(x['g']==a['g']+1 or x['g']==b['g']-1 or x['start']<a['start'] or x['end']>b['end'] for x in stray): continue          # a stray continues neither neighbour and lies between them
+            res,why,extra=evaluate(a,miss,b,stray,(lp,0.0)); ear_used='main/fc'
+            if why and why[0] in ('weak','align','room','rate') and ear3 is not None and real[min(i+1+G['max_stray'],len(real)-1)]['end']-a['start']<G['max_span3']:          # (a deaf first ear also squeezes the placement: 'room' / 'rate' of ITS alignment are no verdict)
+                if i not in r3c:          # the first two ears cannot place or confirm it: the third ear alone, ONCE per neighbour, on the widest stretch that its candidates need
+                    wide=real[min(i+1+G['max_stray'],len(real)-1)]; r3c[i]=ear3(a['start']-G['pad'],wide['end']+G['pad'])
+                r3=r3c[i]
+                if r3 is not None and r3[0] is not None:
+                    res3,why3,extra3=evaluate(a,miss,b,stray,r3)
+                    if not why3: res,why,extra,ear_used=res3,why3,extra3,'ear3'
+            rows.append(dict(a=WORDS[a['g']][1:3],b=WORDS[b['g']][1:3],miss=[WORDS[g][1:3] for g in miss],stray=[WORDS[x['g']][:3] for x in stray],gap=round(float(b['start']-a['end']),2),z=None if not res else round(float(res[2]),1),zstray=extra,ear=ear_used,ok=not why,why=why))
+            if not why:
+                t,a_end,z=res; a['end']=round(a_end,3)
+                for g,s_,e_ in t: add.append(dict(g=g,start=round(s_,3),end=round(e_,3),src='L'))
+                for x in stray: drop.add(id(x))
+                diag.append(dict(p='L',unit=(round(t[0][1],2),round(t[-1][2],2)),added=[('hole',[WORDS[g][:3] for g,_,_ in t])],removed=[WORDS[x['g']][:3] for x in stray],whisper='',z=round(float(z),1),ear=ear_used))
+                break
+    cur=sorted([w for w in out if id(w) not in drop]+add,key=lambda w:w['start'])
+    # ---- EXTENSION.  A chain that ends (or starts) in the middle of its verse, with voiced sound after (before) it that no word of any kind explains and no word of the same surah further on to lead into (that would be a
+    # hole, above): the recitation goes on.  ONE candidate is laid with the chain's last (first) word by the letter alignment: the words that finish the verse and the next ext_verses verses (at most ext_words words); it is cut
+    # at the prefix whose z over its own span is the highest (words that nobody recited dilute the z of the whole run: the cut drops them), and taken when that z is >= ext_z (first ear; the second ear and, with ext_z3, the third ear
+    # only on a recording the first decode failed on, `an['failing']`).  The new words must lie close behind the chain (the first within ext_first s, no gap of more than ext_gap s between them), at a human rate,
+    # and the neighbour keeps its sound.  Nothing is added when the next word of the text is already there (a repeat that follows), and the same for the words before the first word of a chain.
+    def zext(L,t0,t1,gs):
+        z=zp(L,t0,t1,gs)
+        if z<G['ext_z'] and failing and ear and L[1]==0.0 and L[0] is lp:
+            l2=ear()
+            if l2 is not None: z=max(z,zp((l2,0.0),t0,t1,gs)-G['ear_pen'])
+        return z
+    def ext_place(L,donor,new,side,lo,hi,gate,use_z):
+        gs=([donor['g']]+new) if side=='tail' else (new+[donor['g']])
+        r=PB.probe(L[0],lo-L[1],hi-L[1],gs,m=40); tm=[x+L[1] for x in r['times']]
+        if len(tm)!=r['n']: return None
+        nl=[nlet([g]) for g in gs]; ii=0; ft=[]; lt=[]
+        for c in nl: ft.append(float(tm[ii])); lt.append(float(tm[ii+c-1])); ii+=c
+        end=lambda j: (ft[j+1] if ft[j+1]-lt[j]<=G['hold'] else lt[j]+0.06) if j+1<len(gs) else lt[j]+0.06
+        if side=='tail': t=[(g,max(ft[j+1],lo),min(end(j+1),hi,ft[j+1]+max(2.5,1.0+0.3*nl[j+1]))) for j,g in enumerate(new)]; dn=(donor['start'],min(donor['end'],ft[1]))
+        else: t=[(g,max(ft[j],lo),min(end(j),ft[j]+max(2.5,1.0+0.3*nl[j]))) for j,g in enumerate(new)]; dn=(max(donor['start'],ft[-1]),donor['end'])
+        if dn[1]-dn[0]<0.08: return None
+        # the run ends where a word has no room (< min_word s) or where two new words are more than ext_gap s apart: only the words before that point (after it, for the head) are candidates
+        ok=[(e_-s_>=G['min_word']) for _,s_,e_ in t]; gapok=[True]+[(b_[1]-a_[2]<=G['ext_gap']) for a_,b_ in zip(t,t[1:])]
+        if side=='tail':
+            q=next((q for q in range(len(t)) if not (ok[q] and gapok[q])),len(t)); t=t[:q]
+        else:
+            q=next((q for q in range(len(t)-1,-1,-1) if not (ok[q] and (q==len(t)-1 or gapok[q+1]))),-1); t=t[q+1:]
+        if not t: return None
+        if vf_units:          # the first new word (next to the neighbour) must stand in voiced sound (a pause there = the recitation stopped), the far end of the run is trimmed to voiced sound
+            near=t[0] if side=='tail' else t[-1]
+            if silent(near[1],near[2]): return None
+            t=trim_silent(t,side)
+            if not t: return None
+        if (t[0][1]-donor['end'] if side=='tail' else donor['start']-t[-1][2])>G['ext_first']: return None
+        n=len(t); zs_=[]
+        for k in range(1,n+1):          # the prefix (tail) / suffix (head) that its own sound supports best
+            part=t[:k] if side=='tail' else t[n-k:]; gk=[g for g,_,_ in part]
+            if nlet(gk)<2: continue
+            if nlet(gk)>=4 and nlet(gk)/(part[-1][2]-part[0][1])>G['max_rate']: continue
+            z=use_z(L,part[0][1],part[-1][2],gk)
+            zs_.append((z,part))
+        if not zs_: return None
+        zmax=max(z for z,_ in zs_); tol=max(0.5,0.05*abs(zmax))
+        z,part=[(z_,p_) for z_,p_ in zs_ if z_>=zmax-tol][-1]          # the longest run whose z is within a tolerance of the best (the words that nobody recited lower it by 2 and more each)
+        if z<gate: return None
+        if zp(L,dn[0],dn[1],[donor['g']])<zp(L,donor['start'],donor['end'],[donor['g']])-G['donor_drop']: return None
+        return z,part,dn
+    def ext_cand(a,side):
+        """the candidates, each laid on its own (unspoken words in front of the true ones push them out of place): the words that finish the verse, the same and the next verse, ... (before the chain: the words from the verse's
+        start up to the word, the same and the previous verse, ...), at most ext_verses verses and ext_words words"""
+        s_,ay,wi=WORDS[a['g']]; verses=Q[str(s_)]['verses']; nv=len(verses); out_=[]
+        for q in range(0,G['ext_verses']+1):
+            if side=='tail':
+                v=ay+q
+                if v>nv: break
+                last=VERSE_START[(s_,v)]+len(verses[v-1]['words'])-1; c=list(range(a['g']+1,min(last,a['g']+G['ext_words'])+1))
+            else:
+                v=ay-q
+                if v<1: break
+                c=list(range(max(VERSE_START[(s_,v)],a['g']-G['ext_words']),a['g']))
+            c=[g for g in c if WORDS[g][0]==s_]
+            if c and (not out_ or c!=out_[-1]): out_.append(c)
+        return out_
+    ext_done=set(); failing=bool(an.get('failing'))
+    for _round in range(2):
+        for side in (('tail','head') if vf_units else ()):
+            allw=sorted(cur,key=lambda w:w['start']); pos={id(w):q for q,w in enumerate(allw)}; realw=[w for w in allw if WORDS[w['g']][0]>0]
+            for a in realw:
+                if (side,id(a)) in ext_done: continue
+                idx=pos[id(a)]
+                if side=='tail':
+                    nx=allw[idx+1] if idx+1<len(allw) else None
+                    if nx is not None and WORDS[nx['g']][0]==WORDS[a['g']][0] and nx['g']>a['g']+1 and nx['start']>=a['start']: continue          # a hole (above), not an edge
+                    if nx is not None and nx['g']==a['g']+1: continue          # the text goes on there (whatever the time between): a repeat or a held pause, not a missing continuation
+                    lo=a['start']; hi=min((nx['start'] if nx is not None else an.get('dur',a['end'])),a['end']+G['ext_window']); free_lo,free_hi=a['end'],hi
+                else:
+                    pv_=allw[idx-1] if idx>0 else None
+                    if pv_ is not None and WORDS[pv_['g']][0]==WORDS[a['g']][0] and pv_['g']<a['g']-1 and pv_['end']<=a['end']: continue
+                    if pv_ is not None and pv_['g']==a['g']-1: continue
+                    lo=max((pv_['end'] if pv_ is not None else 0.0),a['start']-G['ext_window']); hi=a['end']; free_lo,free_hi=lo,a['start']
+                if free_hi-free_lo<G['ext_free'] or sum(max(0.0,min(b,free_hi)-max(x,free_lo)) for x,b in vf_units)<G['ext_free']: continue
+                cands=[]
+                for cand in ext_cand(a,side):
+                    cap=int(G['max_rate']*(free_hi-free_lo)); keep=[]; tot=0
+                    for g_ in (cand if side=='tail' else cand[::-1]):          # no more letters than the free stretch can hold at max_rate (an alignment of more letters than frames is impossible)
+                        if tot+nlet([g_])>cap: break
+                        keep.append(g_); tot+=nlet([g_])
+                    cand=keep if side=='tail' else keep[::-1]
+                    inwin={w['g'] for w in cur if lo-0.05<=w['start']<=hi+0.05}
+                    cand=cand[:next((q for q,g in enumerate(cand) if g in inwin),len(cand))] if side=='tail' else cand[next((q+1 for q in range(len(cand)-1,-1,-1) if cand[q] in inwin),0):]          # a word that is already there is not added again
+                    if cand: cands.append(cand)
+                if not cands: continue
+                def pick(L,gate,use_z):
+                    rs=[r for r in (ext_place(L,a,c,side,lo,hi,gate,use_z) for c in cands) if r is not None]
+                    if not rs: return None
+                    zb=max(r[0] for r in rs); return max([r for r in rs if r[0]>=zb-max(0.5,0.05*abs(zb))],key=lambda r:len(r[1]))          # the one with most words of those within a tolerance of the best
+                r_=pick((lp,0.0),G['ext_z'],zext); used='main/fc'
+                if r_ is None and ear3 is not None and failing and hi-lo<G['max_span3']:
+                    r3=ear3(lo,hi)
+                    if r3 is not None and r3[0] is not None: r_=pick(r3,G['ext_z3'],zp); used='ear3'
+                if r_:
+                    z_,part,dn_=r_
+                    if side=='tail': a['end']=round(dn_[1],3)
+                    else: a['start']=round(dn_[0],3)
+                    for g,s0,e0 in part: cur.append(dict(g=g,start=round(s0,3),end=round(e0,3),src='L'))
+                    ext_done.add((side,id(a))); diag.append(dict(p='L',unit=(round(part[0][1],2),round(part[-1][2],2)),added=[('extend-'+side,[WORDS[g][:3] for g,_,_ in part])],removed=[],whisper='',z=round(float(z_),1),ear=used))
+                    allw=sorted(cur,key=lambda w:w['start']); pos={id(w):q for q,w in enumerate(allw)}
+    if _os.environ.get('QURAN_TRACE'): an['L_rows']=rows
+    return sorted(cur,key=lambda w:w['start'])
 def relabel_orphans(words):
     """An ORPHAN is a decoded word that continues neither of its time-neighbours in the text (the word before it is not its text predecessor, the word after it is not its text successor).  Its sound is often the same letters
     as the word that WOULD continue a neighbour: the text predecessor of the next word, or the text successor of the previous one ('al-qari3a' decoded as the second word of 101:2 and followed by 101:2:1 'ma' - it is
@@ -1798,13 +2088,67 @@ def relabel_orphans(words):
         if (p_ is not None and w['g']==p_['g']+1 and w['start']-p_['end']<=ORPHAN_GAP) or (n_ is not None and n_['g']==w['g']+1 and n_['start']-w['end']<=ORPHAN_GAP): continue
         for cand,near in (((n_['g']-1) if n_ is not None else None,n_ is not None and n_['start']-w['end']<=ORPHAN_GAP),((p_['g']+1) if p_ is not None else None,p_ is not None and w['start']-p_['end']<=ORPHAN_GAP)):
             if cand is not None and near and 0<=cand<len(WORDS) and cand!=w['g'] and WORDS[cand][0]>0 and PB.word_letters(cand).tobytes()==PB.word_letters(w['g']).tobytes(): w['g']=cand; break
+def relabel_chains(words,gap=None):
+    """TWIN PHRASES.  A chain of consecutive Quran words whose letters are the same as the words that lead up to the NEXT word in time ('ya ayyuha alladhina amanu anfiqu' opens 2:254 and 2:267; the next word, 'mimma' or 'min',
+    says which) takes the label that makes it continue that word: the decoder cannot tell two readings of the same letters apart, the text can.  Only a whole chain of one verse that is followed within `gap` s by a word that
+    does not continue it, and only when every word of the chain has the same letters under the new label (so a chain that really is what it says is never touched)."""
+    gap=ORPHAN_GAP if gap is None else gap
+    real=sorted([w for w in words if WORDS[w['g']][0]>0],key=lambda w:w['start']); n=0
+    for i in range(len(real)-1):
+        x,y=real[i],real[i+1]
+        if y['g']==x['g']+1 or y['start']<x['start'] or y['start']-x['end']>gap: continue
+        j=i
+        while j>0 and real[j]['g']==real[j-1]['g']+1 and WORDS[real[j-1]['g']][:2]==WORDS[x['g']][:2]: j-=1
+        if j>0 and real[j]['g']==real[j-1]['g']+1: continue          # the chain goes on into another verse: no whole-chain move
+        chain=real[j:i+1]; new=[y['g']-(i-m+1) for m in range(j,i+1)]
+        if any(c<0 or WORDS[c][0]!=WORDS[y['g']][0] or WORDS[c][:2]==WORDS[w['g']][:2] for c,w in zip(new,chain)): continue          # a twin phrase lies in ANOTHER verse: a label inside the same verse is a different word, not a twin
+        if len(chain)<2 and len(PB.letters_of([w['g'] for w in chain]))<8: continue
+        same=[PB.word_letters(c).tobytes()==PB.word_letters(w['g']).tobytes() for c,w in zip(new,chain)]
+        if all(same): pass
+        elif len(chain)>=3 and all(same[:-1]): chain,new=chain[:-1],new[:-1]          # the last word of the chain is read differently ('min' for 'mimma'): it stays a stray and the continuity pass (L) weighs it against the word the text puts there
+        else: continue
+        for c,w in zip(new,chain): w['g']=c
+        n+=1
+    return n
 # ---------------------------------------------------------------- entry point
-def repair(an,k,passes=None,wav=None):
+def _last_passes(an,lp,words,diag,k,wav,P,T):
+    """the passes that complete what the sound holds, after every pass that removes words: the time a pass-U word took from its neighbour returns (give_back), a run no sound supports where it stands is laid where the sound
+    is (J), the words between two words of one surah and at the edges of a chain are put back (L)"""
+    words=give_back(words); T('GB',words)
+    if P['J']: words=pass_J(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('J',words)
+    if P['L']: words=pass_L(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('L',words)
+    return words
+def _tail(an,words,diag,TR,T):
+    words=clamp_pauses(words,an['vf']); T('clamp',words)        # invariant must also hold for words added by the passes (interpolated/probed)
+    if TR is not None: an['trace']=TR
+    spans=regroup(words)
+    # a decoded single word that lasts <80 ms and is not part of a chain is a decoder artefact, not recitation
+    # (a stub is judged by its LETTERS - less than T_STUB frac x per_letter seconds each, as in pass T - not only by an absolute 80 ms: 'alayhim' of another surah, 5 letters in 0.12 s after the pause clamp)
+    def _isostub(sp):
+        if len(sp['words'])!=1 or sp.get('formula'): return False
+        w=sp['words'][0]; d=w['end']-w['start']; nl=len(PB.word_letters(w['g'])) if WORDS[w['g']][0]>0 else 0
+        return d<ISO_MIN or (nl>=T_STUB['min_letters'] and d<T_STUB['frac']*T_STUB['per_letter']*nl)      # ISO_MIN: of the 28 isolated single words of the 101 outputs the two artefacts last 0.12 and 0.14 s, the next real one 0.36 s
+    spans=[sp for sp in spans if not _isostub(sp)]
+    an['spans']=convert_basmala(spans); an['diag']=diag
+    return an
+def finish_repair(an,k,passes=None,wav=None):
+    """the last passes (see _last_passes) on the analysis that `repair(..., finish=False)` left: run once, on the final analysis of a recording"""
+    pre=an.pop('_pre',None)
+    if pre is None: return an
+    P=dict(PASSES); P.update(passes or {}); TR=pre['TR']; lp=an['lpq'] if 'lpq' in an else np.load(f'/home/ubuntu/quran_exp/engine1-fork/work/ctc/{k}.npy').astype(np.float32)
+    def T(name,w):
+        if TR is not None: TR.append((name,sorted((x['g'],round(x['start'],2),round(x['end'],2),x.get('src','q')) for x in w)))
+    words=_last_passes(an,lp,pre['words'],pre['diag'],k,wav or an.get('wav'),P,T)
+    return _tail(an,words,pre['diag'],TR,T)
+def repair(an,k,passes=None,wav=None,finish=True):
+    """decode words -> the repair passes -> spans.  finish=False stops before the passes that complete what the sound holds (give_back, J, L): their input is kept in an['_pre'] and `finish_repair` runs them on the FINAL
+    analysis, so that they never change what the second analysis pass of analyze_full sees (the first result decides whether and where it runs)"""
     P=dict(PASSES); P.update(passes or {})
     lp=an['lpq'] if 'lpq' in an else np.load(f'/home/ubuntu/quran_exp/engine1-fork/work/ctc/{k}.npy').astype(np.float32)
     diag=[]; words=cap_holds(clamp_pauses(flat(an),an['vf']))
     import twins as _TW; _TW.relabel(sorted(words,key=lambda w:w['start']))          # a verse that occurs twice is labelled by its neighbours BEFORE the passes use its context (pass C looks for the letter opening of the verse it sees: 39:1 has none, the same text as 45:2 has 'Ha-Mim'); the output stage does the same
     relabel_orphans(words)
+    relabel_chains(words)
     TR=[] if os.environ.get('QURAN_TRACE') else None                      # opt-in: word list after every pass (stability analysis: where does a perturbed run first diverge?)
     def T(name,w):
         if TR is not None: TR.append((name,sorted((x['g'],round(x['start'],2),round(x['end'],2),x.get('src','q')) for x in w)))
@@ -1832,15 +2176,6 @@ def repair(an,k,passes=None,wav=None):
     if _os.environ.get('QURAN_PASS_M','1')=='1': words=pass_M(an,lp,words,diag); T('M',words)      # one word or two: every adjacent same-word pair needs the acoustic model's likelihood of TWO occurrences
     if _os.environ.get('QURAN_PASS_T','1')=='1': words=pass_T(an,lp,words,diag,k); T('T',words)      # stubs get their own sound
     words=pass_N(an,lp,words,diag); T('N',words)      # two words of different verses never share one sound
-    words=clamp_pauses(words,an['vf']); T('clamp',words)        # invariant must also hold for words added by the passes (interpolated/probed)
-    if TR is not None: an['trace']=TR
-    spans=regroup(words)
-    # a decoded single word that lasts <80 ms and is not part of a chain is a decoder artefact, not recitation
-    # (a stub is judged by its LETTERS - less than T_STUB frac x per_letter seconds each, as in pass T - not only by an absolute 80 ms: 'alayhim' of another surah, 5 letters in 0.12 s after the pause clamp)
-    def _isostub(sp):
-        if len(sp['words'])!=1 or sp.get('formula'): return False
-        w=sp['words'][0]; d=w['end']-w['start']; nl=len(PB.word_letters(w['g'])) if WORDS[w['g']][0]>0 else 0
-        return d<ISO_MIN or (nl>=T_STUB['min_letters'] and d<T_STUB['frac']*T_STUB['per_letter']*nl)      # ISO_MIN: of the 28 isolated single words of the 101 outputs the two artefacts last 0.12 and 0.14 s, the next real one 0.36 s
-    spans=[sp for sp in spans if not _isostub(sp)]
-    an['spans']=convert_basmala(spans); an['diag']=diag
-    return an
+    an['_pre']=dict(words=[dict(w) for w in words],diag=diag,TR=TR)          # the input of finish_repair
+    if finish: words=_last_passes(an,lp,words,diag,k,wav,P,T)
+    return _tail(an,words,diag,TR,T)

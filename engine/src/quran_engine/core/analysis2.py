@@ -439,7 +439,8 @@ def _enhance_fill(an0,k,lp,wav,feats,pv,cache):
     # two ways a recording is seen to be failing: much of its sound has no decoded word near it, or the verses it IS found in are far from complete (a recitation says every word of its verses: with a surah in hand, one word in eight
     # of the verses between the first and the last decoded one missing is recognition failing, not the reciter skipping; measured first-pass values: the three noisy QAB recordings that gain from the fallback 0.72 - 0.85, a held recitation 0.87, a very noisy own video 0.90, clean recordings 1.0)
     complete=_completeness(ws0,vf,pv)
-    if not ((un>=ENH_MIN_UNEXPLAINED_S and un>=ENH_UNEXPLAINED_FRAC*sound) or complete<ENH_COMPLETE): return an0
+    an0['failing']=bool((un>=ENH_MIN_UNEXPLAINED_S and un>=ENH_UNEXPLAINED_FRAC*sound) or complete<ENH_COMPLETE)          # a recording the first decode is seen to fail on: the third ear may be asked for edges as well (pass L)
+    if not an0['failing']: return an0
     if 'enh' not in cache:
         import quran_timeline as QT,enhance as EN
         x,sr=sf.read(wav,dtype='float32'); y=EN.enhance(x if x.ndim==1 else x.mean(1)); kE=k+'_enh'
@@ -486,6 +487,20 @@ def _ear(k,lp,wav):
             except Exception as e: st['lp']=None; sys.stderr.write(f'second ear failed ({type(e).__name__}: {str(e)[:120]}): one ear\n')
         return st['lp']
     return get
+EAR3_BUDGET_S=240.0          # seconds of audio the third ear may be asked for per recording (about one second of CPU per second asked): a recording that needs more is too far gone for it to settle
+_EAR3_USED={}          # audio key -> seconds asked so far (the first and the second decode of one recording share the budget)
+def _ear3(k,wav):
+    """the third ear (ear3.py) as a getter of one stretch's posteriors, or None when its files / the audio file are absent; a failure is logged once and the ear is off for this recording; the stretches asked for are limited to
+    EAR3_BUDGET_S seconds in all (the model costs about one second per second and 2.4 GB while it is loaded)"""
+    import ear3 as E3
+    if not wav or not E3.available(): return None
+    st={'dead':False}
+    def get(t0,t1):
+        if st['dead'] or _EAR3_USED.get(k,0.0)+(t1-t0)>EAR3_BUDGET_S: return None
+        _EAR3_USED[k]=_EAR3_USED.get(k,0.0)+(t1-t0)+2.0
+        try: return E3.logprobs(k,wav,t0,t1)
+        except Exception as e: st['dead']=True; sys.stderr.write(f'third ear failed ({type(e).__name__}: {str(e)[:120]}): two ears\n'); return None
+    return get
 def decode_pass(k,lp,wav,feats,extra=None,pv=None):
     """ONE decode of the whole audio: the verses nominated from what is heard (+ `extra`), then the CONTEXT PRIOR: a recitation is a passage of one surah, so the verses of the dominant surah are decoded again
     and compared / spotted where the first decode is weak (surah_prior_verses, arbitrate_prior, spot_prior).  `pv` = the prior of an earlier pass over the same audio (the surah is a property of the recording, not of
@@ -493,27 +508,33 @@ def decode_pass(k,lp,wav,feats,extra=None,pv=None):
     an0=analyze2(k,lp=lp,wav=wav,feats=feats,extra=extra)
     pv=pv or surah_prior_verses(an0,len(lp)*0.02)          # a poor first decode (noise) may show no dominant surah that the second, Whisper-nominated decode does show: the surah is decided again until one is found
     ear=_ear(k,lp,wav); an0['ear']=ear          # the second ear, asked only when the first does not settle a test
+    ear3=_ear3(k,wav); an0['ear3']=ear3          # the third ear (a stretch at a time): only pass L asks it, for words the text structure already makes likely
     if pv:
         an1=analyze2(k,lp=lp,wav=wav,feats=feats,only_verses=pv)
         if an1['spans']: an0=arbitrate_prior(an0,an1,lp,pv,ear); an0['verses']=sorted(set(an0['verses'])|set(pv))
-        an0=spot_prior(an0,lp,pv,ear); an0['ear']=ear
+        an0=spot_prior(an0,lp,pv,ear); an0['ear']=ear; an0['ear3']=ear3
     return an0,pv
 def analyze_full(k,lp,wav,feats=None,second_pass=True,extra=None):
     """production entry: decode + repair, then (if sound remains unexplained) nominate verses with Whisper and decode once more.  The second decode REPLACES the first, so it carries the first one's context prior: without
     it a real noisy recording lost 6 of its 10 verses to a second decode nominated from Whisper's wrong readings (F1 0.455 -> 0.245)"""
     import repair as RP
     feats=feats or AV.audio_feats(k,wav)
-    cache={}; an0,pv=decode_pass(k,lp,wav,feats,extra); an0=enhance_fill(an0,k,lp,wav,feats,pv,cache); an=RP.repair(an0,k,wav=wav)
+    cache={}; an0,pv=decode_pass(k,lp,wav,feats,extra); an0=enhance_fill(an0,k,lp,wav,feats,pv,cache); an=RP.repair(an0,k,wav=wav,finish=False)          # (the passes that complete what the sound holds run ONCE, on the final analysis: they must not change what decides the second pass)
     if second_pass:
         first=[dict(words=[dict(start=sp['words'][0]['start'],end=sp['words'][-1]['end'])]) for sp in an['spans']]
         reg=AV.unexplained_regions(an['lpq'],first)
         if reg:
             ex=AV.whisper_verses(k,reg,wav)
             if ex and not set(ex)<=set(an['verses']):
-                an2,pv2=decode_pass(k,lp,wav,feats,ex,pv); an=RP.repair(enhance_fill(an2,k,lp,wav,feats,pv2,cache),k,wav=wav)
+                an2,pv2=decode_pass(k,lp,wav,feats,ex,pv); an=RP.repair(enhance_fill(an2,k,lp,wav,feats,pv2,cache),k,wav=wav,finish=False)
+    an=RP.finish_repair(an,k,wav=wav)
     an['spans']=rescue_spans(an)          # recall rescue for slow / held recitation
     if 'lpq' in an: an['pnb']=(1-np.exp(an['lpq'][:,0])).astype(np.float16)       # 'a letter is emitted' probability per 20 ms frame (held-tail detection, caption builder)
-    an.pop('lpq',None); an.pop('lpraw',None); an.pop('ear',None); an['wav']=wav; return an
+    an.pop('lpq',None); an.pop('lpraw',None); an.pop('ear',None); an.pop('ear3',None); an['wav']=wav; _EAR3_USED.pop(k,None)
+    try:
+        import ear3 as E3; E3.release()          # the 2.4 GB of the third ear go back before the next recording of a persistent worker
+    except Exception: pass
+    return an
 
 def analyze_prod(k,lp=None,wav=None,feats=None,extra=None):
     """production path (no v1 information).  1) decode; 2) every sound unit that NO decoded word touches (>=1 s) is transcribed by Whisper and its

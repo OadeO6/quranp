@@ -179,6 +179,25 @@ def _audit_sound(an,out):
     if not out and sound>=SOUND_MIN_S: w.append(dict(code='no_recitation_found',message=f'{sound:.0f} s of sound but no recitation was recognised: speech, noise or music, or a recitation too reverberant / noisy to recognise'))
     elif out and un>=UNEXPLAINED_WARN_S and un>=UNEXPLAINED_WARN_FRAC*sound: w.append(dict(code='mostly_unexplained',message=f'{un:.0f} s of {sound:.0f} s of sound are not captioned: speech between recitations, or recitation the engine could not recognise'))
     return dict(sound_seconds=r2(sound),unexplained_sound_seconds=r2(un),warnings=w)
+def _audit_continuity(an,out):
+    """WHAT THE CAPTIONS SKIP INSIDE A RECITATION.  A reciter does not leave words out of a verse, so two captions that follow each other in time and in the text of one surah with Quran words missing between them mean that
+    the engine lost the words (pass L puts back every word the sound holds; what is left here is what it could not place) or that the reciter really jumped.  Each such place is a warning `words_missing` with the surah, ayah
+    and word numbers, the stretch between the two captions and `voiced_s`, the seconds of voiced sound inside it (>= 0.3 s per missing word: the words were probably recited; less: probably skipped), so that a consumer shows or
+    checks the verse instead of trusting a caption list with a silent hole (the translation of the missing words is not shown by any caption)."""
+    vf=an.get('vf'); res=[]
+    vs=[d for d in out if d.get('type')=='verse' and d.get('words')]
+    def span(d):
+        parts=[(d['surah'],d['ayah'],d['word_range'])]+[(c['surah'],c['ayah'],c['word_range']) for c in d.get('continues',[])]
+        return VERSE_START[(parts[0][0],parts[0][1])]+parts[0][2][0]-1, VERSE_START[(parts[-1][0],parts[-1][1])]+parts[-1][2][1]-1
+    for x,y in zip(vs,vs[1:]):
+        gx=span(x)[1]; gy=span(y)[0]
+        if not 2<=gy-gx<=41 or WORDS[gx][0]!=WORDS[gy][0] or y['words'][0][0]<x['words'][0][0]: continue
+        t0=x['words'][-1][1]; t1=y['words'][0][0]; miss=list(range(gx+1,gy)); voiced=0.0
+        if vf is not None and t1>t0+0.25: voiced=sum(max(0.0,min(b,t1)-max(a,t0+0.25)) for a,b in vf.units(0.25))          # (the first quarter second after the last word is its own held tail)
+        first=WORDS[miss[0]]; last=WORDS[miss[-1]]
+        res.append(dict(code='words_missing',message=f'{len(miss)} word(s) of the text ({first[0]}:{first[1]}:{first[2]} .. {last[0]}:{last[1]}:{last[2]}) are not captioned between {t0:.1f} s and {t1:.1f} s; {voiced:.1f} s of voiced sound lies there',
+                        surah=first[0],ayah=first[1],missing=[list(WORDS[g][:3]) for g in miss[:20]],from_s=r2(t0),to_s=r2(t1),voiced_s=r2(voiced),probably_recited=bool(voiced>=0.3*len(miss))))
+    return res
 def build(k,an,ranges,duration=None,video_name=None,translations=None,sentences=False):
     """translations: ids of the sources to show (a list or a comma string; default env QURAN_TRANSLATION / Sahih International); the first is the PRIMARY one: its text is `en` of every segment, the others
     (and the primary) are in `tr` {id: text} when more than one is asked for.  The segmentation never depends on them."""
@@ -267,7 +286,7 @@ def build(k,an,ranges,duration=None,video_name=None,translations=None,sentences=
     summary=dict(duration=r2(dur),recitation_seconds=r2(tot),recitation_percent=r2(100*tot/dur) if dur else 0,
         segments=len(out),surahs=surahs,verses=verses,repeated_segments=sum(1 for d in out if d.get('repeat')),
         has_basmala=any(d['type']=='basmala' for d in out),has_istiadha=any(d['type']=='istiadha' for d in out))
-    summary.update(_audit_sound(an,out))
+    summary.update(_audit_sound(an,out)); summary['warnings']=summary.get('warnings',[])+_audit_continuity(an,out)
     J=dict(schema='quran-translation-timeline/1',input=dict(file=video_name or k,duration=r2(dur)),translation=TRN.get(tids[0]).meta(),summary=summary,segments=out)
     if len(tids)>1: J['translations']=[TRN.get(t_).meta() for t_ in tids]
     if sentences: J['translation_mode']='sentence'          # absent = one piece per caption (the default)
