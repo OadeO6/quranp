@@ -1,7 +1,7 @@
 """Map a CTC transcript (list of recognized words) to Quran spans: windowed seed voting + Viterbi chain (handles repeats/jumps/non-Quran)."""
 import sys,collections,numpy as np
 sys.path.insert(0,'/home/ubuntu/quran_exp/engine1-fork/tools')
-from qtext import SK,WORDS,skel
+from qtext import SK,WORDS,skel,skel_idx
 # global skeleton char stream of the Quran
 N_Q=77429
 FORMULA={'istiadha':['أعوذ','بالله','من','الشيطان','الرجيم'],'basmala':['بسم','الله','الرحمن','الرحيم']}
@@ -30,6 +30,22 @@ def rec_stream(rwords):
         s=skel(w['text'] if isinstance(w,dict) else w)
         RS+=s; rmap.extend([i]*len(s))
     return RS,np.array(rmap,int)
+def formula_frames(rwords,rmap,a,b,pause=None,gap=1.0):
+    """Frames (start, end) of the letters of the skeleton range a..b of the stream (a formula that detect_formulas found).  The greedy decode writes a word separator only where the model emits one, so a formula often shares a recognized word with the
+    recitation next to it ('al-mursalin|bismi', 'al-rahim|majid'): the frames of the whole word would hide that recitation.  The letters are split where two neighbours are more than `gap` s apart AND `pause(t0, t1)` finds a pause between them (a held
+    syllable is one spike and blanks with the sound going on, the next verse starts after silence); a group of only a few letters (<= 3, or <= a quarter of the match) is what the matcher borrowed from the next verse across a pause and is left out; the bigger groups are the formula (kept whole when a breath splits it).  None when a word's skeleton and its
+    characters do not line up."""
+    pts=[]
+    for si in range(a,b):
+        wi=int(rmap[si]); first=int(np.argmax(rmap==wi)); sk,idx=skel_idx(rwords[wi]['text'])
+        if len(idx)!=int((rmap==wi).sum()): return None
+        ch=rwords[wi]['chars'][idx[si-first]]; pts.append((ch[1],ch[2]))
+    groups=[[pts[0]]]
+    for p0,p1 in zip(pts,pts[1:]):
+        if pause is not None and (p1[0]-p0[1])*0.02>gap and pause(p0[1]*0.02,p1[0]*0.02): groups.append([])
+        groups[-1].append(p1)
+    big=[g for g in groups if len(g)>max(3,0.25*len(pts))] or [max(groups,key=len)]          # a few letters are borrowed from the next verse; a formula split by a breath (bismi-llah | ar-rahman ar-rahim) is kept whole
+    return big[0][0][0],big[-1][-1][1]
 def candidates(RS,W=24,S=8,topk=5,maxhits=400):
     n=len(RS); res=[]
     for r0 in range(0,max(1,n-W+1),S):

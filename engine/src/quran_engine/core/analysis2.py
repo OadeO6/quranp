@@ -91,6 +91,7 @@ def clean2(S,vf,min_anchor=4,adj_words=8,adj_time=4.0):
                     continue
         spans.append(list(ws))
     return spans
+FR_S=0.02          # seconds per CTC frame
 def analyze2(k,lp=None,wav=None,extra=None,feats=None,second_pass=True,verbose=False,only_verses=None):
     lp=(np.load(f'{ROOT}/work/ctc/{k}.npy') if lp is None else lp).astype(np.float32)
     feats=feats or AV.audio_feats(k,wav)
@@ -99,6 +100,10 @@ def analyze2(k,lp=None,wav=None,extra=None,feats=None,second_pass=True,verbose=F
     RS,rmap=R.rec_stream(rw); fspans=[]
     for name,a,b,ratio in R.detect_formulas(RS,rmap):          # formulae (isti'adha/basmala), same as v1
         rw0,rw1=int(rmap[a]),int(rmap[b-1]); f0=max(0,rw[rw0]['f0']-10); f1=min(len(lp),rw[rw1]['f1']+10)
+        cl=R.formula_frames(rw,rmap,a,b,pause=lambda t0,t1: bool(vf.pauses_in(t0,t1,0.45)))          # the mask hides the formula's own letters: a recognized word that fuses the formula with the recitation next to it must not hide that recitation (a misread edge letter of the formula itself, < 0.4 s, stays masked)
+        if cl:
+            if (cl[0]-10-f0)*FR_S>0.4: f0=cl[0]-10
+            if (f1-cl[1]-10)*FR_S>0.4: f1=cl[1]+10
         if lpq is lp: lpq=lp.copy()
         lpq[f0:f1]=-30.0; lpq[f0:f1,0]=0.0
         g0=R.FORM_IDS[name][0]; n=R.FORM_IDS[name][1]

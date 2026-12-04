@@ -56,6 +56,34 @@ def _raw(wav):
         f0=int(round(t/FR2)); f1=f0+len(lp); lo=f0 if j==0 else f0+int(TRIM_S/FR2); hi=f1 if j==len(parts)-1 else f1-int(TRIM_S/FR2); lo=max(lo,0); hi=min(hi,total)
         if hi>lo: full[lo:hi]=lp[lo-f0:hi-f0][:hi-lo]
     return full
+
+_VL=[]
+def _vocab_list():
+    if not _VL: _VL.append(json.load(open(DIR+'/vocab.json')))
+    return _VL[0]
+import re as _re
+_K_YA=_re.compile('(\u0650\u0651?|\u0651\u0650)\u0649')
+_DAG_END=_re.compile('\u0649([\u064b-\u065f]*)\u0670[\u064b-\u065f]*$'); _DAG_MID=_re.compile('\u0649([\u064b-\u065f]*)\u0670(?=[^\u064b-\u065f])')
+def engine_spelling(text):
+    """the second model writes the Uthmani rasm; the engine's passes compare LETTERS with the Quran letter stream, which follows the simple (imla'i) spelling that Whisper writes.  Rules (measured on the 77 429 Quran words: words whose letters equal the stream's 82.5 % -> 95.9 %): wasla alef -> alef; tatweel and the small waw / ya marks dropped; alef maqsura after a kasra -> ya ('fi', 'bihi'); alef maqsura + dagger alef (+ marks) at the end of a word -> alef maqsura, inside a word -> alef; waw + dagger alef and a lone dagger alef -> alef; then hamza-alef -> alef madda (after the dagger rules, so that the result is a fixed point).  Idempotent (the unit cache keeps the model's text with only the wasla rule applied)."""
+    out=[]
+    for w in text.split():
+        w=w.replace('\u0671','\u0627').replace('\u0640','')
+        w=_re.sub('[\u06e5\u06e6]','',w)
+        w=_K_YA.sub(lambda m:m.group(0)[:-1]+'\u064a',w)
+        w=_DAG_END.sub(lambda m:'\u0649'+m.group(1),w); w=_DAG_MID.sub(lambda m:'\u0627'+m.group(1),w)
+        w=w.replace('\u0648\u0670','\u0627').replace('\u0670','\u0627')
+        w=w.replace('\u0621\u064e\u0627','\u0622')
+        out.append(w)
+    return ' '.join(out)
+def read_text(seg):
+    """the second model's own transcript (greedy CTC, Uthmani spelling with the wasla alef written as alef) of ONE short audio stretch (<= 30 s, 16 kHz float32): it reads the short units that Whisper would otherwise be asked about (repair.unit_text)"""
+    sess=_session(); f=_feats(np.asarray(seg,np.float32))[None].astype(np.float32)
+    raw=sess.run(None,{'features':f,'lengths':np.array([f.shape[2]],np.int64)})[0][0]; V=_vocab_list(); blank=len(V); out=[]; prev=-1
+    for i in raw.argmax(1):
+        if i!=prev and i!=blank: out.append(V[i])
+        prev=i
+    return ' '.join(''.join(out).replace('\u0671','\u0627').split())
 def logprobs(k,wav,n20):
     """engine-vocabulary log-probabilities on the 20 ms grid, n20 frames; cached by audio key"""
     f=f'{CACHE}/{k}.npy'

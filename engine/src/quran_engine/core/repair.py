@@ -495,17 +495,49 @@ def pass_W(an,lp,words,diag,k,wav,G=None):
     return sorted(out,key=lambda w:w['start'])
 # ---------------------------------------------------------------- pass U: unit completion (Whisper per sound unit)
 _UCACHE={}
+FC_UNIT_S=8.0          # a unit shorter than this is read by the second model (ear2.read_text), not by Whisper, when the acoustic decode found a word in it and its transcript is dense enough (FC_MIN_RATE); measured: see docs/MODEL_SWAP.md
+_NO_FC=[False]          # set while pass R asks for the unit text: its reading is Whisper's (a flag, not a parameter, so that a replaced `unit_text` keeps its 4-argument signature)
+FC_MIN_RATE=3.0        # letters per second of the unit: the second model drops words of a multi-word unit (QAB raad-mid4 13:18, a 4.7 s unit read as 14 letters: the repair passes lost the held tail of the word before it), so a sparser transcript is not trusted and Whisper reads the unit
+_DECODED={}          # audio id -> sorted (start,end) of the words the ACOUSTIC stages found (decode, prior, spot), set by repair(): the second model reads a unit only where one of them lies
+def _decoded_in(k,a,b,min_ov=0.2):
+    """True when a word found by the acoustic decode overlaps the unit [a,b] by at least min_ov seconds"""
+    return any(min(e,b)-max(st,a)>=min_ov for st,e in _DECODED.get(k,()) if st<b and e>a)
+def _dump_unit_cache(fn,d):
+    """the unit cache is written atomically (a second process that loads the same audio id while this one writes must never see half a file)"""
+    import json as _j,os as _os
+    _os.makedirs(_os.path.dirname(fn),exist_ok=True); tmp=f'{fn}.{_os.getpid()}.tmp'
+    with open(tmp,'w') as fh: _j.dump(d,fh,ensure_ascii=False)
+    _os.replace(tmp,fn)
 def unit_text(k,wav,a,b):
-    """Whisper (beam 1) on ONE sound unit (+-0.3 s); cached in work/whisper_u1/<id>.json under the unit bounds"""
+    """The text of ONE sound unit (+-0.3 s), cached in work/whisper_u1/<id>.json under the unit bounds: Whisper (beam 1), or - for a unit shorter than FC_UNIT_S seconds in which the acoustic decode found a word, when the second model files are present and its transcript has at least FC_MIN_RATE letters per second of the unit - the second model's own transcript (key prefix 'fc:'; same cache file: both depend on the machine).  A sparser transcript means the second model dropped words: Whisper reads the unit."""
     import json as _j,os as _os
     fn=f'{_CROOT}/whisper_u1{_WSFX}/{k}.json'; d=_UCACHE.get(k)
     if d is None: d=_j.load(open(fn)) if _os.path.exists(fn) else {}; _UCACHE[k]=d
     key=f"{a:.2f}-{b:.2f}"
+    if not _NO_FC[0] and (b-a)<FC_UNIT_S and _decoded_in(k,a,b):          # a unit in which the decode found nothing (speech, a supplication that quotes a verse) keeps Whisper's reading, which the passes were tuned on
+        import ear2 as _E2
+        if _E2.available():
+            fk='fc:'+key
+            if fk not in d:
+                import soundfile as sf
+                x,sr=sf.read(wav,dtype='float32'); x=x if x.ndim==1 else x.mean(1); seg=x[int(max(0,a-0.3)*sr):int((b+0.3)*sr)]
+                _t=_t0.time()
+                try: d[fk]=_E2.read_text(seg) if len(seg)>=int(0.4*sr) else ''
+                except Exception as e:          # like the second ear's posteriors: a failure of the second model (memory, onnx runtime) never costs the recording its result - Whisper reads this unit (logged once)
+                    if not WSTAT.get('fc_fail'): import sys as _sys; _sys.stderr.write(f'second model failed to read a unit ({type(e).__name__}: {str(e)[:120]}): Whisper reads it\n')
+                    WSTAT['fc_fail']=WSTAT.get('fc_fail',0)+1; d[fk]=None
+                if d[fk] is not None:
+                    WSTAT['calls_f']=WSTAT.get('calls_f',0)+1; WSTAT['sec_f']=WSTAT.get('sec_f',0.0)+_t0.time()-_t; _dump_unit_cache(fn,d)
+                else: del d[fk]
+            if fk in d:
+                import fuzzy as _FZ
+                txt=_E2.engine_spelling(d[fk])
+                if len(_FZ.letters_of_text(txt.split()))>=FC_MIN_RATE*(b-a): return txt
     if key not in d:
         import soundfile as sf,analyze_video as AV
         x,sr=sf.read(wav,dtype='float32'); seg=x[int(max(0,a-0.3)*sr):int((b+0.3)*sr)]
         _t=_t0.time(); segs,_=AV.whisper_model().transcribe(seg,language='ar',beam_size=1,condition_on_previous_text=False)
-        d[key]=' '.join(sg.text for sg in segs); WSTAT['calls']+=1; WSTAT['calls_u']+=1; WSTAT['sec']+=_t0.time()-_t; WSTAT['audio']+=len(seg)/sr; _os.makedirs(_os.path.dirname(fn),exist_ok=True); _j.dump(d,open(fn,'w'),ensure_ascii=False)
+        d[key]=' '.join(sg.text for sg in segs); WSTAT['calls']+=1; WSTAT['calls_u']+=1; WSTAT['sec']+=_t0.time()-_t; WSTAT['audio']+=len(seg)/sr; _dump_unit_cache(fn,d)
     return d[key]
 def pass_S(an,words,diag,k,wav,min_dur=1.0,min_side=0.25,ratio=0.7):
     """Split a long word that is sung twice across a pause.  The decoder joins the end of one pass and the start of the next into ONE long word
@@ -590,8 +622,7 @@ def pass_R(an,lp,words,diag,k,wav,G=None,dry=False):
         if u1-u0<G['min_unit']: continue
         ins=[w for w in real() if w['start']<u1-0.05 and w['end']>u0+0.05]
         if not ins: continue
-        txt=unit_text(k,wav,u0,u1); q=[int(t) for t in FZ.letters_of_text(txt.split())]
-        if len(q)<6: continue
+        txt=None
         for side in ('head','tail'):
             seq=ins if side=='head' else ins[::-1]; w=seq[0]; room=(w['start']-u0) if side=='head' else (u1-w['end'])
             if room<G['min_room']: continue
@@ -599,6 +630,12 @@ def pass_R(an,lp,words,diag,k,wav,G=None,dry=False):
             if g<0 or g>=len(WORDS) or WORDS[g][0]!=WORDS[w['g']][0] or any(x['g']==g and x['start']<u1 and x['end']>u0 for x in ins): continue
             wl=[int(t) for t in PB.word_letters(g)]
             if len(wl)<3: continue
+            if txt is None:          # WHISPER's reading of the unit, only for a unit with a room to recover: this pass is built on what Whisper hears GARBLED (the second model's fuller transcript completes the clause and a room would be filled with one word where pass H places several), and its call is not paid for units without a room
+                _NO_FC[0]=True
+                try: txt=unit_text(k,wav,u0,u1)
+                finally: _NO_FC[0]=False
+                q=[int(t) for t in FZ.letters_of_text(txt.split())]
+            if len(q)<6: continue
             skipped=0; p=None
             for x in seq[:4]:                                   # first following word with >=3 letters locates the matched part in the Whisper letters
                 xl=[int(t) for t in PB.word_letters(x['g'])]
@@ -659,15 +696,87 @@ def pass_K(an,lp,words,diag,k,wav,G=None,dry=False):
                 i=out.index(a)+1+len(new)-0; continue
         i=j if j>i else i+1
     return rows if dry else sorted(out,key=lambda x:x['start'])
-U_GATE=dict(min_hits=8,min_frac=0.5,strong_hits=12,strong_frac=0.4,maxhead=4,maxtail=3,min_room=0.12,word_dur=0.6,min_unit=1.0,dup_gap=float(_os.environ.get('QURAN_DUP_GAP','0.45')))
+U_GATE=dict(min_hits=8,min_frac=0.5,strong_hits=12,strong_frac=0.4,maxhead=4,maxtail=3,min_room=0.12,word_dur=0.6,orphan_gap=1.2,min_unit=1.0,probe_z=1.5,max_rate=14.0,pad=0.1,hold=0.6,one_letter_p=0.3,donor_drop=1.0,edge_touch=0.15,edge_room=0.12,edge_word=0.6,dup_gap=float(_os.environ.get('QURAN_DUP_GAP','0.45')))
 def pass_U(an,lp,words,diag,k,wav,G=None):
     """Unit completion.  Every sound unit is transcribed on its own; the text is mapped to a Quran run next to the words decoded in the unit.
     * a run that continues BEFORE the first decoded word / AFTER the last one gives the missing head / tail words (the pattern: a clause sung at
       the end of one pass and again at the start of the next, where each pass lost its edge word);
     * words in the unit that were added by other passes (not decoded) but lie outside the run are removed (overshoot).
-    Head/tail words need sound room (>=0.12 s each) inside the unit; at most maxhead/maxtail words."""
-    import fuzzy as FZ
+    The added words are PLACED by a CTC letter alignment together with the decoded neighbour (`joint`), and are kept only when their own letters are found in the sound they get; at most maxhead/maxtail words."""
+    import fuzzy as FZ,probe as PB
     G=G or U_GATE; vf=an['vf']; out=list(words); dur=an['dur']
+    why=[]          # why the last joint() failed: 'weak' = the letter evidence / alignment did not settle it (the glued placement may still stand), 'other' = it is impossible (a neighbour that loses its sound, no time)
+    def joint(side,new,donor,t_lo,t_hi,padded=True):
+        """Where the words that the transcript adds at the edge of a unit really are.  The decoded neighbour (`donor`: the first / last decoded word of the run) and the new words are laid over the unit's sound TOGETHER by a monotone CTC
+        letter alignment (window t_lo..t_hi: the unit's start .. the donor's end, or the donor's start .. the unit's end): a held or stretched neighbour gives up the time its own letters do not use, while a word that the transcript knows
+        from a fragment at the edge of the NEXT unit, or a word repeated after a pause, finds no letters here.  Word times follow the letters (start = its first letter, end = its last letter + 0.06 s, never past the next word's start).
+        Accepted when the new words alone are found in their aligned span (z >= probe_z against random Quran letter strings, like pass R's gate; a single letter: its posterior >= one_letter_p), the decoded neighbour keeps its own evidence (its z in the new span is at most donor_drop below its z in the old one), and a group of 4 or more letters is spoken at a human rate (<= max_rate letters / s: a word squeezed into a
+        fraction of a second is not there; a held word may leave a long gap before the next).  Returns ([(g,start,end)] of the new words, (start,end) of the donor) or None."""
+        why[:]=['other']; gs=new+[donor['g']] if side=='head' else [donor['g']]+new
+        r=PB.probe(lp,t_lo-(G['pad'] if side=='head' and padded else 0.0),t_hi+(G['pad'] if side=='tail' and padded else 0.0),gs,m=40); tm=r['times']          # the unit's edge comes from the energy: a letter's spike may lie a few frames outside it
+        if len(tm)!=r['n']: return None
+        nl=[len(PB.letters_of([g])) for g in gs]; i=0; ft=[]; lt=[]
+        for c in nl: ft.append(float(tm[i])); lt.append(float(tm[i+c-1])); i+=c
+        end=lambda j: (ft[j+1] if ft[j+1]-lt[j]<=G['hold'] else lt[j]+0.06) if j+1<len(gs) else lt[j]+0.06          # a word ends where the next one starts (a held syllable belongs to the word it is held in) unless a real gap of > hold s lies between: then 0.06 s after its last letter
+        if side=='head': t=[(g,ft[j],end(j)) for j,g in enumerate(new)]; dn=(ft[-1],donor['end'])
+        else: t=[(g,ft[j+1],min(t_hi,end(j+1))) for j,g in enumerate(new)]; dn=(donor['start'],min(donor['end'],ft[1]) if donor['end']>donor['start'] else end(0))          # the decoded neighbour keeps its held end up to the start of the next word
+        nn,nd=len(PB.letters_of(new)),len(PB.letters_of([donor['g']]))
+        if dn[1]-dn[0]<=0 or any(e_<=s_ for _,s_,e_ in t): return None          # (a letter found in the pad beyond the unit's end leaves a word without time)
+        if (nd>=4 and nd/(dn[1]-dn[0])>G['max_rate']) or (nn>=4 and nn/(t[-1][2]-t[0][1])>G['max_rate']): return None          # (the span of a word of 2-3 letters is the 0.1 s between two spikes: no rate to test)
+        if nn<2:          # one letter ('Sad', 'Qaf', 'Nun'): no likelihood ratio, the letter's own posterior at its aligned frame must be clear
+            fr=int(round(t[0][1]/0.02))
+            if float(np.exp(lp[max(0,fr-1):fr+2,int(PB.letters_of(new)[0])].max()))<G['one_letter_p']: why[:]=['weak']; return None
+        elif PB.probe(lp,t[0][1],t[-1][2],new,m=40)['z']<G['probe_z']: why[:]=['weak']; return None
+        if PB.probe(lp,dn[0],dn[1],[donor['g']],m=20)['z']<PB.probe(lp,donor['start'],donor['end'],[donor['g']],m=20)['z']-G['donor_drop']: return None          # the neighbour must keep its own sound
+        return t,dn
+    def glue(side,new,donor,u0,u1):
+        """The words sit in the room between the unit's edge and the decoded neighbour, one after the other from the neighbour outwards (at most word_dur s each; a neighbour with no room gives up to 45 % of its time).  No letter evidence: for a candidate that
+        the transcript vouches for and the alignment cannot confirm in degraded sound (noise, reverberation, a slowed recitation: the weak z is the sound, not the word).  Not for a group of 4+ letters squeezed into the room (> max_rate letters / s).
+        Returns ([(g,start,end)], (start,end) of the neighbour) or None."""
+        room=(donor['start']-u0) if side=='head' else (u1-donor['end']); steal=0.0; span=donor['end']-donor['start']
+        if room<G['min_room']*len(new):
+            steal=min(0.45*span,G['min_room']*len(new)-room+0.05)
+            if span-steal>=0.15: room+=steal
+            else: steal=0.0
+        if room<G['min_room']*len(new): return None
+        nn=len(PB.letters_of(new))
+        if nn>=4 and nn/room>G['max_rate']: return None
+        d=min(G['word_dur'],max(0.12,room/len(new))); res=[]
+        if side=='head':
+            t=donor['start']+steal; dn=(t,donor['end'])
+            for g in reversed(new): res.append((g,max(u0,t-d),t)); t=max(u0,t-d)
+            return res[::-1],dn
+        t=donor['end']-steal; dn=(donor['start'],t)
+        for g in new: res.append((g,t,min(u1,t+d))); t=min(u1,t+d)
+        return res,dn
+    units_=vf.units(0.25)
+    def orphan_next_to(side,u0,u1):
+        """A short sound unit with no word (0.4-2 s) right before (head) / after (tail) this unit is pass O's: the words that belong to it are placed there from its own text, not glued to this unit's neighbour"""
+        i=[q for q,(a_,b_) in enumerate(units_) if abs(a_-u0)<1e-6 and abs(b_-u1)<1e-6]
+        if not i: return False
+        q=i[0]+(-1 if side=='head' else 1)
+        if not 0<=q<len(units_): return False
+        a_,b_=units_[q]; gap=(u0-b_) if side=='head' else (a_-u1)
+        return gap<=G['orphan_gap'] and 0.4<=b_-a_<=2.0 and not any(w['start']<b_-0.1 and w['end']>a_+0.1 for w in out)
+    def edge_words(side,new,donor,u0,u1):
+        """A unit that touches the START / END of the audio may end in a word that the clip cut in half: the sound left is too short for the letter alignment to find its letters (a word started 0.3 s before the end of the audio),
+        the transcript is the only witness.  The new words then share the sound between the decoded neighbour and the cut (>= edge_room s each, at most edge_word s each: exact beginnings, a started word is shown).  Returns [(g,start,end)] or None."""
+        if side=='head':
+            if u0>G['edge_touch']: return None
+            room=donor['start']-u0
+        else:
+            if u1<dur-G['edge_touch']: return None
+            room=u1-donor['end']
+        if room<G['edge_room']*len(new): return None
+        if len(new)>1: return None          # only ONE word is cut in half by a clip: several words in a room that the sound does not hold are not a cut word
+        d=min(G['edge_word'],max(G['edge_room'],room/len(new))); res=[]
+        if side=='head':
+            t=donor['start']
+            for g in reversed(new): res.append((g,max(u0,t-d),t)); t=max(u0,t-d)
+            return res[::-1]
+        t=donor['end']
+        for g in new: res.append((g,t,min(u1,t+d))); t=min(u1,t+d)
+        return res
     for (u0,u1) in vf.units(0.25):
         if u1-u0<G['min_unit']: continue
         inside=[w for w in out if WORDS[w['g']][0]>0 and u0-0.05<=(w['start']+w['end'])/2<=u1+0.05]
@@ -703,26 +812,40 @@ def pass_U(an,lp,words,diag,k,wav,G=None):
         added=[]
         head=[g for g in range(max(r0,d0-G['maxhead']),d0) if g not in present_head]
         if r0<d0 and head and len(head)==d0-max(r0,d0-G['maxhead']) and run_words(head[0],len(head)) is not None:
-            room=first['start']-u0
-            steal=0.0
-            if room<G['min_room']*len(head):                          # take the needed time from the first decoded word (its start was set by the first spotted letter)
-                steal=min(0.45*(first['end']-first['start']),G['min_room']*len(head)-room+0.05)
-                if first['end']-first['start']-steal>=0.15: room+=steal; first['start']+=steal
-                else: steal=0.0
-            if room>=G['min_room']*len(head):
-                d=min(G['word_dur'],max(0.12,(room)/len(head))); t=first['start']
-                for g in reversed(head): out.append(dict(g=g,start=max(u0,t-d),end=t,src='U')); t=max(u0,t-d)
-                added.append(('head',head))
+            lo=min(u0,first['start']); pw=[w['end'] for w in out if w is not first and WORDS[w['g']][:2]==WORDS[first['g']][:2] and w['g']<head[0] and u0-0.05<=w['start'] and w['end']<=first['start']+0.05]
+            if pw: lo=max(lo,max(pw))          # the earlier words of the same verse that already stand between the unit's edge and the neighbour are not moved over: the new words go into what is left (a stray of another verse there is the new words' to overlap, pass N decides)
+            why[:]=['weak']; j=joint('head',head,first,lo,first['end'],padded=not pw) if first['end']-lo>0.2 else None          # (the window holds the neighbour and what is left of the room: the neighbour may give up time)
+            if j:
+                for g,s_,e_ in j[0]: out.append(dict(g=g,start=s_,end=e_,src='U'))
+                first['start'],first['end']=j[1]; added.append(('head',head))
+            else:
+                gl=glue('head',head,first,u0,u1) if why==['weak'] and not orphan_next_to('head',u0,u1) else None
+                if gl:
+                    for g,s_,e_ in gl[0]: out.append(dict(g=g,start=s_,end=e_,src='U'))
+                    first['start'],first['end']=gl[1]; added.append(('head',head))
+                else:
+                    ed=edge_words('head',head,first,u0,u1)
+                    if ed:
+                        for g,s_,e_ in ed: out.append(dict(g=g,start=s_,end=e_,src='U'))
+                        added.append(('head',head))
         tail=[g for g in range(d1+1,min(r1,d1+G['maxtail'])+1) if g not in present_tail]
         if r1>d1 and tail and len(tail)==min(r1,d1+G['maxtail'])-d1 and run_words(tail[0],len(tail)) is not None:
-            room=u1-last['end']
-            if room<G['min_room']*len(tail):
-                steal=min(0.45*(last['end']-last['start']),G['min_room']*len(tail)-room+0.05)
-                if last['end']-last['start']-steal>=0.15: room+=steal; last['end']-=steal
-            if room>=G['min_room']*len(tail):
-                d=min(G['word_dur'],max(0.12,room/len(tail))); t=last['end']
-                for g in tail: out.append(dict(g=g,start=t,end=min(u1,t+d),src='U')); t=min(u1,t+d)
-                added.append(('tail',tail))
+            hi=u1; nw=[w['start'] for w in out if w is not last and WORDS[w['g']][:2]==WORDS[last['g']][:2] and w['g']>tail[-1] and w['start']>=last['end']-0.05 and w['end']<=u1+0.05]
+            if nw: hi=min(hi,min(nw))
+            why[:]=['weak']; j=joint('tail',tail,last,last['start'],hi,padded=not nw) if hi-last['start']>0.2 else None
+            if j:
+                for g,s_,e_ in j[0]: out.append(dict(g=g,start=s_,end=e_,src='U'))
+                last['start'],last['end']=j[1]; added.append(('tail',tail))
+            else:
+                gl=glue('tail',tail,last,u0,u1) if why==['weak'] and not orphan_next_to('tail',u0,u1) else None
+                if gl:
+                    for g,s_,e_ in gl[0]: out.append(dict(g=g,start=s_,end=e_,src='U'))
+                    last['start'],last['end']=gl[1]; added.append(('tail',tail))
+                else:
+                    ed=edge_words('tail',tail,last,u0,u1)
+                    if ed:
+                        for g,s_,e_ in ed: out.append(dict(g=g,start=s_,end=e_,src='U'))
+                        added.append(('tail',tail))
         # overshoot: words added by other passes (not decoded) that lie outside the heard run
         drop=[w for w in inside if w.get('src','q') in ('W','E','D') and not (r0<=w['g']<=r1) and WORDS[w['g']][0]==sur and w['g']-r1<=4 and r0-w['g']<=4]
         for w in drop:
@@ -1524,7 +1647,7 @@ def pass_M(an,lp,words,diag,G=None):
 EAR2_MAXRATE=11.0      # letters / s over three words in a row that recitation never exceeds (= Q_RATE['lim'], analysis2.EAR2_MAXRATE)
 EAR2_ANCHOR_S=3.0     # a candidate carried by the second ear needs its structural anchor (the word it continues / leads into) within this many seconds
 EAR2_PEN=1.0          # the second ear's z must beat the first ear's bar by this much (analysis2.EAR2_PEN, the same value)
-N_OV=0.15; N_OV_MIN=0.04; N_OV_FRAC=0.6; N_NEAR=1.5; N_TRIM_MIN=0.05; N_TRIM_KEEP=0.4; N_Z=4.0; N_ISLAND_GAP=3.0          # pass N: overlap that is a conflict (s; a shorter overlap only when it covers >= N_OV_FRAC of the shorter word); neighbour distance that still counts as continuing a verse (s)
+N_TWIN_OV=0.6; N_OV=0.15; N_OV_MIN=0.04; N_OV_FRAC=0.6; N_NEAR=1.5; N_TRIM_MIN=0.05; N_TRIM_KEEP=0.4; N_Z=4.0; N_ISLAND_GAP=3.0          # pass N: overlap that is a conflict (s; a shorter overlap only when it covers >= N_OV_FRAC of the shorter word); neighbour distance that still counts as continuing a verse (s)
 V_GAP=1.5; V_Z=4.0; V_MARGIN=2.0; V_MAXCONT=4
 def pass_V(an,lp,words,diag):
     """SKIP AND RETURN.  Recitation repeats and holds words but does not SKIP words of a verse and then go back: x -> y (the text reads further, 2+ words missing, the groups follow each other without a pause between the words of the group) ... and then the next word returns to a word BEFORE y
@@ -1594,6 +1717,23 @@ def pass_N(an,lp,words,diag):
         if i>0 and r[i-1]['g']==w['g']-1 and WORDS[r[i-1]['g']][:2]==WORDS[w['g']][:2] and w['start']-r[i-1]['end']<N_NEAR: n+=1          # same verse only: across a verse boundary a repeated pair of verses (81:24 / 81:25) would support the stray as much as the word
         if i+1<len(r) and r[i+1]['g']==w['g']+1 and WORDS[r[i+1]['g']][:2]==WORDS[w['g']][:2] and r[i+1]['start']-w['end']<N_NEAR: n+=1
         return n
+    def support_any(w,rest):
+        """the same count without the time order: previous / next word of its own verse anywhere within N_NEAR s (two twins that interleave in time hide each other's neighbour from `support`)"""
+        n=0
+        for d in (-1,1):
+            if any(r['g']==w['g']+d and WORDS[r['g']][:2]==WORDS[w['g']][:2] and -N_TWIN_OV<(w['start']-r['end'] if d<0 else r['start']-w['end'])<N_NEAR for r in rest): n+=1
+        return n
+    def chain_len(w,rest):
+        """how many consecutive words of its own verse stand with it (each within N_NEAR s of the next one): a stray pair next to the five words of the real verse"""
+        same=[r for r in rest if WORDS[r['g']][:2]==WORDS[w['g']][:2] and r['g']!=w['g']]; n=1
+        for d in (-1,1):
+            cur=w
+            while True:
+                gap=lambda r:(cur['start']-r['end']) if d<0 else (r['start']-cur['end'])
+                c=[r for r in same if r['g']==cur['g']+d and -N_TWIN_OV<gap(r)<N_NEAR]          # a repeated verse has several copies of every word: the one next in time (not an earlier recitation of the verse) continues the chain
+                if not c: break
+                cur=min(c,key=gap); n+=1
+        return n
     changed=True
     while changed:
         changed=False; real=[w for w in out if WORDS[w['g']][0]>0]
@@ -1604,10 +1744,13 @@ def pass_N(an,lp,words,diag):
                 ov=min(x['end'],y['end'])-max(x['start'],y['start']); md=min(x['end']-x['start'],y['end']-y['start'])
                 if not (ov>N_OV or (ov>N_OV_MIN and ov>=N_OV_FRAC*md)): continue
                 rest=[w for w in real if w is not x and w is not y]; sx,sy=support(x,rest),support(y,rest)
+                if sx!=sy and support_any(x,rest)==support_any(y,rest):          # the two differ only in how the twins interleave in time: the verse that continues with MORE words wins
+                    cx,cy=chain_len(x,rest),chain_len(y,rest)
+                    if cx!=cy: sx,sy=cx,cy
                 if sx==sy: continue
                 lose=x if sx<sy else y; keep=y if lose is x else x
                 if len(Q[str(WORDS[lose['g']][0])]['verses'][WORDS[lose['g']][1]-1]['words'])==1 and max(sx,sy)<2: continue          # the only word of a one-word verse ('Alif Lam Mim', 55:1) goes only against a word that is clearly in its context
-                if lose['end']-lose['start']<ISO_MIN: continue          # a stub: an isolated one (a single-word span) is removed by the end of repair() as it always was (the span break it leaves is what the segmentation was calibrated on); a stub inside a chain stays
+                if lose['end']-lose['start']<ISO_MIN and not (ov>=0.9*(lose['end']-lose['start']) and max(sx,sy)>=1): continue          # a stub: an isolated one (a single-word span) is removed by the end of repair() as it always was (the span break it leaves is what the segmentation was calibrated on); a stub inside a chain stays; unless it lies entirely (90 %) under a word that has support: that is an artefact of the placement of the word over it, not a chain
                 out=[w for w in out if w is not lose]; changed=True
                 diag.append(dict(p='N',word=list(WORDS[lose['g']][:3]),t=(round(lose['start'],2),round(lose['end'],2)),kept=list(WORDS[keep['g']][:3]),overlap=round(ov,2)))
                 break
@@ -1666,6 +1809,7 @@ def repair(an,k,passes=None,wav=None):
     def T(name,w):
         if TR is not None: TR.append((name,sorted((x['g'],round(x['start'],2),round(x['end'],2),x.get('src','q')) for x in w)))
     T('decode',words)
+    _DECODED[k]=sorted((w['start'],w['end']) for w in words if WORDS[w['g']][0]>0)
     if P['D']: words=pass_D(an,lp,words,diag); T('D',words)
     if P['B']: words=pass_B(dict(an,spans=regroup(words)),lp,diag); T('B',words)
     if P['W']: words=pass_W(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('W',words)

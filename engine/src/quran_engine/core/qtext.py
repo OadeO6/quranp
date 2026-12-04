@@ -16,6 +16,23 @@ def skel(s):
         c={'ؤ':'و','ئ':'ي','ى':'ي','ة':'ه'}.get(c,c)
         if 'ء'<=c<='ي': out.append(c)
     return ''.join(out)
+_SKEL_DROP=('\u0648\u0670','\u0648\u0654\u0670')          # the two sequences that skel() deletes before it reads the letters
+def skel_idx(s):
+    """skel(s) with, for every skeleton letter, the index of its character in `s` (the same rules as skel, checked against it over every Quran word and random strings; used to put a skeleton range back onto the characters, and so the frames, of a recognized word)"""
+    idx=list(range(len(s))); t=s
+    for pat in _SKEL_DROP:
+        cut=[m.start() for m in re.finditer(re.escape(pat),t)]
+        if cut:
+            gone={j+k for j in cut for k in range(len(pat))}; idx=[i for q,i in enumerate(idx) if q not in gone]; t=''.join(c for q,c in enumerate(t) if q not in gone)
+    n=sum(1 for c in t if unicodedata.category(c) not in ('Mn','Me','Cf') and c!='ـ'); bi=-1; out=[]
+    for j,c in enumerate(t):
+        if unicodedata.category(c) in ('Mn','Me','Cf') or c=='ـ': continue
+        bi+=1
+        if c in 'اأإآٱءٰ': continue
+        if c=='ى' and bi<n-1: continue
+        c={'ؤ':'و','ئ':'ي','ى':'ي','ة':'ه'}.get(c,c)
+        if 'ء'<=c<='ي': out.append((c,idx[j]))
+    return ''.join(c for c,_ in out),[i for _,i in out]
 # global word stream
 WORDS=[]   # (surah,ayah,wordidx)
 SK=[]      # skeleton per word
