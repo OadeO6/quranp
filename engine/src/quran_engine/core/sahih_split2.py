@@ -455,8 +455,55 @@ def _chunk_snap(s,a,segs,cuts,tid):
         if cand:
             cuts[k]=max(cand)[2]          # the nearest phrase boundary on the side where the tokens fit better
     return cuts
+CLAUSE_REACH=4          # a cut that rests on no reliable evidence moves to a clause boundary at most this many tokens away
+STABLE_FORMS=3          # an Arabic word form seen at least this often in the Quran has a lexicon row that is evidence; a rarer form's row is the leftover of one or two verses (EM garbage collection: 17:16 'life' went to the hapax 'fa-fasaqu', p 0.149, against 0.013 for 'mutrafiha', the word the translator's 'those who are given the good things of this life' renders)
+EVID_FLOOR=-1.0; EVID_MARGIN=1.5          # a token stays where it is when a stable word of its caption explains it at least this well AND this much better than the neighbour's words do
+_LINK=frozenset('and but so then yet or nor'.split())          # English clause links (what Arabic wa- / fa- / thumma become)
+_PREP=frozenset('of to in on at by for with from into onto upon about as than without within through between among against before after over under'.split())
+@functools.lru_cache(maxsize=None)
+def _form_counts():
+    from collections import Counter
+    return Counter(arab_unit(w['u']) for s_ in range(1,115) for v in Q[str(s_)]['verses'] for w in v['words'])
+def _clause_snap(s,a,segs,cuts,tid):
+    """CLAUSE SNAP (every source but the default one): the DP can put a cut where the lexicon noise of a RARE Arabic word form says ('...the good things | of this life and yet transgress' for the hapax 'fa-fasaqu': the 'of this life' of the translator's
+    paraphrase of 'mutrafiha' went to the next caption), and the structure costs (clause punctuation +1.6, clause opener +1.0, a free noun | PP boundary 0) cannot outvote 2-3 tokens of such noise.  A cut that falls INSIDE a clause moves to the nearest
+    clause boundary within CLAUSE_REACH tokens (the translator's clause punctuation or a conjunction / subordinator, never inside a phrase or a bracket) unless something reliable holds it: (1) a token the word-by-word gloss gives to the old side's Arabic words
+    (more of them than to the new side's: 'for you' = lakum, 'then' = thumma, 'and they' = wa-in hum); (2) a content token that a STABLE word form (STABLE_FORMS or more occurrences) of the old side explains clearly better than the new side's words;
+    (3) English: the new caption starts with an Arabic word whose gloss opens with a preposition / a conjunction, and the move would take the matching word away from the caption's start ('Allah' of 'of Allah' = the Arabic 'Allahi', 'to them' = lahum).
+    And a pronoun OBJECT never opens a caption whose verb is in the caption before ('redeem | himself', 'transformed | them': in Arabic it is the suffix of the verb)."""
+    import translation as TRN
+    if (tid or TRN.DEFAULT)==TRN.DEFAULT: return cuts
+    tr=TRN.get(tid); PF=tr.profile; E,En,Ef,AFF,n,M=_affinity_x(s,a,tid); cuts=list(cuts); K=len(segs); f=_chunk_flags(s,a,tid)
+    if f is None: return cuts          # (the phrase model's parse tells conjunctions, objects and phrases: a source without a parse file keeps the old cuts)
+    import chunks as CHK; rec=CHK._load(tid)['verses'].get(f'{s}:{a}')
+    if rec is None: return cuts
+    words=Q[str(s)]['verses'][a-1]['words']; A=[arab_unit(w['u']) for w in words]; oc=_form_counts(); GL=PF.glosses(s,a,n)
+    endp=lambda t: bool(PF.punct_end.search(t) or re.search(r"[.?!:;,\"”)\]।۔]$",t))
+    depth=[0]*(M+1); d=0
+    for j,t in enumerate(E): d+=t.count(tr.open)-t.count(tr.close); depth[j+1]=max(0,d)
+    dang=PF.edge_dang if not callable(PF.edge_dang) else PF.edge_dang()
+    def lastw(q):          # the last word before the cut, with the closing bracket / punctuation of the translator's insertion stripped: a caption must not end on 'of' even when '(the preaching of)' closes its bracket
+        return PF.core(re.sub(r"[.?!:;,\"”)\]।۔\s]+$","",E[q-1]))
+    def isb(q): return 0<q<M and depth[q]==0 and f[q]<2 and not _CLOSE.match(E[q]) and (endp(E[q-1]) or rec[q][2] in ('CCONJ','SCONJ')) and lastw(q) not in dang
+    def ev(j,w1,w2): return max([AFF[j][i-1] for i in range(w1,w2+1) if oc[A[i-1]]>=STABLE_FORMS or En[j] in GL[i-1]],default=-9.0)
+    for k in range(1,K):
+        if not (segs[k-1][2] and segs[k][2]): continue
+        c=cuts[k]; lo=cuts[k-1]; hi=cuts[k+1] if k+1<len(cuts) else M
+        if c<=lo or c>=hi or c>=M: continue
+        if not isb(c):
+            cand=[q for q in range(max(lo+1,c-CLAUSE_REACH),min(hi-1,c+CLAUSE_REACH)+1) if q!=c and isb(q)]
+            if cand:
+                q=min(cand,key=lambda q:(abs(q-c),0 if endp(E[q-1]) else 1)); old,new=((k-1,k) if q<c else (k,k-1)); (w1o,w2o),(w1n,w2n)=segs[old][:2],segs[new][:2]; toks=range(min(q,c),max(q,c))
+                g0=(GL[segs[k][0]-1] or [''])[0]; cl=lambda t: 'conj' if PF.core(t) in _LINK else ('prep' if PF.core(t) in _PREP else 'x'); ca='conj' if g0 in _LINK else ('prep' if g0 in _PREP else 'x')
+                blocked=tr.language=='en' and ca!='x' and cl(E[c])==ca and cl(E[q])!=ca
+                gold=set(t for i in range(w1o,w2o+1) for t in GL[i-1]); gnew=set(t for i in range(w1n,w2n+1) for t in GL[i-1])
+                if sum(En[j] in gold and En[j] not in gnew for j in toks)>sum(En[j] in gnew and En[j] not in gold for j in toks): blocked=True
+                blocked=blocked or any(not Ef[j] and En[j]!='<p>' and ev(j,w1o,w2o)>=EVID_FLOOR and ev(j,w1o,w2o)-ev(j,w1n,w2n)>=EVID_MARGIN for j in toks)
+                if not blocked: cuts[k]=c=q
+        if c<hi-1 and c>lo+1 and rec[c][2]=='PRON' and rec[c][1].split(':')[0] in ('obj','iobj') and lo<=rec[c][0]<c and not endp(E[c-1]): cuts[k]=c+1
+    return cuts
 def _edge_fix(s,a,segs,cuts,tid,fixed=None):
-    c2=_chunk_snap(s,a,segs,_edge_fix_core(s,a,segs,cuts,tid),tid)
+    c2=_chunk_snap(s,a,segs,_clause_snap(s,a,segs,_edge_fix_core(s,a,segs,cuts,tid),tid),tid)
     return _apply_fixed(segs,c2,fixed) if fixed else c2
 def _edge_fix_core(s,a,segs,cuts,tid):
     """EDGE REPAIR (a property of the cut positions, applied to whichever reading produced them): a caption must not END on a word that cannot end a phrase (the profile's `dang`: 'the', 'of', 'and', 'but', 'a', 'to' / de, et /

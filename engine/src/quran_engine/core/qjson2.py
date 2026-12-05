@@ -197,6 +197,27 @@ def _audit_continuity(an,out):
         first=WORDS[miss[0]]; last=WORDS[miss[-1]]
         res.append(dict(code='words_missing',message=f'{len(miss)} word(s) of the text ({first[0]}:{first[1]}:{first[2]} .. {last[0]}:{last[1]}:{last[2]}) are not captioned between {t0:.1f} s and {t1:.1f} s; {voiced:.1f} s of voiced sound lies there',
                         surah=first[0],ayah=first[1],missing=[list(WORDS[g][:3]) for g in miss[:20]],from_s=r2(t0),to_s=r2(t1),voiced_s=r2(voiced),probably_recited=bool(voiced>=0.3*len(miss))))
+    # OPEN EDGES.  A verse that is captioned from its word k > 1 (or up to a word before its last) with voiced sound right in front of (behind) the caption, which no caption explains, lost its first (last) words or the
+    # reciter began (stopped) there: the consumer is told, with the words that are missing and the seconds of unexplained voiced sound next to the edge (>= 0.25 s per missing word: probably recited)
+    if vf is not None:
+        units=vf.units(0.25); allspans=[(d['start'],d['end']) for d in out if d.get('words')]
+        import slots as SL
+        def free_sound(a,b): return sum(y-x for x,y in SL.islands(units,allspans,a,b,pad=0.0,min_len=0.0))          # the voiced sound of [a,b] that no caption covers
+        for i,d in enumerate(vs):
+            g0,g1=span(d); s0,a0,w0=WORDS[g0]; s1,a1,w1=WORDS[g1]; prev=vs[i-1] if i>0 else None; nxt=vs[i+1] if i+1<len(vs) else None
+            if w0>1:          # opens inside its verse
+                cont=prev is not None and span(prev)[1]==g0-1 and prev['words'][-1][1]<=d['words'][0][0]+0.05          # the previous caption ends with the previous word of the text: the verse goes on
+                if not cont:
+                    t1=d['words'][0][0]; t0=max(prev['words'][-1][1] if prev is not None else 0.0,t1-1.5); v=free_sound(t0,t1)
+                    first_g=VERSE_START[(s0,a0)]; miss=list(range(first_g,g0))
+                    if v>=0.25: res.append(dict(code='verse_open_start',message=f'{s0}:{a0} starts at word {w0}: its first {len(miss)} word(s) are not captioned and {v:.1f} s of voiced sound lies before it',surah=s0,ayah=a0,missing=[list(WORDS[g][:3]) for g in miss[:20]],from_s=r2(t0),to_s=r2(t1),voiced_s=r2(v),probably_recited=bool(v>=0.25*len(miss))))
+            last_w=len(Q[str(s1)]['verses'][a1-1]['words'])
+            if w1<last_w and not (d.get('continues')):          # stops inside its verse
+                cont=nxt is not None and span(nxt)[0]==g1+1 and nxt['words'][0][0]>=d['words'][-1][1]-0.05
+                if not cont:
+                    t0=d['words'][-1][1]; t1=min(nxt['words'][0][0] if nxt is not None else t0+1.5,t0+1.5); v=free_sound(t0+0.25,t1) if t1>t0+0.25 else 0.0
+                    miss=list(range(g1+1,VERSE_START[(s1,a1)]+last_w))
+                    if v>=0.25: res.append(dict(code='verse_open_end',message=f'{s1}:{a1} stops at word {w1} of {last_w}: its last {len(miss)} word(s) are not captioned and {v:.1f} s of voiced sound lies after it',surah=s1,ayah=a1,missing=[list(WORDS[g][:3]) for g in miss[:20]],from_s=r2(t0),to_s=r2(t1),voiced_s=r2(v),probably_recited=bool(v>=0.25*len(miss))))
     return res
 def build(k,an,ranges,duration=None,video_name=None,translations=None,sentences=False):
     """translations: ids of the sources to show (a list or a comma string; default env QURAN_TRANSLATION / Sahih International); the first is the PRIMARY one: its text is `en` of every segment, the others

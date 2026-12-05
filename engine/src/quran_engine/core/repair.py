@@ -14,7 +14,7 @@ import probe as PB,ctcdec as C,retrieve as R,voiceflow as VFM
 from qtext import WORDS,VERSE_START,Q,FORMULA_TEXT
 NQ=77429
 GATE_S=-2.8; GATE_Z=3.5; GATE_Z_LONG=4.0; GATE_Z_PRIOR=2.5; FR=0.02
-PASSES=dict(B=True,C=True,D=True,A=False,E=True,W=True,U=True,J=True,L=True)
+PASSES=dict(B=True,C=True,D=True,A=False,E=True,W=True,U=True,J=True,L=True,P=True,Y=True)
 NOM_REL=float(os.environ.get('QURAN_NOM_REL','0.6')); NOM_K=int(os.environ.get('QURAN_NOM_K','4'))      # pass W: verses within NOM_REL of the top vote count (max NOM_K) are all confirmed acoustically
 def zapp_edge(lpw,base_ws,add_g,side):
     """z of APPENDING the true letters of word add_g at the edge of the run base_ws vs appending random Quran letters there (ctcll.append_z): the relative marginal evidence of one more word"""
@@ -1943,6 +1943,28 @@ def pass_L(an,lp,words,diag,k,wav,G=None):
         zst=[zs(L,x['start'],x['end'],[x['g']]) for x in stray]; extra=[round(float(v),1) for v in zst]
         if any(v>z-G['stray_margin'] for v in zst): return (t,a_end,z),['stray'],extra          # a word of another verse in the gap: the missing words must not be clearly worse supported than it
         return (t,a_end,z),[],extra
+    import complete as CP,slots as SL
+    def evaluate_isl(a,miss,b,stray,L):
+        """the missing words in the VOICED ISLANDS of the gap on their own (a pause is not a place for Quran words and the held tail of a neighbour has its own owner): each cluster of islands alone, and all islands
+        together; the words are laid by an alignment that can use island frames only.  -> (placed run, z) or None"""
+        spans=[(w['start'],w['end']) for w in out if WORDS[w['g']][0]==0]+[(w['start'],w['end']) for w in real if all(w is not x for x in stray)]
+        isl=SL.islands(vf_units,spans,a['end'],b['start'],G['pad']); cl=SL.clusters(isl,G['pause_max'])
+        if not cl: return None
+        opts=[[c] for c in cl]+([cl] if len(cl)>1 else []); nn=nlet(miss); best=None
+        for opt in opts:
+            ii=[iv for iv in isl if any(c0-1e-6<=iv[0] and iv[1]<=c1+1e-6 for c0,c1 in opt)]; t0=opt[0][0]-G['pad']; t1=opt[-1][1]+G['pad']; dur=sum(e-s_ for s_,e in ii)
+            if nn>=4 and nn/max(dur,1e-3)>G['max_rate']: continue
+            z,t=CP.probe_masked(L,ii,t0,t1,miss)
+            if z is None: continue
+            if z<G['probe_z'] and ear and L[1]==0.0 and L[0] is lp:
+                l2=ear()
+                if l2 is not None:
+                    z2,t2=CP.probe_masked((l2,0.0),ii,t0,t1,miss)
+                    if z2 is not None and z2-G['ear_pen']>z: z,t=z2-G['ear_pen'],t2
+            t=[(g,s_,min(e_,s_+max(2.5,1.0+0.3*nlet([g])))) for g,s_,e_ in t]
+            if any(e_-s_<G['min_word'] for _,s_,e_ in t) or t[0][1]<a['end']-1e-6 or t[-1][2]>b['start']+1e-6: continue
+            if best is None or z>best[1]: best=(t,z)
+        return best
     for i,a in enumerate(real[:-1]):
         if id(a) in drop: continue          # a stray that the missing words replaced is no neighbour any more
         for s in range(G['max_stray']+1):
@@ -1953,6 +1975,10 @@ def pass_L(an,lp,words,diag,k,wav,G=None):
             if any(x['g'] in miss or WORDS[x['g']][0]==sa and a['g']<x['g']<b['g'] for x in stray): continue          # a decoded word of the gap itself: not a stray
             if s and any(x['g']==a['g']+1 or x['g']==b['g']-1 or x['start']<a['start'] or x['end']>b['end'] for x in stray): continue          # a stray continues neither neighbour and lies between them
             res,why,extra=evaluate(a,miss,b,stray,(lp,0.0)); ear_used='main/fc'
+            if why and why[0] in ('silent','weak','rate','room','align') and vf_units:          # the whole gap holds a pause or the held tail of a neighbour: the words may stand in an island of it
+                ri=evaluate_isl(a,miss,b,stray,(lp,0.0))
+                if ri is not None and ri[1]>=G['probe_z'] and not (stray and any(zs((lp,0.0),x['start'],x['end'],[x['g']])>ri[1]-G['stray_margin'] for x in stray)):
+                    res=(ri[0],a['end'],ri[1]); why=[]; ear_used='island'
             if why and why[0] in ('weak','align','room','rate') and ear3 is not None and real[min(i+1+G['max_stray'],len(real)-1)]['end']-a['start']<G['max_span3']:          # (a deaf first ear also squeezes the placement: 'room' / 'rate' of ITS alignment are no verdict)
                 if i not in r3c:          # the first two ears cannot place or confirm it: the third ear alone, ONCE per neighbour, on the widest stretch that its candidates need
                     wide=real[min(i+1+G['max_stray'],len(real)-1)]; r3c[i]=ear3(a['start']-G['pad'],wide['end']+G['pad'])
@@ -2077,6 +2103,28 @@ def pass_L(an,lp,words,diag,k,wav,G=None):
                     allw=sorted(cur,key=lambda w:w['start']); pos={id(w):q for q,w in enumerate(allw)}
     if _os.environ.get('QURAN_TRACE'): an['L_rows']=rows
     return sorted(cur,key=lambda w:w['start'])
+def pass_P(an,lp,words,diag,k,wav,G=None):
+    """REPEATS BY EXAMPLE.  A repeat says the same words in the same voice and room, so it SOUNDS like its first instance whatever the acoustic models understand of it: the decoded phrases of the recording are templates,
+    and a stretch that nothing explains (voiced sound without a word, a word held far beyond a hold, a voiced gap between two consecutive words of the text) that one of them matches (subsequence DTW of log-mel frames,
+    far below the same template's cost against other sound of the recording) is its repeat: the template's words are laid over it by the DTW path and the words that stood there give way unless the ears prefer them
+    (tools/complete.repeat_by_example, tools/dtwmatch.py).  A recording without repeats, or whose repeats are decoded, is left as it is."""
+    import complete as CP,dtwmatch as DM,soundfile as sf
+    if an.get('vf') is None or not wav or not os.path.exists(wav): return words
+    x,sr=sf.read(wav,dtype='float32'); x=x if x.ndim==1 else x.mean(1)
+    cover=[(w['start'],w['end']) for w in words if WORDS[w['g']][0]==0]
+    new,rows=CP.repeat_by_example(words,an['vf'].units(0.25),DM.features(x),len(x)/sr,cover,ears=(lp,an.get('ear')))
+    for r in rows: diag.append(dict(p='P',unit=r['match'],added=[('repeat',[r['words'][0],r['words'][-1]])],removed=[],whisper='',z=r['z'],ear='dtw',cost=r['cost']))
+    return new
+def pass_Y(an,lp,words,diag,k,wav,G=None):
+    """THE OPENING WORDS OF A SURAH.  A surah is recited from its first word: a chain that opens at word k > 1 of verse 1 of its surah (after the basmala, at the start of the audio, after another surah) lacks words 1..k-1,
+    and voiced sound that nothing explains right in front of it, at the recitation's own pace, with words the ears find in it, is those words (tools/complete.opening_words).  The only structure whose prior is strong
+    enough to accept on weak acoustic evidence; every other open edge needs the evidence of pass H / L."""
+    import complete as CP
+    if an.get('vf') is None: return words
+    cover=[(w['start'],w['end']) for w in words if WORDS[w['g']][0]==0]
+    new,rows=CP.opening_words(words,an['vf'].units(0.25),cover,ears=(lp,an.get('ear')))
+    for r in rows: diag.append(dict(p='Y',unit=r['island'],added=[('opening',r['added'])],removed=[],whisper='',z=r['z'],ear='main/fc'))
+    return new
 def relabel_orphans(words):
     """An ORPHAN is a decoded word that continues neither of its time-neighbours in the text (the word before it is not its text predecessor, the word after it is not its text successor).  Its sound is often the same letters
     as the word that WOULD continue a neighbour: the text predecessor of the next word, or the text successor of the previous one ('al-qari3a' decoded as the second word of 101:2 and followed by 101:2:1 'ma' - it is
@@ -2113,10 +2161,12 @@ def relabel_chains(words,gap=None):
 # ---------------------------------------------------------------- entry point
 def _last_passes(an,lp,words,diag,k,wav,P,T):
     """the passes that complete what the sound holds, after every pass that removes words: the time a pass-U word took from its neighbour returns (give_back), a run no sound supports where it stands is laid where the sound
-    is (J), the words between two words of one surah and at the edges of a chain are put back (L)"""
+    is (J), the words between two words of one surah and at the edges of a chain are put back (L), and what the sound still holds that nothing explains is searched for repeats of the complete phrases (P)"""
     words=give_back(words); T('GB',words)
     if P['J']: words=pass_J(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('J',words)
+    if P['Y']: words=pass_Y(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('Y',words)
     if P['L']: words=pass_L(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('L',words)
+    if P['P']: words=pass_P(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('P',words)          # last: the chains are complete (the templates too)
     return words
 def _tail(an,words,diag,TR,T):
     words=clamp_pauses(words,an['vf']); T('clamp',words)        # invariant must also hold for words added by the passes (interpolated/probed)
