@@ -18,4 +18,18 @@ with tempfile.TemporaryDirectory() as td:
     check('non-MP4 (wav) is not parsed as MP4',AE.mp4_info(j('plain.wav')) is None)
     os.environ['QURAN_EXTRACT']='editlist'; i1=AE.extract(j('cut.mp4'),j('e.wav')); os.environ.pop('QURAN_EXTRACT'); i2=AE.extract(j('cut.mp4'),j('l.wav'))
     check('edit-list method and plain ffmpeg agree on the cut clip (this machine)',abs(i1['got_s']-i2['got_s'])<0.05,f"{i1['got_s']:.3f} vs {i2['got_s']:.3f}")
+    # ---- stereo files whose channels cancel in the mono mix (a mono recording written to both channels with one inverted, a faulty cable): the engine must hear the voice, and nothing else may change
+    import numpy as np,soundfile as sf
+    rng=np.random.RandomState(5); n=16000*20; t=np.arange(n)/16000.0; voice=(0.3*np.sin(2*np.pi*220*t)*(1+0.5*np.sin(2*np.pi*3*t))+0.02*rng.randn(n)).astype('float32'); other=(0.3*np.sin(2*np.pi*330*t)).astype('float32')
+    sf.write(j('st_ok.wav'),np.stack([voice,voice],1),16000)                       # in phase
+    sf.write(j('st_inv.wav'),np.stack([voice,-voice],1),16000)                     # out of phase
+    sf.write(j('st_unrel.wav'),np.stack([voice,other],1),16000)                    # unrelated channels (a voice and music)
+    sf.write(j('st_mono.wav'),voice,16000)
+    rms=lambda f: float(np.sqrt((sf.read(f,dtype='float32')[0]**2).mean()))
+    i_ok=AE.extract(j('st_ok.wav'),j('o1.wav')); i_inv=AE.extract(j('st_inv.wav'),j('o2.wav')); i_un=AE.extract(j('st_unrel.wav'),j('o3.wav')); i_mo=AE.extract(j('st_mono.wav'),j('o4.wav'))
+    check('an out-of-phase stereo file is heard (the mono mix keeps the voice, rms %.3f vs %.3f of the in-phase file)'%(rms(j('o2.wav')),rms(j('o1.wav'))),rms(j('o2.wav'))>0.7*rms(j('o1.wav')) and i_inv.get('phase_inverted') is True)
+    check('and the JSON says so (stereo_out_of_phase)',[w['code'] for w in AE.json_warnings(i_inv)]==['stereo_out_of_phase'],AE.json_warnings(i_inv))
+    check('an in-phase stereo file, a file with unrelated channels and a mono file are untouched (no warning, the ordinary ffmpeg mix)',not any(i.get('phase_inverted') for i in (i_ok,i_un,i_mo)) and not any(AE.json_warnings(i) for i in (i_ok,i_un,i_mo)))
+    ff('-i',j('st_unrel.wav'),'-vn','-ac','1','-ar','16000',j('ref_un.wav'))
+    a=sf.read(j('o3.wav'),dtype='float32')[0]; b=sf.read(j('ref_un.wav'),dtype='float32')[0]; check('the ordinary mix of unrelated channels equals plain ffmpeg -ac 1 sample for sample',len(a)==len(b) and float(np.abs(a-b).max())==0.0,(len(a),len(b)))
 print('ALL PASS' if ok else 'SOME FAILED'); sys.exit(0 if ok else 1)

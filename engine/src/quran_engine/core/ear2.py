@@ -11,7 +11,7 @@ docs/SETUP).  Optional: without the files available() is False and the engine be
 import os,json,sys
 import numpy as np
 ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DIR=ROOT+'/data/models/fc-quran-ctc'; CACHE=ROOT+'/work/ear2'
+DIR=ROOT+'/data/models/fc-quran-ctc'; CACHE=ROOT+'/work/ear2p'
 SHIFT_FRAMES=3
 SR=16000; WIN_S=30.0; HOP_S=28.0; TRIM_S=1.0; FR2=0.04; FR=0.02
 _S={}; _MAP=[None]
@@ -24,6 +24,7 @@ def _session():
     if 's' not in _S:
         import onnxruntime as ort,threads as TH
         o=ort.SessionOptions(); o.intra_op_num_threads=TH.default_threads(); o.log_severity_level=3
+        o.add_session_config_entry('session.x64quantprecision','1')          # exact int8 arithmetic on CPUs without VNNI (no saturation): the same posteriors on every machine (analyze_video.py, docs/ISSUES.md Round 22)
         _S['s']=ort.InferenceSession(DIR+'/onnx/model_int8.onnx',o,providers=['CPUExecutionProvider'])
         import torch; _S['fb']=torch.from_numpy(np.fromfile(DIR+'/onnx/fb.bin',dtype=np.float32).reshape(80,257))
     return _S['s']

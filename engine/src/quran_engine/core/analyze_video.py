@@ -1,21 +1,39 @@
 import sys,os,json,pickle,numpy as np,soundfile as sf
+# THE SAME RESULT ON EVERY MACHINE (docs/ISSUES.md Round 22): int8 arithmetic differs between CPUs with and without VNNI (the 16 GB server has it, the build machine does not: Whisper texts and the second ear differed, a QAB
+# recording scored 0.888 on one and 0.922 on the other).  Whisper (CTranslate2, Intel MKL) is limited to the AVX-512 kernels without VNNI - what a machine without VNNI does anyway - and the second ear (ear2.py) uses ONNX
+# Runtime's exact int8 mode; the acoustic model and the third ear are float32 and already identical.  Must be set before CTranslate2 is first loaded.
+os.environ.setdefault('MKL_ENABLE_INSTRUCTIONS','AVX512')
 sys.path.insert(0,'/home/ubuntu/quran_exp/engine1-fork/tools')
 import ctcdec as C,retrieve as R,align_spans as A
 from qtext import WORDS
 ROOT='/home/ubuntu/quran_exp/engine1-fork'
+FEAT_BLOCK=6000          # frames (60 s) per block of audio_feats: the memory is that of ONE block, never of the recording (the whole-file frame matrices of yin and the periodicity took 0.36 GB per minute: a 60 minute file was killed by the OOM killer)
+YIN_CONTEXT=4            # frames of context around a block: yin looks 512 samples (3.2 frames) to each side of a frame centre, so the frames of a block do not see the block's own edge
 def audio_feats(k,wav=None):
+    """frame features at 10 ms: RMS level (dB, 40 ms window), f0 (yin) and periodicity (tools/periodicity.py).  Computed block by block; the values are the same as for the whole recording in one piece (tests/test_long.py)"""
     a,sr=sf.read(wav or f'{ROOT}/data/audio/{k}.wav',dtype='float32')
+    import librosa,periodicity as _PR
     hop=160
     n=(len(a)-400)//hop
-    # RMS dB at 10ms
-    fr=np.lib.stride_tricks.sliding_window_view(a,400)[::hop][:n]
-    db=20*np.log10(np.sqrt((fr**2).mean(1))+1e-6)
-    import librosa
-    f0=librosa.yin(a,fmin=70,fmax=500,sr=sr,frame_length=1024,hop_length=hop)
-    import periodicity as _PR
+    db=np.zeros(max(n,0),np.float32); f0=np.zeros(max(n,0),np.float32)
+    for i0 in range(0,n,FEAT_BLOCK):
+        i1=min(n,i0+FEAT_BLOCK)
+        # RMS dB at 10ms
+        fr=np.lib.stride_tricks.sliding_window_view(a[i0*hop:(i1-1)*hop+400],400)[::hop]
+        db[i0:i1]=20*np.log10(np.sqrt((fr**2).mean(1))+1e-6)
+        # f0: the excerpt starts on a frame boundary YIN_CONTEXT frames before the block (the true start of the recording for the first block) and ends YIN_CONTEXT frames after it
+        c0=max(0,i0-YIN_CONTEXT); s0=c0*hop; s1=min(len(a),(i1-1+YIN_CONTEXT)*hop+hop)
+        y=librosa.yin(a[s0:s1],fmin=70,fmax=500,sr=sr,frame_length=1024,hop_length=hop)
+        f0[i0:i1]=y[i0-c0:i1-c0]
     per=_PR.periodicity(a,sr)
     per=np.pad(per,(0,max(0,n-len(per))),constant_values=0)[:n]
-    return dict(db=db.astype(np.float32),f0=f0[:n].astype(np.float32),per=per.astype(np.float32))
+    return dict(db=db,f0=f0,per=per.astype(np.float32))
+def read_window(wav,t0,t1,mono=False):
+    """-> (samples, sample rate): the samples int(max(0,t0)*sr) .. int(t1*sr) of a wav as float32, read by seeking (the same values as slicing a read of the whole file, but a window costs the window: a Whisper or second-ear
+    call for every suspect stretch must not read a 300 MB recording again each time)"""
+    with sf.SoundFile(wav) as f:
+        sr=f.samplerate; a=min(int(max(0,t0)*sr),f.frames); b=max(a,min(int(t1*sr),f.frames)); f.seek(a); x=f.read(b-a,dtype='float32')
+    return (x if x.ndim==1 or not mono else x.mean(1)),sr
 _WH=[None]
 def whisper_model():
     if _WH[0] is None:
@@ -40,13 +58,13 @@ HOMOPHONE_CAP=int(os.environ.get('QURAN_HOMOPHONE_CAP','8'))
 def whisper_verses(k,regions,wav=None):
     import soundfile as sf, qpass as QP
     import repair as _RP
-    a,sr=sf.read(wav or f'{ROOT}/data/audio/{k}.wav',dtype='float32'); m=whisper_model(); out=[]
+    wav=wav or f'{ROOT}/data/audio/{k}.wav'; m=whisper_model(); out=[]
     fn=f'{_RP._CROOT}/whisper_verses{_RP._WSFX}/{k}.json'                      # cached like the other Whisper texts (device / precision keyed): a replay or a repeat run hears the SAME text
     cache=json.load(open(fn)) if os.path.exists(fn) else {}; dirty=False
     for t0,t1 in regions:
         key=f"{t0:.2f}-{t1:.2f}"
         if key not in cache:
-            seg=a[int(max(0,t0-0.5)*sr):int((t1+0.5)*sr)]
+            seg,sr=read_window(wav,t0-0.5,t1+0.5)
             segs,info=m.transcribe(seg,language='ar',beam_size=1,condition_on_previous_text=False)
             cache[key]=' '.join(s.text for s in segs); dirty=True
         out+=verses_from_words(cache[key].split())
@@ -104,8 +122,9 @@ def analyze_core(lp,wav,k,engine='constrained',second_pass=True):
             words=[dict(g=g,id=WORDS[g],start=a,end=b) for g,a,b in ws]
             spans.append(dict(qw0=ws[0][0],qw1=ws[-1][0],frac=1.0,score=0.0,words=words,rt0=ws[0][1],rt1=ws[-1][2]))
     if not spans and not fspans:
-        sp=R.decode(rw)
+        sp=A.bounded_decode(lp,rw)
         for s in sp:
+            if A.cells_of(lp,rw,s)>A.ALIGN_MAX_CELLS: continue
             res,sc=A.align_span(lp,rw,s)
             ws=[dict(g=r['g'],id=WORDS[r['g']],start=r['start'],end=r['end']) for r in res if r]
             spans.append(dict(qw0=s['qw0'],qw1=s['qw1'],frac=s['frac'],score=sc,words=ws,rt0=rw[s['rw0']]['f0']*0.02,rt1=rw[s['rw1']]['f1']*0.02))

@@ -33,9 +33,11 @@ def tokens_for(words_text):
         slices.append((a,len(ids)))
         if wi<len(words_text)-1: ids.append(WORD_SEP)
     return ids,slices
+FA_MAX_CELLS=int(1e9)          # frames x states of one forced alignment (1 byte each): never allocate more than ~1 GB for it (an 80 minute recording asked for 24 GB)
 def forced_align(lp,ids):
     """lp T x V (float32 log-probs), ids token list. returns frame index (emission start) and end for each token."""
     T=lp.shape[0]; L=len(ids); S=2*L+1
+    if T*S>FA_MAX_CELLS: raise MemoryError('forced alignment of %d tokens over %.0f s needs %.1f GB: the caller must align shorter pieces (align_spans.bounded_decode)'%(L,T*0.02,T*S/1e9))
     ext=np.full(S,BLANK,dtype=np.int64); ext[1::2]=ids
     NEG=-1e30
     dp=np.full(S,NEG,np.float32); dp[0]=lp[0,BLANK]; 

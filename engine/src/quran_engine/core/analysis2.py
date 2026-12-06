@@ -152,8 +152,8 @@ def rescue_spans(an):
     Returns the new list of spans (docs/VERIFY.md)."""
     import probe as PB,ctcll as CL
     lp=an['lpraw']; rw=C.greedy(lp); spans=list(an['spans'])
-    for s in R.decode(rw):
-        if s.get('formula'): continue
+    for s in A.bounded_decode(lp,rw,margin=0.25):
+        if s.get('formula') or A.cells_of(lp,rw,s,margin=0.25)>A.ALIGN_MAX_CELLS: continue          # (a span that cannot be cut at a pause any further is not rescued)
         res,sc=A.align_span(lp,rw,s,margin=0.25); ws=[r for r in res if r]
         if len(ws)<RESCUE_MIN_WORDS or len(ws)<len(res) or s['frac']<RESCUE_MIN_FRAC or sc<RESCUE_MIN_SCORE: continue
         parts=[[ws[0]]]                      # a recitation does not stop for seconds between two consecutive words: the forced alignment bridges a stretch of speech with blank frames (a spoken 'bismillah' and the Fatiha 8 s later were ONE span of 28 words)
@@ -489,14 +489,18 @@ def _ear(k,lp,wav):
     return get
 EAR3_BUDGET_S=240.0          # seconds of audio the third ear may be asked for per recording (about one second of CPU per second asked): a recording that needs more is too far gone for it to settle
 _EAR3_USED={}          # audio key -> seconds asked so far (the first and the second decode of one recording share the budget)
+_EAR3_SKIPPED=set(); _EAR3_DUR={}
 def _ear3(k,wav):
     """the third ear (ear3.py) as a getter of one stretch's posteriors, or None when its files / the audio file are absent; a failure is logged once and the ear is off for this recording; the stretches asked for are limited to
     EAR3_BUDGET_S seconds in all (the model costs about one second per second and 2.4 GB while it is loaded)"""
-    import ear3 as E3
+    import ear3 as E3,memguard as MG
     if not wav or not E3.available(): return None
     st={'dead':False}
     def get(t0,t1):
-        if st['dead'] or _EAR3_USED.get(k,0.0)+(t1-t0)>EAR3_BUDGET_S: return None
+        if st['dead'] or _EAR3_USED.get(k,0.0)+(t1-t0)>EAR3_BUDGET_S*max(1.0,_EAR3_DUR.get(k,0.0)/600.0): return None          # (the budget grows with the recording: no cap per recording)
+        if 'm' not in E3._S and not MG.third_ear_room():          # optional: never loaded when the memory for it is not there (the JSON says so)
+            if k not in _EAR3_SKIPPED: print('third ear skipped: not enough free memory to load it',file=sys.stderr); _EAR3_SKIPPED.add(k)
+            return None
         _EAR3_USED[k]=_EAR3_USED.get(k,0.0)+(t1-t0)+2.0
         try: return E3.logprobs(k,wav,t0,t1)
         except Exception as e: st['dead']=True; sys.stderr.write(f'third ear failed ({type(e).__name__}: {str(e)[:120]}): two ears\n'); return None
@@ -519,6 +523,7 @@ def analyze_full(k,lp,wav,feats=None,second_pass=True,extra=None):
     it a real noisy recording lost 6 of its 10 verses to a second decode nominated from Whisper's wrong readings (F1 0.455 -> 0.245)"""
     import repair as RP
     feats=feats or AV.audio_feats(k,wav)
+    _EAR3_DUR[k]=len(lp)*0.02; _EAR3_SKIPPED.discard(k)
     cache={}; an0,pv=decode_pass(k,lp,wav,feats,extra); an0=enhance_fill(an0,k,lp,wav,feats,pv,cache); an=RP.repair(an0,k,wav=wav,finish=False)          # (the passes that complete what the sound holds run ONCE, on the final analysis: they must not change what decides the second pass)
     if second_pass:
         first=[dict(words=[dict(start=sp['words'][0]['start'],end=sp['words'][-1]['end'])]) for sp in an['spans']]
@@ -530,7 +535,8 @@ def analyze_full(k,lp,wav,feats=None,second_pass=True,extra=None):
     an=RP.finish_repair(an,k,wav=wav)
     an['spans']=rescue_spans(an)          # recall rescue for slow / held recitation
     if 'lpq' in an: an['pnb']=(1-np.exp(an['lpq'][:,0])).astype(np.float16)       # 'a letter is emitted' probability per 20 ms frame (held-tail detection, caption builder)
-    an.pop('lpq',None); an.pop('lpraw',None); an.pop('ear',None); an.pop('ear3',None); an['wav']=wav; _EAR3_USED.pop(k,None)
+    an.pop('lpq',None); an.pop('lpraw',None); an.pop('ear',None); an.pop('ear3',None); an['wav']=wav; _EAR3_USED.pop(k,None); _EAR3_DUR.pop(k,None)
+    if k in _EAR3_SKIPPED: an['ear3_skipped']=True; _EAR3_SKIPPED.discard(k)
     try:
         import ear3 as E3; E3.release()          # the 2.4 GB of the third ear go back before the next recording of a persistent worker
     except Exception: pass

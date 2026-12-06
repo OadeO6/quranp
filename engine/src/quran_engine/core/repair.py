@@ -125,11 +125,19 @@ def times_from(best):
         a=fr[i]*FR; b=fr[i+c-1]*FR+0.06; out.append((g,a,b)); i+=c
     return out
 # ---------------------------------------------------------------- invariant: no word (from any source) spans a real pause
+STRAND=dict(glue=0.4,reach=0.4)
 def clamp_pauses(words,vf,min_dur=0.45):
-    out=[]
-    for w in words:
+    out=[]; words=sorted(words,key=lambda w:w['start'])
+    for q,w in enumerate(words):
         w=dict(w)
         if w.get('span_ok'): out.append(w); continue          # a word the occurrence audit (pass M) MERGED: the CTC likelihood shows its letters on both sides of a breath inside a held word ('u | laa'ika' 40:40, 'wa | n-nahari' 91:3); cutting it at the pause leaves the second half of the sound without a caption
+        prv=out[-1] if out else None; nxt=words[q+1] if q+1<len(words) else None
+        if prv is not None and nxt is not None and WORDS[w['g']][0]>0 and WORDS[w['g']][2]==1 and w['start']-prv['end']<STRAND['glue'] and not vf.pauses_in(prv['end'],w['start'],0.12):
+            # A VERSE DOES NOT BEGIN ON THE LAST BREATH OF THE ONE BEFORE.  A verse's first word that touches the previous word (no pause between), stops at a long breath, while the verse goes on after the breath, was placed on a
+            # stray letter of the held ending: it begins after the breath (all such cases of 551 recordings: the verse starts after the breath).
+            for p in vf.pauses:
+                if p['dur']>=min_dur and 0<p['t0']-w['start']<=STRAND['reach'] and w['end']<=p['t0']+0.06 and nxt['start']>=p['t1']-0.1 and nxt['g']==w['g']+1 and nxt['start']>p['t1']+0.06:
+                    w['start']=p['t1']; w['end']=nxt['start']-0.02; break
         for p in vf.pauses:
             if p['dur']<min_dur: continue
             if w['start']<p['t0']-0.05 and w['end']>p['t0']+0.05: w['end']=max(w['start']+0.06,p['t0'])         # word cannot run on into the pause
@@ -299,7 +307,7 @@ def whisper_text(k,wav,a,b):
         d=_j.load(open(fn)) if _os.path.exists(fn) else {}; _WCACHE[k]=d
     if key in d: return d[key]
     import soundfile as sf,analyze_video as AV
-    x,sr=sf.read(wav,dtype='float32'); seg=x[int(max(0,a)*sr):int(b*sr)]
+    seg,sr=AV.read_window(wav,a,b)
     _t=_t0.time(); segs,_=AV.whisper_model().transcribe(seg,language='ar',beam_size=5,condition_on_previous_text=False)
     txt=' '.join(sg.text for sg in segs); WSTAT['calls']+=1; WSTAT['calls_w']+=1; WSTAT['sec']+=_t0.time()-_t; WSTAT['audio']+=len(seg)/sr; d[key]=txt; _os.makedirs(_os.path.dirname(fn),exist_ok=True); _j.dump(d,open(fn,'w'),ensure_ascii=False); return txt
 def _interp_times(blk,cnt,vf,ra,rb):
@@ -324,7 +332,10 @@ def pass_W(an,lp,words,diag,k,wav,G=None):
     import fuzzy as FZ
     G=G or W_GATE; vf=an['vf']; out=list(words); dur=an['dur']
     cov=[(w['start']-G['pad'],w['end']+G['hold']) for w in out]
-    regs=free_pieces(vf.units(0.25),cov,G['min_piece'])[:G['max_regions']]
+    seen_={}; regs=[]          # a bound per 10-minute stretch of audio, not per recording: the end of a long recording is examined like its beginning
+    for a_,b_ in free_pieces(vf.units(0.25),cov,G['min_piece']):
+        q_=int(a_//600.0); seen_[q_]=seen_.get(q_,0)+1
+        if seen_[q_]<=G['max_regions']: regs.append((a_,b_))
     def anchored(ra,rb,a,b,txt,q):
         near=[w for w in out if a-4<=w['start']<=b+4 and WORDS[w['g']][0]>0]
         if not near: return False
@@ -519,8 +530,8 @@ def unit_text(k,wav,a,b):
         if _E2.available():
             fk='fc:'+key
             if fk not in d:
-                import soundfile as sf
-                x,sr=sf.read(wav,dtype='float32'); x=x if x.ndim==1 else x.mean(1); seg=x[int(max(0,a-0.3)*sr):int((b+0.3)*sr)]
+                import analyze_video as AV
+                seg,sr=AV.read_window(wav,a-0.3,b+0.3,mono=True)
                 _t=_t0.time()
                 try: d[fk]=_E2.read_text(seg) if len(seg)>=int(0.4*sr) else ''
                 except Exception as e:          # like the second ear's posteriors: a failure of the second model (memory, onnx runtime) never costs the recording its result - Whisper reads this unit (logged once)
@@ -535,7 +546,7 @@ def unit_text(k,wav,a,b):
                 if len(_FZ.letters_of_text(txt.split()))>=FC_MIN_RATE*(b-a): return txt
     if key not in d:
         import soundfile as sf,analyze_video as AV
-        x,sr=sf.read(wav,dtype='float32'); seg=x[int(max(0,a-0.3)*sr):int((b+0.3)*sr)]
+        seg,sr=AV.read_window(wav,a-0.3,b+0.3)
         _t=_t0.time(); segs,_=AV.whisper_model().transcribe(seg,language='ar',beam_size=1,condition_on_previous_text=False)
         d[key]=' '.join(sg.text for sg in segs); WSTAT['calls']+=1; WSTAT['calls_u']+=1; WSTAT['sec']+=_t0.time()-_t; WSTAT['audio']+=len(seg)/sr; _dump_unit_cache(fn,d)
     return d[key]
@@ -1031,7 +1042,7 @@ def pass_H(an,lp,words,diag,k,dry=False,wav=None):
             else:
                 r_=whisper_scores(k,wavp,a2,b2,[foll,cand+' '+foll],rev=True); G=lt-(r_[1]-r_[0])
         return dict(logp=lt,filler=lf,margin=mg,rank=rk,G=G)
-    _n4=[0]; _e4cap=int(_os.environ.get('QURAN_E4_MAX','10'))
+    _n4=[0]; _e4cap=int(int(_os.environ.get('QURAN_E4_MAX','10'))*max(1.0,an['dur']/600.0))          # (per 10 minutes of audio)
     def escore_capped(side,base_w,add,a,b):
         if _n4[0]>=_e4cap: return None                   # bounded cost per video (each scorer call = one Whisper encoder pass); the cap is the safety net, a typical video uses 3-8
         _n4[0]+=1; return escore(side,base_w,add,a,b)
@@ -1083,8 +1094,8 @@ def whisper_scores(k,wav,a,b,texts,ctx='',rev=False):
     pf='R' if rev else ''           # the reversed-audio control is cached under its own keys
     keys=[f"{pf}{a:.2f}-{b:.2f}|{ctx}|{t}" for t in texts]; miss=[t for kx,t in zip(keys,texts) if kx not in d]
     if miss:
-        import soundfile as sf,wscore as WS
-        x,sr=sf.read(wav,dtype='float32'); seg=x[int(max(0,a)*sr):int(b*sr)]
+        import analyze_video as AV,wscore as WS
+        seg,sr=AV.read_window(wav,a,b)
         if rev: seg=seg[::-1].copy()
         _t=_t0.time(); sc=WS.score(seg,miss,None,ctx=ctx); WSTAT['calls']+=1; WSTAT['calls_x']=WSTAT.get('calls_x',0)+1; WSTAT['sec']+=_t0.time()-_t; WSTAT['audio']+=len(seg)/sr
         for t,(lp_,n_) in zip(miss,sc): d[f"{pf}{a:.2f}-{b:.2f}|{ctx}|{t}"]=float(lp_)
@@ -2110,10 +2121,28 @@ def pass_P(an,lp,words,diag,k,wav,G=None):
     (tools/complete.repeat_by_example, tools/dtwmatch.py).  A recording without repeats, or whose repeats are decoded, is left as it is."""
     import complete as CP,dtwmatch as DM,soundfile as sf
     if an.get('vf') is None or not wav or not os.path.exists(wav): return words
-    x,sr=sf.read(wav,dtype='float32'); x=x if x.ndim==1 else x.mean(1)
-    cover=[(w['start'],w['end']) for w in words if WORDS[w['g']][0]==0]
-    new,rows=CP.repeat_by_example(words,an['vf'].units(0.25),DM.features(x),len(x)/sr,cover,ears=(lp,an.get('ear')))
+    inf=sf.info(wav); cover=[(w['start'],w['end']) for w in words if WORDS[w['g']][0]==0]
+    def feats():          # (only when a suspect stretch and a template exist: the recording is read and its log-mel frames made then, not for every recording)
+        x,_=sf.read(wav,dtype='float32'); return DM.features(x if x.ndim==1 else x.mean(1))
+    new,rows=CP.repeat_by_example(words,an['vf'].units(0.25),feats,inf.frames/inf.samplerate,cover,ears=(lp,an.get('ear')))
     for r in rows: diag.append(dict(p='P',unit=r['match'],added=[('repeat',[r['words'][0],r['words'][-1]])],removed=[],whisper='',z=r['z'],ear='dtw',cost=r['cost']))
+    return new
+def pass_Qv(an,lp,words,diag,G=None):
+    """whole verses that the sound spells letter by letter and no caption holds (tools/complete.verbatim_verses): short quoted verses inside speech, a verse lost among many candidates"""
+    import complete as CP
+    if an.get('vf') is None: return words
+    import ctcdec as C_,align_spans as A_
+    rw=C_.greedy(lp); ret=[(s_['qw0'],s_['qw1'],rw[s_['rw0']]['f0']*0.02,rw[s_['rw1']]['f1']*0.02) for s_ in A_.bounded_decode(lp,rw,margin=0.25) if not s_.get('formula') and s_.get('frac',0)>=0.8]          # what the retrieval finds (the rescue step captions those)
+    add,drop,rows=CP.verbatim_verses(words,an['vf'].units(0.25),lp,G,retrieved=ret)
+    for r in rows: diag.append(dict(p='quote',unit=r['match'],added=[('verbatim',[r['verse']])],removed=r['removed'],whisper='',z=r['z'],ratio=r['ratio']))
+    if not add: return words
+    gone={id(w) for w in drop}
+    return sorted([w for w in words if id(w) not in gone]+add,key=lambda w:w['start'])
+def pass_alike(an,lp,words,diag,G=None):
+    """a look-alike between two runs of one surah gives way to the words the text expects (tools/complete.lookalikes)"""
+    import complete as CP
+    new,rows=CP.lookalikes(words,lp,G)
+    for r in rows: diag.append(dict(p='alike',unit=r['match'],added=[('expected',r['expected'][:6])],removed=r['shown'],whisper='',dll=r['dll']))
     return new
 def pass_Y(an,lp,words,diag,k,wav,G=None):
     """THE OPENING WORDS OF A SURAH.  A surah is recited from its first word: a chain that opens at word k > 1 of verse 1 of its surah (after the basmala, at the start of the audio, after another surah) lacks words 1..k-1,
@@ -2121,8 +2150,10 @@ def pass_Y(an,lp,words,diag,k,wav,G=None):
     enough to accept on weak acoustic evidence; every other open edge needs the evidence of pass H / L."""
     import complete as CP
     if an.get('vf') is None: return words
-    cover=[(w['start'],w['end']) for w in words if WORDS[w['g']][0]==0]
-    new,rows=CP.opening_words(words,an['vf'].units(0.25),cover,ears=(lp,an.get('ear')))
+    seen=clamp_pauses(words,an['vf'])          # what stands where, as it will be shown: a word (the basmala's last) that runs on over a breath into the next sound does not hide that sound
+    cover=[(w['start'],w['end']) for w in seen if WORDS[w['g']][0]==0]
+    got,rows=CP.opening_words(seen,an['vf'].units(0.25),cover,ears=(lp,an.get('ear')))
+    new=sorted(words+[w for w in got if w.get('src')=='open' and not any(w['g']==x['g'] and abs(w['start']-x['start'])<0.01 for x in words)],key=lambda w:w['start'])
     for r in rows: diag.append(dict(p='Y',unit=r['island'],added=[('opening',r['added'])],removed=[],whisper='',z=r['z'],ear='main/fc'))
     return new
 def relabel_orphans(words):
@@ -2159,17 +2190,128 @@ def relabel_chains(words,gap=None):
         n+=1
     return n
 # ---------------------------------------------------------------- entry point
+FRAGMENTS=dict(max_words=5,near=20.0,edge=1.5,join=3.0,dll=-4.0,z_group=3.0,ctx=3,reach=4.0,pad=0.1,look=8)
+def pass_fragments(an,lp,words,diag,G=None):
+    """AN ISOLATED FRAGMENT OF A VERSE MUST PROVE EVERY WORD.  A recitation says whole verses or goes on from where it was; a few words of one verse standing alone - no caption of that surah (that verse or the one
+    before / after) within `near` s - are a QUOTE or a PHRASE that sounds like the verse ('bi-rahmatika ya arhama r-rahimin' of a prayer was laid over 7:151 'rahmatika wa anta arhamu r-rahimin' three times by
+    passes W and G: QAB witr-muawwidhat F1 1.000 -> 0.964, once a per-recording cap on pass W was lifted for long recordings).  Measured on the 551 generated outputs: every one of the 4 isolated fragments of <= 5 words
+    was wrong (0 right), the 101 real videos have none, QAB has three real ones.  Such a fragment stays only when (a) each of its words passes the likelihood test of pass Z (taking the word out of the stretch costs less
+    than `dll` per letter: true words ~ 0 .. -3.2, a word that was not said <= -5) and (b) the letters of the stretch fit the sound over their own span (z_rel >= z_group).  Never touched: a whole verse, a fragment
+    that touches the beginning or the end of the recording (a clip cut inside a verse)."""
+    import ctcll as CL
+    G=G or FRAGMENTS; out=sorted(words,key=lambda w:w['start']); real=[w for w in out if WORDS[w['g']][0]>0]; dur=an.get('dur',1e9)
+    tok=lambda ws:[x for w in ws for x in PB.word_letters(w['g'])]
+    drop=set(); i=0
+    while i<len(real):
+        v=WORDS[real[i]['g']][:2]; j=i
+        while j+1<len(real) and real[j+1]['g']==real[j]['g']+1 and WORDS[real[j+1]['g']][:2]==v and real[j+1]['start']-real[j]['end']<G['join']: j+=1
+        grp=real[i:j+1]; n=len(grp); nv=len(Q[str(v[0])]['verses'][v[1]-1]['words']); t0=grp[0]['start']; t1=grp[-1]['end']
+        if n>G['max_words'] or (WORDS[grp[0]['g']][2]==1 and WORDS[grp[-1]['g']][2]==nv) or t0<G['edge'] or t1>dur-G['edge']: i=j+1; continue
+        if any(WORDS[w['g']][0]==v[0] and abs(WORDS[w['g']][1]-v[1])<=1 and w['end']>t0-G['near'] and w['start']<t1+G['near'] for w in real[max(0,i-G['look']):i]+real[j+1:j+1+G['look']]): i=j+1; continue
+        lpw=lp[max(0,int((t0-G['pad'])/FR)):min(len(lp),int((t1+G['pad'])/FR)+1)]; why=None
+        if len(lpw)>=len(tok(grp)):
+            for q in range(n):
+                if n==1: break
+                d_=CL.delta_ll(lpw,tok(grp[:q]+grp[q+1:]),tok(grp))
+                if d_<=G['dll']: why=('word',WORDS[grp[q]['g']][2],round(float(d_),1)); break
+            if why is None:
+                z_=CL.z_rel(lpw,tok(grp))
+                if z_<G['z_group']: why=('z',round(float(z_),1))
+        else: why=('no room',len(lpw))
+        if why is not None:
+            drop.update(id(w) for w in grp)
+            diag.append(dict(p='FR',unit=(round(t0,2),round(t1,2)),added=[],removed=[WORDS[w['g']][:3] for w in grp],whisper='',why=why))
+        i=j+1
+    return [w for w in out if id(w) not in drop] if drop else out
 def _last_passes(an,lp,words,diag,k,wav,P,T):
     """the passes that complete what the sound holds, after every pass that removes words: the time a pass-U word took from its neighbour returns (give_back), a run no sound supports where it stands is laid where the sound
     is (J), the words between two words of one surah and at the edges of a chain are put back (L), and what the sound still holds that nothing explains is searched for repeats of the complete phrases (P)"""
     words=give_back(words); T('GB',words)
+    words=pass_fragments(an,lp,words,diag); T('FR',words)          # an isolated fragment of a verse proves its words before any pass completes or copies it
+    words=drop_inside_formula(words,diag); relabel_chains(words); T('F2',words)          # the formula's sound is the formula's; and the twin phrases again: later passes trimmed the chains the first relabelling saw
+    words=pass_Qv(an,lp,words,diag); T('Qv',words)          # first: the whole verses it finds are chains the later passes (L, P) complete and copy
     if P['J']: words=pass_J(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('J',words)
     if P['Y']: words=pass_Y(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('Y',words)
     if P['L']: words=pass_L(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('L',words)
+    words=pass_alike(an,lp,words,diag); T('alike',words)          # the chains are complete: a foreign phrase left between two of them is compared with the text's own words
+    words=pass_Z(an,lp,words,diag); T('Z0',words)          # before the repeat pass: a template must not copy words that were never said (it runs once more after the clamp, on the final words)
     if P['P']: words=pass_P(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('P',words)          # last: the chains are complete (the templates too)
     return words
-def _tail(an,words,diag,TR,T):
+def drop_inside_formula(words,diag):
+    """a word laid inside the time of a basmala or isti'adha word is not there: the sound is the formula's (muqattaat2_03: '46:1' and '42:4' laid inside the basmala kept the real 'Ha-Mim' from being added as the
+    surah's opening)"""
+    fm=[(w['start'],w['end']) for w in words if WORDS[w['g']][0]<=0]
+    if not fm: return words
+    out=[]; gone=[]
+    for w in words:
+        m=0.5*(w['start']+w['end'])
+        if WORDS[w['g']][0]>0 and any(a<m<b for a,b in fm): gone.append(w)
+        else: out.append(w)
+    if gone: diag.append(dict(p='F2',unit=(round(gone[0]['start'],2),round(gone[-1]['end'],2)),added=[],removed=[WORDS[w['g']][:3] for w in gone],whisper=''))
+    return out
+NEVER_SAID=dict(per_letter=0.045,min_words=2,dll=-5.0,ctx=4,reach=4.0,stray_reach=3.0,stray_margin=1.0,stray_expected=-3.0)
+def pass_Z(an,lp,words,diag,G=None):
+    """NEVER SAID.  A reciter who breaks off inside a verse and goes back leaves the decoder (and the bridging passes) free to lay the REST of the verse - or the next verse - into the instant before the restart or over a
+    held last vowel: words that were never said, faster than any recitation.  Two or more words that share less than `per_letter` s per letter (corpus: 99 % of correct words have >= 0.055; the squeezed runs
+    measured on 551 outputs against truth and clean copies fall in two groups: real words badly timed cost -3.2 per letter or less, words that are not in the sound -5.4 or more (two cut-off first words aside)) are tested by
+    likelihood, word by word from the END of the run: the CTC log-likelihood per added letter of the neighbours and the words before WITH the word against WITHOUT it (ctcll.delta_ll: true words ~ 0, absent words ~ -6 and
+    below).  The beginning of the run that IS in the sound stays (a word cut off by the break), the rest goes.  Words Whisper added because it heard them stay (independent evidence).  Runs after the pause clamp, on the final words."""
+    import ctcll as CL
+    G=G or NEVER_SAID; out=sorted(words,key=lambda w:w['start']); real=[w for w in out if WORDS[w['g']][0]>0]; nl=[len(PB.word_letters(w['g'])) for w in real]
+    tok=lambda ws:[x for w in ws for x in PB.word_letters(w['g'])]
+    drop=set(); i=0
+    while i<len(real):
+        j=i; L=nl[i]
+        while j+1<len(real) and real[j+1]['end']-real[i]['start']<=G['per_letter']*(L+nl[j+1]): L+=nl[j+1]; j+=1
+        if j-i+1<G['min_words']: i+=1; continue
+        run=real[i:j+1]; t0=run[0]['start']; t1=run[-1]['end']
+        before=[w for w in real[max(0,i-G['ctx']):i] if w['end']>t0-G['reach']]; after=[w for w in real[j+1:j+1+G['ctx']] if w['start']<t1+G['reach']]
+        a=before[0]['start'] if before else t0-0.3; b=after[-1]['end'] if after else t1+0.3
+        lpw=lp[max(0,int((a-0.15)/FR)):min(len(lp),int((b+0.15)/FR)+1)]; base=tok(before+after)
+        if len(base)<3 or len(lpw)<len(base)+len(tok(run)): i=j+1; continue
+        keep=len(run); steps=[]
+        while keep>0:          # trim from the end: a word goes when adding it to the neighbours and the words before it costs more than `dll` per letter (it is not in the sound); the first word that is stays, with all before it
+            d_=CL.delta_ll(lpw,tok(before+run[:keep-1]+after),tok(before+run[:keep]+after)); steps.append(round(float(d_),2))
+            if d_>G['dll']: break
+            keep-=1
+        bad=[w for w in run[keep:] if w.get('src','q') not in WHISPER_SRC]
+        if bad:
+            drop.update(id(w) for w in bad)
+            diag.append(dict(p='Z',unit=(round(t0,2),round(t1,2)),added=[],removed=[WORDS[w['g']][:3] for w in bad],whisper='',dll=steps[:-1][::-1] if keep else steps[::-1],kept=keep))
+        i=j+1
+    out=[w for w in out if id(w) not in drop] if drop else out
+    # A LONE WORD OF AL-FATIHA'S BASMALA is no recitation of it: 'Allah' of a takbir, 'ar-rahim' inside a sentence decoded as 1:1:2 / 1:1:4 (a prayer recording showed four).  A verse is not one word of its middle on its own: the
+    # word stays only when a neighbour continues it (1:1:x-1, 1:1:x+1 or 1:2:1).  (The basmala before a surah is the formula's own entry, not these words.)
+    seq=sorted(out,key=lambda w:w['start']); lone=set()
+    for i,w in enumerate(seq):
+        if WORDS[w['g']][:2]!=(1,1): continue
+        a=seq[i-1] if i>0 else None; b=seq[i+1] if i+1<len(seq) else None
+        if not ((a is not None and a['g']==w['g']-1 and w['start']-a['end']<=G['stray_reach']) or (b is not None and b['g']==w['g']+1 and b['start']-w['end']<=G['stray_reach'])): lone.add(id(w))
+    if lone:
+        diag.append(dict(p='Z',unit=(0,0),added=[],removed=[WORDS[w['g']][:3] for w in seq if id(w) in lone],whisper='',why='lone basmala word'))
+        out=[w for w in out if id(w) not in lone]
+    # A LONE STRAY.  A single word that neither continues the word before it nor is continued by the word after it, right after a verse that was not finished: the expected next word of that verse is tried on the same
+    # sound, and takes the stray's place when its likelihood in the context is higher by more than `stray_margin` per letter (a stray of another verse that a probe laid over a held vowel; late_end_03 71:7:12 for 71:9:7)
+    real=[w for w in out if WORDS[w['g']][0]>0]
+    for i in range(1,len(real)-1):
+        p_,w,n=real[i-1],real[i],real[i+1]
+        if w['g']==p_['g']+1 or n['g']==w['g']+1 or w['g']==p_['g'] or w.get('src','q') in WHISPER_SRC or WORDS[w['g']][:2]==(1,1) or w['start']-p_['end']>G['stray_reach']: continue
+        sv,av,wv=WORDS[p_['g']][:3]
+        if wv>=len(Q[str(sv)]['verses'][av-1]['words']): continue                      # the previous word ends its verse
+        exp=dict(g=p_['g']+1)
+        before=[x for x in real[max(0,i-G['ctx']):i] if x['end']>w['start']-G['reach']]; after=[x for x in real[i+1:i+1+G['ctx']] if x['start']<w['end']+G['reach']]
+        if len(before)+len(after)<2: continue
+        a=before[0]['start'] if before else w['start']-0.3; b=after[-1]['end'] if after else w['end']+0.3
+        lpw=lp[max(0,int((a-0.15)/FR)):min(len(lp),int((b+0.15)/FR)+1)]; base=tok(before+after); full=tok(before+[w]+after); alt=tok(before+[exp]+after)
+        if len(base)<3 or len(lpw)<max(len(full),len(alt)): continue
+        d_w=CL.delta_ll(lpw,base,full); d_e=CL.delta_ll(lpw,base,alt)
+        if d_e>d_w+G['stray_margin'] and d_e>G['stray_expected']:          # the expected word must really be in the sound, not merely less absent than the stray
+            diag.append(dict(p='Z',unit=(round(w['start'],2),round(w['end'],2)),added=[('stray',[WORDS[exp['g']][:3]])],removed=[WORDS[w['g']][:3]],whisper='',dll=round(float(d_w),2),dll_expected=round(float(d_e),2)))
+            nw=dict(w,g=exp['g'],src='Z'); out[next(q for q,x in enumerate(out) if x is w)]=nw; real[i]=nw          # (a new dict: the caller's words are never changed in place)
+    return out
+def _tail(an,words,diag,TR,T,lp=None):
     words=clamp_pauses(words,an['vf']); T('clamp',words)        # invariant must also hold for words added by the passes (interpolated/probed)
+    if lp is not None: words=pass_Z(an,lp,words,diag); T('Z',words)
     if TR is not None: an['trace']=TR
     spans=regroup(words)
     # a decoded single word that lasts <80 ms and is not part of a chain is a decoder artefact, not recitation
@@ -2189,7 +2331,7 @@ def finish_repair(an,k,passes=None,wav=None):
     def T(name,w):
         if TR is not None: TR.append((name,sorted((x['g'],round(x['start'],2),round(x['end'],2),x.get('src','q')) for x in w)))
     words=_last_passes(an,lp,pre['words'],pre['diag'],k,wav or an.get('wav'),P,T)
-    return _tail(an,words,pre['diag'],TR,T)
+    return _tail(an,words,pre['diag'],TR,T,lp=lp)
 def repair(an,k,passes=None,wav=None,finish=True):
     """decode words -> the repair passes -> spans.  finish=False stops before the passes that complete what the sound holds (give_back, J, L): their input is kept in an['_pre'] and `finish_repair` runs them on the FINAL
     analysis, so that they never change what the second analysis pass of analyze_full sees (the first result decides whether and where it runs)"""
@@ -2228,4 +2370,4 @@ def repair(an,k,passes=None,wav=None,finish=True):
     words=pass_N(an,lp,words,diag); T('N',words)      # two words of different verses never share one sound
     an['_pre']=dict(words=[dict(w) for w in words],diag=diag,TR=TR)          # the input of finish_repair
     if finish: words=_last_passes(an,lp,words,diag,k,wav,P,T)
-    return _tail(an,words,diag,TR,T)
+    return _tail(an,words,diag,TR,T,lp=lp if finish else None)

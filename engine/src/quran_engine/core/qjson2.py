@@ -167,6 +167,7 @@ def assign_english_blocks(segs,tid=None):
         if sg['type']!='verse': continue
         ps=[piece.get((si,pi)) for pi in range(len(sg['parts']))]
         if all(p_ is not None and p_.strip() for p_ in ps): sg['tr'][tid]=_bal(' '.join(ps),tid,[(p_[0],p_[1]) for p_ in sg['parts']])
+NO_SOUND_MIN_S=2.0; NO_SOUND_S=1.0          # a recording of >= 2 s with less than 1 s of sound above the floor and no caption: nothing to recognise, and the consumer is told why (a silent file was an empty result with no word)
 SOUND_MIN_S=10.0; UNEXPLAINED_WARN_S=20.0; UNEXPLAINED_WARN_FRAC=0.5; SOUND_FLOOR_DB=-50.0
 def _audit_sound(an,out):
     """WHAT THE CAPTIONS DO NOT EXPLAIN.  An empty (or nearly empty) result is correct for speech, silence or music, and wrong for a recitation the engine could not recognise (a reverberant mosque, loud noise): the two look the same
@@ -177,8 +178,12 @@ def _audit_sound(an,out):
     if vf is None: return dict(warnings=[])
     sound,un=vf.sound_audit([(d['words'][0][0],d['words'][-1][1]) for d in out if d.get('words')],floor_db=SOUND_FLOOR_DB); w=[]
     if not out and sound>=SOUND_MIN_S: w.append(dict(code='no_recitation_found',message=f'{sound:.0f} s of sound but no recitation was recognised: speech, noise or music, or a recitation too reverberant / noisy to recognise'))
+    elif not out and an.get('dur',0.0)>=NO_SOUND_MIN_S and sound<NO_SOUND_S: w.append(dict(code='no_sound',message=f'the recording holds no sound above the noise floor ({sound:.1f} s of {an["dur"]:.0f} s): digital silence, a dead line or a muted track'))
     elif out and un>=UNEXPLAINED_WARN_S and un>=UNEXPLAINED_WARN_FRAC*sound: w.append(dict(code='mostly_unexplained',message=f'{un:.0f} s of {sound:.0f} s of sound are not captioned: speech between recitations, or recitation the engine could not recognise'))
     return dict(sound_seconds=r2(sound),unexplained_sound_seconds=r2(un),warnings=w)
+LONG_UNCAPTIONED_S=8.0          # s of voiced sound in ONE stretch between two captions (or before the first / after the last) that no caption explains: a statement of fact the consumer can mark, whatever it was (speech, noise, a recitation the models could not recognise): measured on 676 gaps of the generated sets, a shorter threshold flags a quarter of all gaps
+NO_ROOM_S=0.4          # s: two captions closer than this leave no time for a reciter to have skipped words (see _audit_continuity)
+OPEN_NEAR_S=30.0       # s: words that the captions show within this time around a gap or an open edge are not missing (a step back, a reordered passage): measured, false alarms 22 -> 10 on the hold-out, none of the covered losses lost
 def _audit_continuity(an,out):
     """WHAT THE CAPTIONS SKIP INSIDE A RECITATION.  A reciter does not leave words out of a verse, so two captions that follow each other in time and in the text of one surah with Quran words missing between them mean that
     the engine lost the words (pass L puts back every word the sound holds; what is left here is what it could not place) or that the reciter really jumped.  Each such place is a warning `words_missing` with the surah, ayah
@@ -189,20 +194,28 @@ def _audit_continuity(an,out):
     def span(d):
         parts=[(d['surah'],d['ayah'],d['word_range'])]+[(c['surah'],c['ayah'],c['word_range']) for c in d.get('continues',[])]
         return VERSE_START[(parts[0][0],parts[0][1])]+parts[0][2][0]-1, VERSE_START[(parts[-1][0],parts[-1][1])]+parts[-1][2][1]-1
+    shown_all=[]          # (global word, time) of every word any caption shows
+    for d in vs:
+        g0_,g1_=span(d)
+        for q,w_ in enumerate(d['words'][:g1_-g0_+1]): shown_all.append((g0_+q,w_[0]))
     for x,y in zip(vs,vs[1:]):
         gx=span(x)[1]; gy=span(y)[0]
         if not 2<=gy-gx<=41 or WORDS[gx][0]!=WORDS[gy][0] or y['words'][0][0]<x['words'][0][0]: continue
         t0=x['words'][-1][1]; t1=y['words'][0][0]; miss=list(range(gx+1,gy)); voiced=0.0
         if vf is not None and t1>t0+0.25: voiced=sum(max(0.0,min(b,t1)-max(a,t0+0.25)) for a,b in vf.units(0.25))          # (the first quarter second after the last word is its own held tail)
+        if voiced<0.3*len(miss) and set(miss)<={g_ for g_,tt in shown_all if min(t0,t1)-OPEN_NEAR_S<=tt<=max(t0,t1)+OPEN_NEAR_S}: continue          # every one of them is on screen around that time (a reordered or repeated passage) and no sound of their own lies in the gap: nothing is missing (a repeat in which words WERE lost has the sound, and is reported)
         first=WORDS[miss[0]]; last=WORDS[miss[-1]]
         res.append(dict(code='words_missing',message=f'{len(miss)} word(s) of the text ({first[0]}:{first[1]}:{first[2]} .. {last[0]}:{last[1]}:{last[2]}) are not captioned between {t0:.1f} s and {t1:.1f} s; {voiced:.1f} s of voiced sound lies there',
-                        surah=first[0],ayah=first[1],missing=[list(WORDS[g][:3]) for g in miss[:20]],from_s=r2(t0),to_s=r2(t1),voiced_s=r2(voiced),probably_recited=bool(voiced>=0.3*len(miss))))
+                        surah=first[0],ayah=first[1],missing=[list(WORDS[g][:3]) for g in miss[:20]],from_s=r2(min(t0,t1)),to_s=r2(max(t0,t1)),voiced_s=r2(voiced),probably_recited=bool(voiced>=0.3*len(miss) or t1-t0<NO_ROOM_S)))          # captions that run into each other leave no room for a skip: the reciter cannot have jumped over words without a breath, so they were recited and lost (measured: 73 of 81 warnings labelled right, 63 before)
     # OPEN EDGES.  A verse that is captioned from its word k > 1 (or up to a word before its last) with voiced sound right in front of (behind) the caption, which no caption explains, lost its first (last) words or the
     # reciter began (stopped) there: the consumer is told, with the words that are missing and the seconds of unexplained voiced sound next to the edge (>= 0.25 s per missing word: probably recited)
     if vf is not None:
         units=vf.units(0.25); allspans=[(d['start'],d['end']) for d in out if d.get('words')]
         import slots as SL
         def free_sound(a,b): return sum(y-x for x,y in SL.islands(units,allspans,a,b,pad=0.0,min_len=0.0))          # the voiced sound of [a,b] that no caption covers
+        def captioned_near(miss,t):          # a reciter who steps back inside a long verse leaves a caption that opens (or closes) inside it: the other words are on screen around that time, nothing is missing
+            have={g for g,tt in shown_all if abs(tt-t)<=OPEN_NEAR_S}
+            return all(g in have for g in miss)
         for i,d in enumerate(vs):
             g0,g1=span(d); s0,a0,w0=WORDS[g0]; s1,a1,w1=WORDS[g1]; prev=vs[i-1] if i>0 else None; nxt=vs[i+1] if i+1<len(vs) else None
             if w0>1:          # opens inside its verse
@@ -210,14 +223,25 @@ def _audit_continuity(an,out):
                 if not cont:
                     t1=d['words'][0][0]; t0=max(prev['words'][-1][1] if prev is not None else 0.0,t1-1.5); v=free_sound(t0,t1)
                     first_g=VERSE_START[(s0,a0)]; miss=list(range(first_g,g0))
-                    if v>=0.25: res.append(dict(code='verse_open_start',message=f'{s0}:{a0} starts at word {w0}: its first {len(miss)} word(s) are not captioned and {v:.1f} s of voiced sound lies before it',surah=s0,ayah=a0,missing=[list(WORDS[g][:3]) for g in miss[:20]],from_s=r2(t0),to_s=r2(t1),voiced_s=r2(v),probably_recited=bool(v>=0.25*len(miss))))
+                    if v>=0.25 and not captioned_near(miss,t1): res.append(dict(code='verse_open_start',message=f'{s0}:{a0} starts at word {w0}: its first {len(miss)} word(s) are not captioned and {v:.1f} s of voiced sound lies before it',surah=s0,ayah=a0,missing=[list(WORDS[g][:3]) for g in miss[:20]],from_s=r2(t0),to_s=r2(t1),voiced_s=r2(v),probably_recited=bool(v>=0.25*len(miss))))
             last_w=len(Q[str(s1)]['verses'][a1-1]['words'])
             if w1<last_w and not (d.get('continues')):          # stops inside its verse
                 cont=nxt is not None and span(nxt)[0]==g1+1 and nxt['words'][0][0]>=d['words'][-1][1]-0.05
                 if not cont:
                     t0=d['words'][-1][1]; t1=min(nxt['words'][0][0] if nxt is not None else t0+1.5,t0+1.5); v=free_sound(t0+0.25,t1) if t1>t0+0.25 else 0.0
                     miss=list(range(g1+1,VERSE_START[(s1,a1)]+last_w))
-                    if v>=0.25: res.append(dict(code='verse_open_end',message=f'{s1}:{a1} stops at word {w1} of {last_w}: its last {len(miss)} word(s) are not captioned and {v:.1f} s of voiced sound lies after it',surah=s1,ayah=a1,missing=[list(WORDS[g][:3]) for g in miss[:20]],from_s=r2(t0),to_s=r2(t1),voiced_s=r2(v),probably_recited=bool(v>=0.25*len(miss))))
+                    if v>=0.25 and not captioned_near(miss,t0): res.append(dict(code='verse_open_end',message=f'{s1}:{a1} stops at word {w1} of {last_w}: its last {len(miss)} word(s) are not captioned and {v:.1f} s of voiced sound lies after it',surah=s1,ayah=a1,missing=[list(WORDS[g][:3]) for g in miss[:20]],from_s=r2(t0),to_s=r2(t1),voiced_s=r2(v),probably_recited=bool(v>=0.25*len(miss))))
+    # LONG STRETCHES OF SOUND NO CAPTION EXPLAINS.  Whatever the cause, the consumer is told where a stretch of >= LONG_UNCAPTIONED_S s of voiced sound lies outside every caption (docs/SCHEMA.md `sound_not_captioned`):
+    # it never claims that words are missing (the reciter may have stopped to speak), it says that the captions are silent over sound.
+    if vf is not None:
+        units=vf.units(0.25); caps=sorted((d['words'][0][0],d['words'][-1][1]) for d in out if d.get('words')); dur_=an.get('dur',0.0)
+        edges=[(0.0,caps[0][0],'before the first caption')] if caps else []
+        edges+=[(a[1],b[0],'between two captions') for a,b in zip(caps,caps[1:])]
+        if caps and dur_>caps[-1][1]: edges.append((caps[-1][1],dur_,'after the last caption'))
+        for t0,t1,where in edges:
+            if t1-t0<LONG_UNCAPTIONED_S: continue
+            v=sum(max(0.0,min(b,t1)-max(a,t0+0.25)) for a,b in units)
+            if v>=LONG_UNCAPTIONED_S: res.append(dict(code='sound_not_captioned',message=f'{v:.0f} s of voiced sound {where} ({t0:.1f} s - {t1:.1f} s) are not captioned: speech between recitations, or recitation the engine could not recognise',from_s=r2(t0),to_s=r2(t1),voiced_s=r2(v)))
     return res
 def build(k,an,ranges,duration=None,video_name=None,translations=None,sentences=False):
     """translations: ids of the sources to show (a list or a comma string; default env QURAN_TRANSLATION / Sahih International); the first is the PRIMARY one: its text is `en` of every segment, the others
@@ -308,6 +332,7 @@ def build(k,an,ranges,duration=None,video_name=None,translations=None,sentences=
         segments=len(out),surahs=surahs,verses=verses,repeated_segments=sum(1 for d in out if d.get('repeat')),
         has_basmala=any(d['type']=='basmala' for d in out),has_istiadha=any(d['type']=='istiadha' for d in out))
     summary.update(_audit_sound(an,out)); summary['warnings']=summary.get('warnings',[])+_audit_continuity(an,out)
+    if an.get('ear3_skipped'): summary['warnings'].append(dict(code='third_ear_skipped_low_memory',message='the optional third acoustic model was not loaded for lack of free memory: on a noisy recording a few words may be missing that a run with more memory would show'))
     J=dict(schema='quran-translation-timeline/1',input=dict(file=video_name or k,duration=r2(dur)),translation=TRN.get(tids[0]).meta(),summary=summary,segments=out)
     if len(tids)>1: J['translations']=[TRN.get(t_).meta() for t_ in tids]
     if sentences: J['translation_mode']='sentence'          # absent = one piece per caption (the default)

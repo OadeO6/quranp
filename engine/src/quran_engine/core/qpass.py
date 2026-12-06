@@ -4,10 +4,26 @@ import ctcdec as C,retrieve as R,qdecode2 as Q2,qdecode3 as Q3
 from qtext import WORDS,VERSE_START,Q
 VERSE_LIST=[(s,a) for s in range(1,115) for a in range(1,len(Q[str(s)]['verses'])+1)]
 VIDX={v:i for i,v in enumerate(VERSE_LIST)}
-def candidate_verses(rw,nb=2,min_votes=3,cap=40,extra=None,tie_frac=0.7,tie_cap=300):
+LOCAL=dict(block=240,step=120,top=6,frac=0.5)          # per-window nomination (skeleton letters of the transcript) when the recording-wide cap binds
+def local_nominations(cands,W,min_votes,G=None):
+    """THE CAP MUST NOT BE PER RECORDING.  The `cap` most voted verses of a whole recording are the candidates; a long recording (a juz holds hundreds of verses) or a recording with much speech loses most of its verses
+    to that cap, and a verse that is not a candidate cannot be decoded (a 58 minute recording lost the whole of surah al-Falaq although the model transcribes it letter by letter; a verse quoted once inside speech was
+    52nd).  So the verses that lead the vote of any stretch of the transcript are candidates too."""
+    G=G or LOCAL; out=set(); per={}
+    for r0,cd in cands:
+        for d,c in cd:
+            if c<2: continue
+            p=min(len(R.QW)-1,max(0,r0+d+W//2)); g=int(R.QW[p]); s,a,_=WORDS[g]
+            for b in range(max(0,(r0-G['block'])//G['step']+1),r0//G['step']+1): per.setdefault(b,collections.Counter())[(s,a)]+=c
+    for b,v in per.items():
+        mx=max(v.values())
+        for x,c in v.most_common(G['top']):
+            if x[0]>0 and c>=min_votes and c>=G['frac']*mx: out.add(x)
+    return out
+def candidate_verses(rw,nb=2,min_votes=3,cap=40,extra=None,tie_frac=0.7,tie_cap=300,local=None):          # local: per-window nomination when the cap binds (default: only for the recording-wide nomination, never for a caller that asks for a tiny cap on a text)
     RS,rmap=R.rec_stream(rw); W=24
-    votes=collections.Counter()
-    for r0,cd in R.candidates(RS,W=W,S=8,topk=8):
+    votes=collections.Counter(); cands_=R.candidates(RS,W=W,S=8,topk=8)
+    for r0,cd in cands_:
         for d,c in cd:
             if c>=2:
                 p=min(len(R.QW)-1,max(0,r0+d+W//2)); g=int(R.QW[p]); s,a,_=WORDS[g]; votes[(s,a)]+=c
@@ -16,6 +32,9 @@ def candidate_verses(rw,nb=2,min_votes=3,cap=40,extra=None,tie_frac=0.7,tie_cap=
         mx=max(votes.values()); thr=max(min_votes,tie_frac*mx)
         for v,c in votes.most_common(tie_cap):
             if c>=thr and v not in top: top.append(v)
+    if (cap>=40 if local is None else local) and sum(1 for c in votes.values() if c>=min_votes)>cap:          # the recording-wide cap binds
+        for v in sorted(local_nominations(cands_,W,min_votes)):
+            if v not in top: top.append(v)
     cnt98=0
     for sp in R.decode(rw,formulas=True):
         if sp.get('formula'): continue

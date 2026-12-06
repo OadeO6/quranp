@@ -3,14 +3,22 @@ usage: periodicity.py <id-prefix> <t0> <t1> [t0 t1 ...]   -> mean periodicity, m
 import sys,os,glob,tempfile,warnings; warnings.filterwarnings('ignore')
 ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0,ROOT+'/tools'); sys.path.insert(0,ROOT)
 import numpy as np,soundfile as sf
-def periodicity(x,sr=16000,hop=160,win=640,fmin=70,fmax=500):
-    n=(len(x)-win)//hop; fr=np.lib.stride_tricks.sliding_window_view(x,win)[::hop][:n].astype(np.float32); fr=fr-fr.mean(1,keepdims=True); fr=fr*np.hanning(win)[None,:]
-    N=1<<int(np.ceil(np.log2(2*win))); F=np.fft.rfft(fr,N,axis=1); ac=np.fft.irfft(np.abs(F)**2,N,axis=1)[:,:win]; r0=ac[:,0]+1e-9
+PER_BLOCK=4000          # frames (40 s) per block: the memory of this function is that of ONE block, not of the recording (a whole-file frame matrix needed 0.36 GB per minute of audio; docs/ISSUES.md Round 22)
+def _per_frames(x,i0,i1,sr,hop,win,fmin,fmax,N,wa):
+    """periodicity of the frames i0..i1-1 (frame i = samples i*hop .. i*hop+win)"""
+    fr=np.lib.stride_tricks.sliding_window_view(x[i0*hop:(i1-1)*hop+win],win)[::hop].astype(np.float32); fr=fr-fr.mean(1,keepdims=True); fr=fr*np.hanning(win)[None,:]
+    F=np.fft.rfft(fr,N,axis=1); ac=np.fft.irfft(np.abs(F)**2,N,axis=1)[:,:win]; r0=ac[:,0]+1e-9
     lo,hi=int(sr/fmax),int(sr/fmin)
-    # correct for the shrinking overlap at larger lags (triangular bias): divide by the autocorrelation of the window
-    wa=np.fft.irfft(np.abs(np.fft.rfft(np.hanning(win),N))**2,N)[:win]; wa=wa/wa[0]
     pk=(ac[:,lo:hi]/(r0[:,None]*wa[None,lo:hi])).max(1)
     return np.clip(pk,0,1.2).astype(np.float32)
+def periodicity(x,sr=16000,hop=160,win=640,fmin=70,fmax=500):
+    n=(len(x)-win)//hop; out=np.zeros(max(n,0),np.float32)
+    N=1<<int(np.ceil(np.log2(2*win)))
+    # correct for the shrinking overlap at larger lags (triangular bias): divide by the autocorrelation of the window
+    wa=np.fft.irfft(np.abs(np.fft.rfft(np.hanning(win),N))**2,N)[:win]; wa=wa/wa[0]
+    for i0 in range(0,n,PER_BLOCK):
+        i1=min(n,i0+PER_BLOCK); out[i0:i1]=_per_frames(x,i0,i1,sr,hop,win,fmin,fmax,N,wa)
+    return out
 if __name__=='__main__':
     import quran_timeline as QT,analyze_video as AV
     pre=sys.argv[1]; R=[(float(sys.argv[i]),float(sys.argv[i+1])) for i in range(2,len(sys.argv)-1,2)]

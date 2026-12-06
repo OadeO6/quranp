@@ -19,13 +19,18 @@ def _fb():
             l,c,r=hz[i],hz[i+1],hz[i+2]; fb[i]=np.clip(np.minimum((f-l)/(c-l),(r-f)/(r-c)),0,None)
         _FB['fb']=fb
     return _FB['fb']
+FEAT_BLOCK=6000          # frames (2 min) per block of features(): the memory is that of one block, not of the recording (docs/ISSUES.md Round 22)
 def features(x):
-    """(frames, NMEL) unit-length mean-removed log-mel of the whole recording (20 ms hop; frame i = time i*0.02 s)"""
+    """(frames, NMEL) unit-length mean-removed log-mel of the whole recording (20 ms hop; frame i = time i*0.02 s).  Computed block by block; the median that is removed is that of ALL frames"""
     x=np.asarray(x,np.float32); n=1+(len(x)-WIN)//HOP
     if n<=0: return np.zeros((0,NMEL),np.float32)
-    fr=np.lib.stride_tricks.as_strided(x,shape=(n,WIN),strides=(x.strides[0]*HOP,x.strides[0])).copy()
-    fr*=np.hanning(WIN).astype(np.float32); P=np.abs(np.fft.rfft(fr,axis=1))**2
-    M=np.log(P@_fb().T+1e-8); M-=np.median(M,axis=0,keepdims=True)
+    M=np.empty((n,NMEL),np.float32); win=np.hanning(WIN).astype(np.float32)
+    for i0 in range(0,n,FEAT_BLOCK):
+        i1=min(n,i0+FEAT_BLOCK)
+        fr=np.lib.stride_tricks.as_strided(x[i0*HOP:],shape=(i1-i0,WIN),strides=(x.strides[0]*HOP,x.strides[0])).copy()
+        fr*=win; P=np.abs(np.fft.rfft(fr,axis=1))**2
+        M[i0:i1]=np.log(P@_fb().T+1e-8)
+    M-=np.median(M,axis=0,keepdims=True)
     return (M/(np.linalg.norm(M,axis=1,keepdims=True)+1e-6)).astype(np.float32)
 @njit(cache=True)
 def _dp(C):

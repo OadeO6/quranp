@@ -16,6 +16,7 @@ DIR=ROOT+'/data/models/w2vbert-quran'; CACHE=ROOT+'/work/ear3'
 SR=16000; FR=0.02; FR3=0.04; WIN_S=30.0; HOP_S=28.0; TRIM_S=1.0
 _S={}
 def available():
+    if os.environ.get('QURAN_EAR3','').lower() in ('off','0','no'): return False          # a deployment without the optional third ear (docs/PORTABILITY.md M): the JSON of a noisy recording may then miss words that only this ear hears
     try:
         import transformers  # noqa: F401
         return all(os.path.exists(f'{DIR}/{f}') for f in ('config.json','model.safetensors','vocab.json'))
@@ -99,8 +100,8 @@ def logprobs(k,wav,t0,t1):
     try:
         if os.path.exists(f): return np.load(f).astype(np.float32),a0
     except Exception: pass
-    x,sr=sf.read(wav,dtype='float32'); x=x if x.ndim==1 else x.mean(1); assert sr==SR
-    seg=x[int(a0*SR):min(len(x),int(a1*SR))]
+    import analyze_video as AV
+    seg,sr=AV.read_window(wav,a0,a1,mono=True); assert sr==SR          # (the window, not a read of the whole recording for every window)
     if len(seg)<int(0.5*SR): return None,a0
     lp=_read(seg).astype(np.float16)
     try:

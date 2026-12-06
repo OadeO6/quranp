@@ -4,6 +4,7 @@
 usage: python quran_timeline.py INPUT [-o OUT.json] [--preview PREVIEW.mp4] [--translation ID[,ID]] [--sentence-captions]
 """
 import sys,os,json,time,argparse,subprocess,tempfile,warnings
+os.environ.setdefault('MKL_ENABLE_INSTRUCTIONS','AVX512')          # the same int8 Whisper arithmetic on every CPU, set before any library loads (tools/analyze_video.py, docs/ISSUES.md Round 22)
 warnings.filterwarnings('ignore')
 ROOT=os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0,ROOT+'/tools')
@@ -92,5 +93,21 @@ if __name__=="__main__":
     try: TRN.ids(a.translation)                                    # refuse a forbidden source BEFORE any audio work
     except TRN.TranslationNotAllowed as e: print('error: '+str(e),file=sys.stderr); sys.exit(2)
     out=a.output or os.path.splitext(a.input)[0]+'.quran.json'
+    _d=os.path.dirname(os.path.abspath(out))
+    if not (os.path.isdir(_d) and os.access(_d,os.W_OK)): print('error: the folder of the output file does not exist or cannot be written: %s'%_d,file=sys.stderr); sys.exit(5)          # before any work, not after an hour of it
     if a.waqf: os.environ['QURAN_WAQF']=a.waqf
-    J=run(a.input,out,a.preview,translations=a.translation,sentence_captions=a.sentence_captions); print(out)
+    import memguard as MG,audio_extract as AE
+    import pipeline2 as P2_
+    def fail(code,message):          # the file at `out` says what happened (never a stale result of an earlier run) - but a result this run has written stays (a preview that failed after it)
+        if P2_.WRITTEN[0]==out: return
+        try: json.dump(AE.error_json(os.path.basename(a.input),code,message),open(out,'w'),ensure_ascii=False,indent=1)
+        except OSError as e: print('error: cannot write %s: %s'%(out,e),file=sys.stderr)
+    MG.Watchdog(on_exceed=lambda msg: (sys.stderr.write('error: '+msg+'\n'),sys.stderr.flush(),fail('out_of_memory',msg)),
+                hint=lambda: 'If the recording is very long, split it at a pause and process the parts, or use a machine with more memory (tools/memguard.py).').start()          # a process about to run out of memory says so and stops (exit 86) instead of being killed silently by the kernel
+    try: J=run(a.input,out,a.preview,translations=a.translation,sentence_captions=a.sentence_captions)
+    except MG.AudioTooLong as e: print('error: '+str(e),file=sys.stderr); fail('audio_too_long',str(e)); sys.exit(3)
+    except AE.AudioInputError as e:          # an input that is not (usable) audio: a readable error JSON where the result would be, a one-line message, exit code 4
+        print('error: %s: %s'%(e.code,e.message),file=sys.stderr); fail(e.code,e.message); sys.exit(4)
+    except MemoryError as e: print('error: out of memory: %s'%e,file=sys.stderr); fail('out_of_memory',str(e) or 'out of memory'); sys.exit(MG.EXIT_MEMORY)
+    except Exception as e: fail('internal_error','%s: %s'%(type(e).__name__,str(e)[:300])); raise          # (the traceback is for the operator; the consumer reads the error JSON)
+    print(out)

@@ -72,4 +72,21 @@ res=QJ._audit_continuity({'vf':VF([(1.0,4.0)])},out_)
 check('audit: a verse that goes on in the next caption is not an open edge',not any(r['code'] in ('verse_open_start','verse_open_end') for r in res),str([r['code'] for r in res]))
 out_=[seg(2,255,1,10,1.0)]; res=QJ._audit_continuity({'vf':VF([(1.0,6.0)])},out_)
 check('audit: a verse that stops at word 10 of 50 with voiced sound after it is reported (verse_open_end)',any(r['code']=='verse_open_end' for r in res),str([(r['code'],r.get('voiced_s')) for r in res]))
+# ---- long stretches of sound that no caption explains (sound_not_captioned)
+out_=[seg(2,255,1,3,1.0),seg(2,255,4,6,22.0)]
+res=QJ._audit_continuity({'vf':VF([(1.0,2.2),(5.0,19.0),(22.0,23.2)]),'dur':25.0},out_)
+check('audit: 14 s of voiced sound between two captions is reported (sound_not_captioned) with its time range',any(r['code']=='sound_not_captioned' and 2.0<r['from_s']<3.0 and 21.5<r['to_s']<22.5 and r['voiced_s']>=13 for r in res),str([(r['code'],r.get('from_s'),r.get('to_s'),r.get('voiced_s')) for r in res]))
+res=QJ._audit_continuity({'vf':VF([(1.0,2.2),(5.0,9.0),(22.0,23.2)]),'dur':25.0},out_)
+check('audit: 4 s of voiced sound inside a long gap is not reported',not any(r['code']=='sound_not_captioned' for r in res),str([r['code'] for r in res]))
+res=QJ._audit_continuity({'vf':VF([(1.0,2.2),(22.0,23.2),(24.0,34.0)]),'dur':35.0},out_)
+check('audit: 10 s of voiced sound after the last caption is reported',any(r['code']=='sound_not_captioned' and r['from_s']>23.0 for r in res),str([(r['code'],r.get('from_s')) for r in res]))
+res=QJ._audit_continuity({'vf':VF([(1.0,2.2),(22.0,23.2)]),'dur':25.0},out_)
+check('audit: a silent gap is not reported',not any(r['code']=='sound_not_captioned' for r in res),str([r['code'] for r in res]))
+# ---- a silent recording is not an empty result without a word (no_sound)
+class VFS:
+    def __init__(self,sound): self.sound=sound
+    def sound_audit(self,iv,floor_db=-50.0): return self.sound,0.0
+r_=QJ._audit_sound({'vf':VFS(0.0),'dur':30.0},[]); check('audit: 30 s with no sound and no caption carries no_sound',[w['code'] for w in r_['warnings']]==['no_sound'],str(r_))
+r_=QJ._audit_sound({'vf':VFS(11.0),'dur':30.0},[]); check('audit: 11 s of sound and no caption is no_recitation_found, not no_sound',[w['code'] for w in r_['warnings']]==['no_recitation_found'],str(r_))
+r_=QJ._audit_sound({'vf':VFS(0.0),'dur':1.0},[]); check('audit: a recording under 2 s is not called silent (audio_very_short covers it)',r_['warnings']==[],str(r_))
 print('\n%d checks failed'%len(fails) if fails else '\nall checks passed'); sys.exit(1 if fails else 0)

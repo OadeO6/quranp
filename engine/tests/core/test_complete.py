@@ -78,4 +78,18 @@ units6=[(a,a+int(120*(1.0+0.03*k))*0.02) for k,a in enumerate(starts)]+[(t_+0.2,
 new6,rows6=CP.repeat_by_example(wa6,units6,F6,dur6,cover=[(t_+0.2,dur6-0.2)])          # (the rest of the recording is explained: words stand there)
 check('repeat_by_example: five undecoded repeats of one phrase are all found',len(rows6)==5 and len(new6)==4*6,(len(rows6),len(new6)))
 check('repeat_by_example: no word overlaps another one',all(a['end']<=b['start']+1e-6 for a,b in zip(new6,new6[1:])),[ (round(a['end'],2),round(b['start'],2)) for a,b in zip(new6,new6[1:]) if a['end']>b['start']+1e-6][:3])
+# ---- a verse repeated right after itself, the next verse following the second instance WITHOUT a pause (114:5 into 114:6 of the 58 minute juz): the verse alone must be a template, and a template that only reaches into the edge of the stretch is still an example
+rng8=np.random.RandomState(11); gA=list(range(VERSE_START[(1,2)],VERSE_START[(1,2)]+4)); gB=list(range(VERSE_START[(1,3)],VERSE_START[(1,3)]+2))
+patA=unit(rng8.randn(120,D)); patB=unit(rng8.randn(60,D))
+F8=np.concatenate([unit(rng8.randn(50,D)),unit(patA+0.02*rng8.randn(120,D)),unit(rng8.randn(20,D)),patA,patB,unit(rng8.randn(900,D))]); dur8=F8.shape[0]*0.02
+tA2=(50+120+20)*0.02          # the second instance of the verse (decoded), the next verse straight after it (no pause)
+wd8=[dict(g=g,start=tA2+0.6*i,end=tA2+0.6*i+0.55) for i,g in enumerate(gA)]+[dict(g=g,start=tA2+2.4+0.6*i,end=tA2+2.4+0.6*i+0.55) for i,g in enumerate(gB)]
+tm8=CP.templates(wd8,dict(CP.P_GATE))
+check('templates: the verse alone is a template although the next verse follows without a pause',any([w['g'] for w in t]==gA for t in tm8),[[WORDS[w['g']][2] for w in t] for t in tm8])
+t_first=50*0.02; units8=[(t_first,t_first+120*0.02),(tA2,tA2+3.6),(14.0,dur8)]
+new8,rows8=CP.repeat_by_example(wd8,units8,F8,dur8,cover=[(14.0,dur8-0.2)])
+check('repeat_by_example: the first instance of a verse that is repeated at once is found with the whole verse',len([w for w in new8 if w['start']<tA2-0.3])==4 and rows8 and [WORDS[w['g']][2] for w in sorted(new8,key=lambda w:w['start'])][:4]==[1,2,3,4],[(r['words'],r['match']) for r in rows8])
+tpl=[dict(g=gA[0],start=10.0,end=10.5),dict(g=gA[1],start=10.6,end=11.1)]; far=[dict(g=gA[0],start=30.0,end=30.5),dict(g=gA[1],start=30.6,end=31.1)]
+picked=CP._pick_templates([tpl,far],8.0,11.0,dict(CP.P_GATE)); check('_pick_templates: a template whose middle lies in the stretch is not an example of it',all(t is not tpl for t in picked),len(picked))
+edge=[dict(g=gA[0],start=10.5,end=11.0),dict(g=gA[1],start=11.1,end=12.6)]; picked=CP._pick_templates([edge,far],8.0,11.4,dict(CP.P_GATE)); check('_pick_templates: a template that only reaches into the edge of the stretch is one',any(t is edge for t in picked),len(picked))
 print('\n%d checks failed'%len(bad) if bad else '\nall checks passed'); sys.exit(1 if bad else 0)
