@@ -1894,7 +1894,9 @@ def pass_J(an,lp,words,diag,k,wav,G=None):
             diag.append(dict(p='J',unit=(round(new[0][1],2),round(new[-1][2],2)),added=[],removed=[],moved=[WORDS[g][:3] for g,_,_ in new],whisper='',z_cur=round(float(z_c),1),z_new=round(float(z_new),1),ear=name))
     return sorted(out,key=lambda w:w['start'])
 # ---------------------------------------------------------------- continuity (the last word of the pipeline: nothing the recitation holds may stay unsaid)
-L_GATE=dict(max_miss=40,probe_z=2.0,ear_pen=1.0,hold=0.6,max_rate=14.0,min_word=0.08,pad=0.05,donor_drop=1.0,stray_margin=-1.0,max_stray=2,max_span3=45.0,ext_free=1.2,ext_z=5.0,ext_z3=4.0,ext_words=60,ext_verses=2,ext_first=6.0,ext_gap=3.5,ext_window=60.0,voiced=0.5,pause_max=0.8)
+S_GATE=dict(max_words=4,max_letters=18,fit_lo=0.55,fit_hi=2.2,long_s=1.5,min_island=0.2,min_word=0.08,stray_z=2.0,z_floor=-3.0,heard_max=0.5)          # structural fill (pass L): a hole between two captioned words of one verse that the sound has room for
+L_GATE=dict(max_miss=40,probe_z=2.0,ear_pen=1.0,hold=0.6,max_rate=14.0,min_word=0.08,pad=0.05,donor_drop=1.0,stray_margin=-1.0,max_stray=2,max_span3=45.0,structural=False,only_structural=False,ext_free=1.2,ext_z=5.0,ext_z3=4.0,ext_words=60,ext_verses=2,ext_first=6.0,ext_gap=3.5,ext_window=60.0,voiced=0.5,pause_max=0.8)
+L_STRUCT=dict(L_GATE,structural=True,only_structural=True)          # the last pass: what the structure demands and no ear confirms
 def pass_L(an,lp,words,diag,k,wav,G=None):
     """CONTINUITY.  Two words that follow each other in time and in the same surah, but not in the text (Quran words missing between them), mean either that the reciter jumped over the words or that the engine
     lost them.  A reciter does not skip words inside a verse: the words are put back when the SOUND between the two words holds them, whatever pass removed them (pass F / Q / T dropped a sandwiched word, the decoder
@@ -1931,6 +1933,9 @@ def pass_L(an,lp,words,diag,k,wav,G=None):
             l2=ear()
             if l2 is not None: z=max(z,zp((l2,0.0),t0,t1,gs)-G['ear_pen'])
         return z
+    def ears_hear(t0,t1,V,rl):
+        """the ears hear letters in the free sound at more than heard_max of the pace of the recitation: that sound is somebody's other words (speech, another recitation), not words the ears missed"""
+        return len(CP._letter_times(lp,t0,t1))>S_GATE['heard_max']*rl*V
     def evaluate(a,miss,b,stray,L):
         gs=[a['g']]+miss+[b['g']]; extra=[]
         r=PB.probe(L[0],a['start']-G['pad']-L[1],b['end']+G['pad']-L[1],gs,m=40); tm=[x+L[1] for x in r['times']]
@@ -1976,6 +1981,52 @@ def pass_L(an,lp,words,diag,k,wav,G=None):
             if any(e_-s_<G['min_word'] for _,s_,e_ in t) or t[0][1]<a['end']-1e-6 or t[-1][2]>b['start']+1e-6: continue
             if best is None or z>best[1]: best=(t,z)
         return best
+    def anchored(w,side,depth=1):
+        """a word the structure can lean on: `depth` more captions of the same verse continue it on the far side (before a hole's left neighbour, after its right one), and no other caption overlaps it in time (a lone word
+        of another verse, a twin phrase in the wrong place and a word that two readings share are no anchors)"""
+        idx=next((q for q,x in enumerate(real) if x is w),None)
+        if idx is None: return False
+        for d in range(1,depth+1):
+            q=idx+side*d
+            if not (0<=q<len(real)) or real[q]['g']!=w['g']+side*d or abs(real[q]['start' if side>0 else 'end']-w['start' if side<0 else 'end'])>3.0: return False
+        return not any(x is not w and min(x['end'],w['end'])-max(x['start'],w['start'])>0.05 for x in real)
+    def structural(a,miss,b,stray):
+        """STRUCTURE WITHOUT EARS.  Two captioned words of one surah with Quran words missing between them, sound between them that no caption explains and room for the words at the reciter's own pace: the words were recited
+        and the ears (a cough, a pop, a stretch of reverb, a held vowel) did not hear them - a reciter does not leave words out of a verse, and a gap that fits them is the proof that they were not skipped (a skipped
+        word leaves no room).  The words are laid over the voiced sound of the gap, in proportion to their letters.  Refused when there are more than max_words words, when the free sound is much shorter or longer than the
+        words need at the pace of the neighbours (fit), when a word of another verse in the gap is supported by the ears (stray_z) or when the ears hear LETTERS there that contradict the words (z_floor).  -> (placed run, z) or None"""
+        S=S_GATE; nn=nlet(miss)
+        if not vf_units or len(miss)>S['max_words'] or nn>S['max_letters']: return None
+        if not (anchored(a,-1) and anchored(b,+1)): return None
+        rl=CP._local_rate(real,0.5*(a['end']+b['start']),20.0) or CP._local_rate(real,0.5*(a['end']+b['start']),60.0)
+        if rl is None: return None
+        gone={id(x) for x in stray}
+        spans=[(w['start'],w['end']) for w in out if WORDS[w['g']][0]==0]+[(w['start'],w['end']) for w in real if id(w) not in gone]
+        isl=SL.islands(vf_units,spans,a['end'],b['start'],G['pad'],S['min_island']); cl=SL.clusters(isl,G['pause_max'])
+        if not cl: return None
+        best=None
+        for c0,c1 in cl:
+            ii=[iv for iv in isl if c0-1e-6<=iv[0] and iv[1]<=c1+1e-6]; V=sum(y-x for x,y in ii)
+            if best is None or V>best[0]: best=(V,ii)
+        V,ii=best; fit=V*rl/nn
+        if not (S['fit_lo']<=fit<=S['fit_hi']) and not (V<=nn/rl+S['long_s'] and fit>=S['fit_lo']): return None
+        if ears_hear(ii[0][0],ii[-1][1],V,rl): return None
+        # the words, in proportion to their letters, along the islands
+        tot=sum(nlet([g]) for g in miss); t=[]; acc=0.0
+        def at(x):
+            r=x
+            for s_,e_ in ii:
+                if r<=e_-s_+1e-9: return s_+r
+                r-=e_-s_
+            return ii[-1][1]
+        for g in miss:
+            n_=nlet([g]); t.append((g,at(V*acc/tot),at(V*(acc+n_)/tot))); acc+=n_
+        if any(e_-s_<S['min_word'] for _,s_,e_ in t): return None
+        for x in stray:
+            if zs((lp,0.0),x['start'],x['end'],[x['g']])>=S['stray_z']: return None          # the ears support the word of another verse that stands there
+        z=zs((lp,0.0),t[0][1],t[-1][2],miss)
+        if z<S['z_floor']: return None
+        return t,z,fit
     for i,a in enumerate(real[:-1]):
         if id(a) in drop: continue          # a stray that the missing words replaced is no neighbour any more
         for s in range(G['max_stray']+1):
@@ -1985,22 +2036,27 @@ def pass_L(an,lp,words,diag,k,wav,G=None):
             miss=list(range(a['g']+1,b['g']))
             if any(x['g'] in miss or WORDS[x['g']][0]==sa and a['g']<x['g']<b['g'] for x in stray): continue          # a decoded word of the gap itself: not a stray
             if s and any(x['g']==a['g']+1 or x['g']==b['g']-1 or x['start']<a['start'] or x['end']>b['end'] for x in stray): continue          # a stray continues neither neighbour and lies between them
-            res,why,extra=evaluate(a,miss,b,stray,(lp,0.0)); ear_used='main/fc'
-            if why and why[0] in ('silent','weak','rate','room','align') and vf_units:          # the whole gap holds a pause or the held tail of a neighbour: the words may stand in an island of it
+            if G.get('only_structural'): res,why,extra=None,['weak'],[]; ear_used='structure'          # (the evidence passes ran before: this pass places only what the structure demands)
+            else: res,why,extra=evaluate(a,miss,b,stray,(lp,0.0)); ear_used='main/fc'
+            if why and why[0] in ('silent','weak','rate','room','align') and vf_units and not G.get('only_structural'):          # the whole gap holds a pause or the held tail of a neighbour: the words may stand in an island of it
                 ri=evaluate_isl(a,miss,b,stray,(lp,0.0))
                 if ri is not None and ri[1]>=G['probe_z'] and not (stray and any(zs((lp,0.0),x['start'],x['end'],[x['g']])>ri[1]-G['stray_margin'] for x in stray)):
                     res=(ri[0],a['end'],ri[1]); why=[]; ear_used='island'
-            if why and why[0] in ('weak','align','room','rate') and ear3 is not None and real[min(i+1+G['max_stray'],len(real)-1)]['end']-a['start']<G['max_span3']:          # (a deaf first ear also squeezes the placement: 'room' / 'rate' of ITS alignment are no verdict)
+            if why and why[0] in ('weak','align','room','rate') and ear3 is not None and not G.get('only_structural') and real[min(i+1+G['max_stray'],len(real)-1)]['end']-a['start']<G['max_span3']:          # (a deaf first ear also squeezes the placement: 'room' / 'rate' of ITS alignment are no verdict)
                 if i not in r3c:          # the first two ears cannot place or confirm it: the third ear alone, ONCE per neighbour, on the widest stretch that its candidates need
                     wide=real[min(i+1+G['max_stray'],len(real)-1)]; r3c[i]=ear3(a['start']-G['pad'],wide['end']+G['pad'])
                 r3=r3c[i]
                 if r3 is not None and r3[0] is not None:
                     res3,why3,extra3=evaluate(a,miss,b,stray,r3)
                     if not why3: res,why,extra,ear_used=res3,why3,extra3,'ear3'
+            if why and why[0] in ('weak','rate','room','align') and G.get('structural',True):          # no ear hears the words: the structure decides
+                sr=structural(a,miss,b,stray)
+                if sr is not None: res=(sr[0],a['end'],sr[1]); why=[]; ear_used='structure'; extra=[round(float(sr[2]),2)]
             rows.append(dict(a=WORDS[a['g']][1:3],b=WORDS[b['g']][1:3],miss=[WORDS[g][1:3] for g in miss],stray=[WORDS[x['g']][:3] for x in stray],gap=round(float(b['start']-a['end']),2),z=None if not res else round(float(res[2]),1),zstray=extra,ear=ear_used,ok=not why,why=why))
             if not why:
                 t,a_end,z=res; a['end']=round(a_end,3)
                 for g,s_,e_ in t: add.append(dict(g=g,start=round(s_,3),end=round(e_,3),src='L'))
+                if ear_used=='structure': an.setdefault('inferred',[]).extend((g,round(s_,3),round(e_,3)) for g,s_,e_ in t)          # placed by the structure alone: the result says so (qjson2 words_inferred)
                 for x in stray: drop.add(id(x))
                 diag.append(dict(p='L',unit=(round(t[0][1],2),round(t[-1][2],2)),added=[('hole',[WORDS[g][:3] for g,_,_ in t])],removed=[WORDS[x['g']][:3] for x in stray],whisper='',z=round(float(z),1),ear=ear_used))
                 break
@@ -2068,6 +2124,42 @@ def pass_L(an,lp,words,diag,k,wav,G=None):
             c=[g for g in c if WORDS[g][0]==s_]
             if c and (not out_ or c!=out_[-1]): out_.append(c)
         return out_
+    def structural_edge(a,side,free_lo,free_hi,lo,hi):
+        """STRUCTURE WITHOUT EARS, at the edge of a chain: a verse that stops (starts) before its last (after its first) word, with sound right behind (in front of) it that no caption explains and that is exactly what the rest
+        of the verse (its beginning) needs at the pace of the recitation: those are its words (a reciter who breaks off a verse leaves a pause, not words' worth of sound; a clipped file has no sound in front of its
+        first word).  Only the rest of the verse itself (at most max_words words), never beyond it.  -> (placed run, z, fit) or None"""
+        S=S_GATE; s_,ay,wi=WORDS[a['g']]; verses=Q[str(s_)]['verses']
+        if not anchored(a,-1 if side=='tail' else +1,2): return None          # (a lone word is no chain)
+        if side=='tail': c=list(range(a['g']+1,VERSE_START[(s_,ay)]+len(verses[ay-1]['words'])))
+        else: c=list(range(VERSE_START[(s_,ay)],a['g']))
+        nn=nlet(c)
+        if not c or len(c)>S['max_words'] or nn>S['max_letters'] or not vf_units: return None
+        if any(w['g'] in c and lo-0.05<=w['start']<=hi+0.05 for w in cur): return None          # the words are on screen there already
+        rl=CP._local_rate(real,a['start'] if side=='head' else a['end'],20.0) or CP._local_rate(real,a['start'] if side=='head' else a['end'],60.0)
+        if rl is None: return None
+        spans=[(w['start'],w['end']) for w in cur]
+        isl=SL.islands(vf_units,spans,free_lo,free_hi,G['pad'],S['min_island']); cl=SL.clusters(isl,G['pause_max'])
+        if not cl: return None
+        adj=1.0
+        if side=='tail': c0,c1=cl[0]; near=c0-free_lo<=adj
+        else: c0,c1=cl[-1]; near=free_hi-c1<=adj
+        if not near: return None
+        ii=[iv for iv in isl if c0-1e-6<=iv[0] and iv[1]<=c1+1e-6]; V=sum(y-x for x,y in ii); fit=V*rl/nn
+        if not (S['fit_lo']<=fit<=S['fit_hi']): return None
+        if ears_hear(ii[0][0],ii[-1][1],V,rl): return None
+        tot=sum(nlet([g]) for g in c); t=[]; acc=0.0
+        def at(x):
+            r=x
+            for s0,e0 in ii:
+                if r<=e0-s0+1e-9: return s0+r
+                r-=e0-s0
+            return ii[-1][1]
+        for g in c:
+            n_=nlet([g]); t.append((g,at(V*acc/tot),at(V*(acc+n_)/tot))); acc+=n_
+        if any(e_-s0<S['min_word'] for _,s0,e_ in t): return None
+        z=zs((lp,0.0),t[0][1],t[-1][2],c)
+        if z<S['z_floor']: return None
+        return t,z,fit
     ext_done=set(); failing=bool(an.get('failing'))
     for _round in range(2):
         for side in (('tail','head') if vf_units else ()):
@@ -2085,9 +2177,10 @@ def pass_L(an,lp,words,diag,k,wav,G=None):
                     if pv_ is not None and WORDS[pv_['g']][0]==WORDS[a['g']][0] and pv_['g']<a['g']-1 and pv_['end']<=a['end']: continue
                     if pv_ is not None and pv_['g']==a['g']-1: continue
                     lo=max((pv_['end'] if pv_ is not None else 0.0),a['start']-G['ext_window']); hi=a['end']; free_lo,free_hi=lo,a['start']
-                if free_hi-free_lo<G['ext_free'] or sum(max(0.0,min(b,free_hi)-max(x,free_lo)) for x,b in vf_units)<G['ext_free']: continue
+                short_=G.get('only_structural') or free_hi-free_lo<G['ext_free'] or sum(max(0.0,min(b,free_hi)-max(x,free_lo)) for x,b in vf_units)<G['ext_free']          # (less sound than the z-tested extension looks at: only the structure can speak for the last word of a verse)
+                if short_ and (not G.get('structural',True) or free_hi-free_lo<S_GATE['min_island']): continue
                 cands=[]
-                for cand in ext_cand(a,side):
+                for cand in (ext_cand(a,side) if not short_ and not G.get('only_structural') else []):
                     cap=int(G['max_rate']*(free_hi-free_lo)); keep=[]; tot=0
                     for g_ in (cand if side=='tail' else cand[::-1]):          # no more letters than the free stretch can hold at max_rate (an alignment of more letters than frames is impossible)
                         if tot+nlet([g_])>cap: break
@@ -2096,15 +2189,24 @@ def pass_L(an,lp,words,diag,k,wav,G=None):
                     inwin={w['g'] for w in cur if lo-0.05<=w['start']<=hi+0.05}
                     cand=cand[:next((q for q,g in enumerate(cand) if g in inwin),len(cand))] if side=='tail' else cand[next((q+1 for q in range(len(cand)-1,-1,-1) if cand[q] in inwin),0):]          # a word that is already there is not added again
                     if cand: cands.append(cand)
-                if not cands: continue
+                if not cands and not short_ and not G.get('only_structural'): continue
                 def pick(L,gate,use_z):
                     rs=[r for r in (ext_place(L,a,c,side,lo,hi,gate,use_z) for c in cands) if r is not None]
                     if not rs: return None
                     zb=max(r[0] for r in rs); return max([r for r in rs if r[0]>=zb-max(0.5,0.05*abs(zb))],key=lambda r:len(r[1]))          # the one with most words of those within a tolerance of the best
-                r_=pick((lp,0.0),G['ext_z'],zext); used='main/fc'
-                if r_ is None and ear3 is not None and failing and hi-lo<G['max_span3']:
+                r_=pick((lp,0.0),G['ext_z'],zext) if cands else None; used='main/fc'
+                if r_ is None and cands and ear3 is not None and failing and hi-lo<G['max_span3']:
                     r3=ear3(lo,hi)
                     if r3 is not None and r3[0] is not None: r_=pick(r3,G['ext_z3'],zp); used='ear3'
+                if r_ is None and G.get('structural',True):
+                    sr_=structural_edge(a,side,free_lo,free_hi,lo,hi)
+                    if sr_ is not None:
+                        t_,z_,fit_=sr_
+                        for g,s0,e0 in t_: cur.append(dict(g=g,start=round(s0,3),end=round(e0,3),src='L'))
+                        an.setdefault('inferred',[]).extend((g,round(s0,3),round(e0,3)) for g,s0,e0 in t_)
+                        ext_done.add((side,id(a))); diag.append(dict(p='L',unit=(round(t_[0][1],2),round(t_[-1][2],2)),added=[('structure-'+side,[WORDS[g][:3] for g,_,_ in t_])],removed=[],whisper='',z=round(float(z_),1),ear='structure',fit=round(float(fit_),2)))
+                        allw=sorted(cur,key=lambda w:w['start']); pos={id(w):q for q,w in enumerate(allw)}
+                        continue
                 if r_:
                     z_,part,dn_=r_
                     if side=='tail': a['end']=round(dn_[1],3)
@@ -2112,7 +2214,7 @@ def pass_L(an,lp,words,diag,k,wav,G=None):
                     for g,s0,e0 in part: cur.append(dict(g=g,start=round(s0,3),end=round(e0,3),src='L'))
                     ext_done.add((side,id(a))); diag.append(dict(p='L',unit=(round(part[0][1],2),round(part[-1][2],2)),added=[('extend-'+side,[WORDS[g][:3] for g,_,_ in part])],removed=[],whisper='',z=round(float(z_),1),ear=used))
                     allw=sorted(cur,key=lambda w:w['start']); pos={id(w):q for q,w in enumerate(allw)}
-    if _os.environ.get('QURAN_TRACE'): an['L_rows']=rows
+    if _os.environ.get('QURAN_TRACE'): an['Ls_rows' if G.get('only_structural') else 'L_rows']=rows
     return sorted(cur,key=lambda w:w['start'])
 def pass_P(an,lp,words,diag,k,wav,G=None):
     """REPEATS BY EXAMPLE.  A repeat says the same words in the same voice and room, so it SOUNDS like its first instance whatever the acoustic models understand of it: the decoded phrases of the recording are templates,
@@ -2144,6 +2246,7 @@ def pass_alike(an,lp,words,diag,G=None):
     new,rows=CP.lookalikes(words,lp,G)
     for r in rows: diag.append(dict(p='alike',unit=r['match'],added=[('expected',r['expected'][:6])],removed=r['shown'],whisper='',dll=r['dll']))
     return new
+Y_INFERRED_Z=3.0          # an opening whose letters the ears confirm with z below this is reported as `words_inferred`
 def pass_Y(an,lp,words,diag,k,wav,G=None):
     """THE OPENING WORDS OF A SURAH.  A surah is recited from its first word: a chain that opens at word k > 1 of verse 1 of its surah (after the basmala, at the start of the audio, after another surah) lacks words 1..k-1,
     and voiced sound that nothing explains right in front of it, at the recitation's own pace, with words the ears find in it, is those words (tools/complete.opening_words).  The only structure whose prior is strong
@@ -2154,7 +2257,10 @@ def pass_Y(an,lp,words,diag,k,wav,G=None):
     cover=[(w['start'],w['end']) for w in seen if WORDS[w['g']][0]==0]
     got,rows=CP.opening_words(seen,an['vf'].units(0.25),cover,ears=(lp,an.get('ear')))
     new=sorted(words+[w for w in got if w.get('src')=='open' and not any(w['g']==x['g'] and abs(w['start']-x['start'])<0.01 for x in words)],key=lambda w:w['start'])
-    for r in rows: diag.append(dict(p='Y',unit=r['island'],added=[('opening',r['added'])],removed=[],whisper='',z=r['z'],ear='main/fc'))
+    for r in rows:
+        diag.append(dict(p='Y',unit=r['island'],added=[('opening',r['added'])],removed=[],whisper='',z=r['z'],ear='main/fc'))
+        if r['z']<Y_INFERRED_Z:          # spelled letters that the ears barely confirm: the structure (a basmala, then the second verse of a surah that opens with letters) is the evidence; the result says so
+            ids={tuple(x) for x in r['added']}; an.setdefault('inferred',[]).extend((w['g'],w['start'],w['end']) for w in new if w.get('src')=='open' and tuple(WORDS[w['g']][:3]) in ids)
     return new
 def relabel_orphans(words):
     """An ORPHAN is a decoded word that continues neither of its time-neighbours in the text (the word before it is not its text predecessor, the word after it is not its text successor).  Its sound is often the same letters
@@ -2235,7 +2341,8 @@ def _last_passes(an,lp,words,diag,k,wav,P,T):
     if P['L']: words=pass_L(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('L',words)
     words=pass_alike(an,lp,words,diag); T('alike',words)          # the chains are complete: a foreign phrase left between two of them is compared with the text's own words
     words=pass_Z(an,lp,words,diag); T('Z0',words)          # before the repeat pass: a template must not copy words that were never said (it runs once more after the clamp, on the final words)
-    if P['P']: words=pass_P(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('P',words)          # last: the chains are complete (the templates too)
+    if P['P']: words=pass_P(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('P',words)          # the chains are complete (the templates too)
+    if P['L']: words=pass_L(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav',L_STRUCT); T('Ls',words)          # last: the words the text and the sound's room demand although no ear hears them (after the twin phrases are settled: a mislabelled chain is not extended)
     return words
 def drop_inside_formula(words,diag):
     """a word laid inside the time of a basmala or isti'adha word is not there: the sound is the formula's (muqattaat2_03: '46:1' and '42:4' laid inside the basmala kept the real 'Ha-Mim' from being added as the

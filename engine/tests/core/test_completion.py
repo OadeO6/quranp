@@ -49,6 +49,9 @@ an={'vf':VF([(0.5,5.0),(5.98,t)]),'dur':12.0,'ear':None}
 out=RP.pass_Y(an,lp,dec(chain),[],'k',None)
 got=[w for w in out if w.get('src')=='open' and w['g']==g(S2,1,1)]
 check('opening: word 1 of verse 1 is put in front of a chain that opens at word 2',len(got)==1 and abs(got[0]['start']-6.0)<0.3,str([(WORDS[w['g']][:3],round(w['start'],2)) for w in out if w.get('src')=='open']))
+an_=dict(an); RP.pass_Y(an_,lp,dec(chain),[],'k',None); check('opening: letters the ears confirm well are not reported as inferred',not an_.get('inferred'),str(an_.get('inferred')))
+_z=RP.Y_INFERRED_Z; RP.Y_INFERRED_Z=99.0; an_=dict(an); RP.pass_Y(an_,lp,dec(chain),[],'k',None); RP.Y_INFERRED_Z=_z
+check('opening: letters the ears barely confirm are listed in an[inferred] (warning words_inferred)',[x[0] for x in an_.get('inferred',[])]==[g(S2,1,1)],str(an_.get('inferred')))
 out=RP.pass_Y({'vf':VF([(0.5,5.0),(6.55,t)]),'dur':12.0,'ear':None},synth(int(12/FR),chain),dec(chain),[],'k',None)
 check('opening: no sound in front of the chain (the clip starts there): nothing is added',not any(w.get('src')=='open' for w in out))
 out=RP.pass_Y({'vf':VF([(0.5,5.0),(5.98,t)]),'dur':12.0,'ear':None},synth(int(12/FR),chain,noise=[(5.98,6.5)]),dec(chain),[],'k',None)

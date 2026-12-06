@@ -8,6 +8,7 @@ import numpy as np,repair as RP,probe as PB,ctcdec as C
 from qtext import VERSE_START,WORDS
 FR=0.02; V=len(C.VOCAB)
 g=lambda s,a,w: VERSE_START[(s,a)]+w-1
+LET=[int(x) for x in PB.LETTER_STREAM]
 def synth(T,spoken,noise=()):
     """(T x V) log-probs: blank 0.9; the letters of every (g,start,end) of `spoken` at evenly spaced frames inside [start,end] with 0.9; `noise` = (start,end) stretches that carry random OTHER letters (a different sound)"""
     p=np.full((T,V),0.1/(V-1),np.float32); p[:,C.BLANK]=0.9; rng=np.random.RandomState(3)
@@ -16,7 +17,7 @@ def synth(T,spoken,noise=()):
         for j,t in enumerate(L):
             f=min(T-1,int((s+(e-s)*(j+0.5)/len(L))/FR)); p[f]=0.1/(V-1); p[f,t]=0.9
     for s,e in noise:
-        for f in range(int(s/FR),int(e/FR),6): i=int(rng.randint(2,V)); p[f]=0.1/(V-1); p[f,i]=0.9
+        for f in range(int(s/FR),int(e/FR),3): i=int(rng.choice(LET)); p[f]=0.1/(V-1); p[f,i]=0.9          # (letters at the pace of speech, every 0.06 s)
     return np.log(p/p.sum(1,keepdims=True))
 word=lambda gg,s,e,src='q': dict(g=gg,start=s,end=e,src=src)
 dec=lambda ws: [word(gg,s,e) for gg,s,e in ws]
@@ -78,7 +79,8 @@ T3=int(14/FR); head=[x for x in sp2 if WORDS[x[0]][2]<=3]
 an2={'vf':VF([(0.5,t)]),'dur':14.0,'ear':None,'ear3':None}
 out=RP.pass_L(dict(an2),synth(T3,sp2),dec(head),[],'k',None); got=sorted(WORDS[w['g']][2] for w in out if w.get('src')=='L')
 check('the rest of a verse is added when its sound follows the chain',got==[4,5,6,7],str(got))
-out=RP.pass_L(dict(an2),synth(T3,head),dec(head),[],'k',None); check('no sound after the chain: nothing is added',not any(w.get('src')=='L' for w in out))
+an2b={'vf':VF([(0.5,head[-1][2]+0.05)]),'dur':14.0,'ear':None,'ear3':None}          # the voiced sound ends with the chain: the reciter stopped
+out=RP.pass_L(dict(an2b),synth(T3,head),dec(head),[],'k',None); check('no sound after the chain: nothing is added',not any(w.get('src')=='L' for w in out))
 out=RP.pass_L(dict(an2),synth(T3,head,noise=[(sp2[3][1],sp2[6][2])]),dec(head),[],'k',None); check('other sound after the chain (speech): nothing is added',not any(w.get('src')=='L' for w in out),str([WORDS[w['g']][:3] for w in out if w.get('src')=='L']))
 tail=[x for x in sp2 if WORDS[x[0]][2]>=5]; an3=dict(an2,vf=VF([(sp2[0][1]-0.1,sp2[6][2])]))
 out=RP.pass_L(dict(an3),synth(T3,sp2),dec(tail),[],'k',None); got=sorted(WORDS[w['g']][2] for w in out if w.get('src')=='L')

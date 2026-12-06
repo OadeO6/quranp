@@ -182,6 +182,29 @@ def _audit_sound(an,out):
     elif out and un>=UNEXPLAINED_WARN_S and un>=UNEXPLAINED_WARN_FRAC*sound: w.append(dict(code='mostly_unexplained',message=f'{un:.0f} s of {sound:.0f} s of sound are not captioned: speech between recitations, or recitation the engine could not recognise'))
     return dict(sound_seconds=r2(sound),unexplained_sound_seconds=r2(un),warnings=w)
 LONG_UNCAPTIONED_S=8.0          # s of voiced sound in ONE stretch between two captions (or before the first / after the last) that no caption explains: a statement of fact the consumer can mark, whatever it was (speech, noise, a recitation the models could not recognise): measured on 676 gaps of the generated sets, a shorter threshold flags a quarter of all gaps
+INFERRED_TOL_S=0.3
+def _audit_inferred(an,out):
+    """WORDS THAT NO ACOUSTIC MODEL HEARD.  Pass L puts back a word that the text and the sound's room demand (a hole between two captioned words of one verse, the rest of a verse that stops, the start of a verse that opens late)
+    even when the ears say nothing there (a cough, a pop, reverb): the structure is the evidence.  Each run of such words that is still on screen is a warning `words_inferred` {surah, ayah, words, from_s, to_s}: the words are
+    very probably recited, but nothing in the sound confirms them letter by letter, so a consumer may show them differently or ask for a check."""
+    inf=an.get('inferred') or []
+    if not inf: return []
+    vs=[d for d in out if d.get('type')=='verse' and d.get('words')]; shown=[]          # (global word, start, end) of every word on screen
+    for d in vs:
+        parts=[(d['surah'],d['ayah'],d['word_range'])]+[(c['surah'],c['ayah'],c['word_range']) for c in d.get('continues',[])]; q=0
+        for su,ay,(w0,w1) in parts:
+            for w in range(w0,w1+1):
+                if q<len(d['words']): shown.append((VERSE_START[(su,ay)]+w-1,d['words'][q][0],d['words'][q][1])); q+=1
+    keep=sorted({(g,a_,b_) for g,a_,b_ in shown if any(g==g0 and abs(a_-s0)<=INFERRED_TOL_S and abs(b_-e0)<=INFERRED_TOL_S for g0,s0,e0 in inf)},key=lambda x:x[1])
+    res=[]; run=[]
+    for x in keep+[None]:
+        if x is not None and run and x[0]==run[-1][0]+1 and x[1]-run[-1][2]<=1.5: run.append(x); continue
+        if run:
+            f=WORDS[run[0][0]]; l=WORDS[run[-1][0]]
+            res.append(dict(code='words_inferred',message=f'{len(run)} word(s) ({f[0]}:{f[1]}:{f[2]} .. {l[0]}:{l[1]}:{l[2]}) between {run[0][1]:.1f} s and {run[-1][2]:.1f} s are placed by the structure of the verse: the sound there has room for them but no acoustic model hears them',
+                            surah=f[0],ayah=f[1],words=[list(WORDS[g][:3]) for g,_,_ in run[:20]],from_s=r2(run[0][1]),to_s=r2(run[-1][2])))
+        run=[x] if x is not None else []
+    return res
 NO_ROOM_S=0.4          # s: two captions closer than this leave no time for a reciter to have skipped words (see _audit_continuity)
 OPEN_NEAR_S=30.0       # s: words that the captions show within this time around a gap or an open edge are not missing (a step back, a reordered passage): measured, false alarms 22 -> 10 on the hold-out, none of the covered losses lost
 def _audit_continuity(an,out):
@@ -331,7 +354,7 @@ def build(k,an,ranges,duration=None,video_name=None,translations=None,sentences=
     summary=dict(duration=r2(dur),recitation_seconds=r2(tot),recitation_percent=r2(100*tot/dur) if dur else 0,
         segments=len(out),surahs=surahs,verses=verses,repeated_segments=sum(1 for d in out if d.get('repeat')),
         has_basmala=any(d['type']=='basmala' for d in out),has_istiadha=any(d['type']=='istiadha' for d in out))
-    summary.update(_audit_sound(an,out)); summary['warnings']=summary.get('warnings',[])+_audit_continuity(an,out)
+    summary.update(_audit_sound(an,out)); summary['warnings']=summary.get('warnings',[])+_audit_continuity(an,out)+_audit_inferred(an,out)
     if an.get('ear3_skipped'): summary['warnings'].append(dict(code='third_ear_skipped_low_memory',message='the optional third acoustic model was not loaded for lack of free memory: on a noisy recording a few words may be missing that a run with more memory would show'))
     J=dict(schema='quran-translation-timeline/1',input=dict(file=video_name or k,duration=r2(dur)),translation=TRN.get(tids[0]).meta(),summary=summary,segments=out)
     if len(tids)>1: J['translations']=[TRN.get(t_).meta() for t_ in tids]
