@@ -77,6 +77,11 @@ out_off,_=run_edge(head,[(0.5,sp2[-1][2]+0.1)],G=OFF); check('  ... switched off
 out,_=run_edge(head,[(0.5,head[-1][2]+0.05)]); check('no sound after the chain: nothing is added',L_(out)==[],L_(out))
 out,_=run_edge(head,[(0.5,head[-1][2]+9.0)]); check('nine seconds of sound after the chain (a different recitation): nothing is added',L_(out)==[],L_(out))
 out,_=run_edge(head,[(0.5,sp2[-1][2]+0.1)],speech=[(sp2[4][1],sp2[-1][2])]); check('speech after the chain: nothing is added',L_(out)==[],L_(out))
+# ---- 8b. the clip ends inside the verse with sound to its last frames: NOT filled (found by the generated sets: 18:2 of an own video ends in the middle of word 11, the sound to the last frame is that word's own tail; four invented words)
+def clip(tail_sound,G=None):
+    head_end=head[-1][2]; an={'vf':VF([(0.5,head_end+tail_sound)]),'dur':head_end+tail_sound,'ear':None,'ear3':None}
+    return RP.pass_L(an,synth(T3,head),dec(head),[],'k',None,G or ON),an
+out,an=clip(0.45); check('the recording ends inside the verse with a little sound after the chain (0.45 s for three words): nothing is invented',L_(out)==[],L_(out))
 # ---- 9. the beginning of a verse that opens late (head)
 tail=[x for x in sp2 if WORDS[x[0]][2]>=4]; out,an=run_edge(tail,[(0.3,sp2[-1][2]+0.5)]); got=L_(out)
 check('the beginning of a verse (3 words) is added when the sound in front of the chain fits',got==[1,2,3],got)

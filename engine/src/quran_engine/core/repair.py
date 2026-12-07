@@ -2329,6 +2329,12 @@ def pass_fragments(an,lp,words,diag,G=None):
             diag.append(dict(p='FR',unit=(round(t0,2),round(t1,2)),added=[],removed=[WORDS[w['g']][:3] for w in grp],whisper='',why=why))
         i=j+1
     return [w for w in out if id(w) not in drop] if drop else out
+def _safe_pass(name,fn,words,diag):
+    """the completion passes of round 23 (structure fill, skipped words) only ADD words; if one of them fails on some unforeseen input the recording keeps the words it had instead of being lost (the failure goes into diag)"""
+    try: return fn()
+    except Exception as e:
+        diag.append(dict(p=name+'-error',unit=(0,0),added=[],removed=[],whisper='',error=type(e).__name__+': '+str(e)[:160]))
+        return words
 def _last_passes(an,lp,words,diag,k,wav,P,T):
     """the passes that complete what the sound holds, after every pass that removes words: the time a pass-U word took from its neighbour returns (give_back), a run no sound supports where it stands is laid where the sound
     is (J), the words between two words of one surah and at the edges of a chain are put back (L), and what the sound still holds that nothing explains is searched for repeats of the complete phrases (P)"""
@@ -2342,7 +2348,6 @@ def _last_passes(an,lp,words,diag,k,wav,P,T):
     words=pass_alike(an,lp,words,diag); T('alike',words)          # the chains are complete: a foreign phrase left between two of them is compared with the text's own words
     words=pass_Z(an,lp,words,diag); T('Z0',words)          # before the repeat pass: a template must not copy words that were never said (it runs once more after the clamp, on the final words)
     if P['P']: words=pass_P(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('P',words)          # the chains are complete (the templates too)
-    if P['L']: words=pass_L(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav',L_STRUCT); T('Ls',words)          # last: the words the text and the sound's room demand although no ear hears them (after the twin phrases are settled: a mislabelled chain is not extended)
     return words
 def drop_inside_formula(words,diag):
     """a word laid inside the time of a basmala or isti'adha word is not there: the sound is the formula's (muqattaat2_03: '46:1' and '42:4' laid inside the basmala kept the real 'Ha-Mim' from being added as the
@@ -2416,9 +2421,151 @@ def pass_Z(an,lp,words,diag,G=None):
             diag.append(dict(p='Z',unit=(round(w['start'],2),round(w['end'],2)),added=[('stray',[WORDS[exp['g']][:3]])],removed=[WORDS[w['g']][:3]],whisper='',dll=round(float(d_w),2),dll_expected=round(float(d_e),2)))
             nw=dict(w,g=exp['g'],src='Z'); out[next(q for q,x in enumerate(out) if x is w)]=nw; real[i]=nw          # (a new dict: the caller's words are never changed in place)
     return out
-def _tail(an,words,diag,TR,T,lp=None):
+SKIP_GATE=dict(max_words=2,pause_max=0.8,min_word=0.08,per_word=0.10,anchor_gap=3.0,near=30.0,min_chain=3,ctx_max=6,edge_gap=4.0,free_max=0.4,pad=0.05,anchor_per_letter=0.03,near_whole=8.0)
+_SKIDX=[None]
+def _skel_index():
+    """first-word skeleton -> every position of the Quran that starts with it (built once): the 'could this sound be somewhere else' test of pass_skip"""
+    if _SKIDX[0] is None:
+        from qtext import SK
+        d={}
+        for q,x in enumerate(SK): d.setdefault(x,[]).append(q)
+        _SKIDX[0]=d
+    return _SKIDX[0]
+def skel_ambiguous(g,L,side):
+    """True when the L words that END at word g (side 'after': what follows them is asked) or START at word g (side 'before': what precedes them) also stand somewhere else in the Quran with a DIFFERENT neighbour word: the chain
+    could be that other place, and a word recovered next to it could belong to another verse (a twin phrase).  The words are compared by their letter skeleton."""
+    from qtext import SK
+    idx=_skel_index(); n=len(SK)
+    if side=='after':
+        s0=g-L+1
+        if s0<0 or g+1>=n: return True
+        ctx=SK[s0:g+1]; nxt=SK[g+1]
+        for p in idx.get(ctx[0],()):
+            if p!=s0 and p+L<n and SK[p:p+L]==ctx and SK[p+L]!=nxt: return True
+    else:
+        if g<1 or g+L>n: return True
+        ctx=SK[g:g+L]; prv=SK[g-1]
+        for p in idx.get(ctx[0],()):
+            if p!=g and p>=1 and p+L<=n and SK[p:p+L]==ctx and SK[p-1]!=prv: return True
+    return False
+def skel_hole_ambiguous(a_g,LA,b_g,LB,max_mid=4):
+    """True when the text 'the LA words that end at word a_g ... the LB words that start at word b_g' (a_g and b_g in ONE text, the words between them missing) also stands somewhere else in the Quran with DIFFERENT words in the middle (a twin
+    pair: the chains could be that other place, and the words recovered between them could belong to another verse).  A chain whose words stand elsewhere on ONE side only is no danger: the other side fixes the place."""
+    from qtext import SK
+    idx=_skel_index(); n=len(SK); a0=a_g-LA+1
+    if a0<0 or b_g+LB>n: return True
+    ctxA=SK[a0:a_g+1]; ctxB=SK[b_g:b_g+LB]; mid=SK[a_g+1:b_g]
+    for p in idx.get(ctxA[0],()):
+        if p==a0 or SK[p:p+LA]!=ctxA: continue
+        for m2 in range(0,max_mid+1):
+            q=p+LA+m2
+            if q+LB<=n and SK[q:q+LB]==ctxB and SK[p+LA:q]!=mid: return True
+    return False
+def pass_skip(an,words,diag,G=None):
+    """A WORD OR TWO THE RECITER LEFT OUT (or that no ear picked up and no sound holds).  The owner's rule: a reciter's slip is not followed - one or two words that are missing from a verse the recitation obviously goes on
+    with are ADDED, so that the caption (and its translation) is the whole verse, and the result SAYS so: an['skipped'] (warning `words_skipped`: no time for them in the sound).  Three places, all with the same care
+    (no word may be invented and no verse mixed up with a look-alike):
+      * INSIDE a verse (or across a verse boundary): two captioned words of one surah follow each other without a pause (< pause_max) and one or two Quran words are missing between them; laid at the junction;
+      * THE END of a verse: a chain that stops one or two words before its verse ends, and the next caption is the FIRST word of the next verse (the reciter went on correctly) within edge_gap s;
+      * THE START of a verse: a chain that begins one or two words after its verse begins, and the caption before it is the LAST word of the verse before it.
+    Always: every neighbour is part of a chain of >= min_chain words of one verse, and the words that stand next to the missing ones are not found anywhere else in the Quran with a different neighbour (skel_ambiguous: a twin
+    phrase could be the other place); no other caption overlaps or stands between; the missing words are not on screen elsewhere near that time (a repeat); no basmala between; at the verse edges the pause holds no voiced
+    sound that nothing explains (that is the structure fill's, or somebody else's words).  Runs after the pass that removes squeezed words (pass Z): the last word of the pipeline."""
+    from qtext import VERSE_START,Q
+    G=G or SKIP_GATE; out=[dict(w) for w in sorted(words,key=lambda w:w['start'])]; real=[w for w in out if WORDS[w['g']][0]>0]; add=[]; rows=[]; N=len(real)
+    back=[0]*N; fwd=[0]*N          # how many words continue each word on its left / right (consecutive in the text, close in time)
+    for i in range(1,N):
+        if real[i]['g']==real[i-1]['g']+1 and real[i]['start']-real[i-1]['end']<=G['anchor_gap']: back[i]=back[i-1]+1
+    for i in range(N-2,-1,-1):
+        if real[i+1]['g']==real[i]['g']+1 and real[i+1]['start']-real[i]['end']<=G['anchor_gap']: fwd[i]=fwd[i+1]+1
+    vf=an.get('vf'); units=vf.units(0.25) if vf is not None else None
+    import slots as SL
+    def free_sound(t0,t1):
+        if units is None: return 0.0
+        spans=[(w['start'],w['end']) for w in out]
+        return sum(y-x for x,y in SL.islands(units,spans,t0,t1,G['pad'],0.2))
+    def vend(g_): s_,ay,_=WORDS[g_][:3]; return VERSE_START[(s_,ay)]+len(Q[str(s_)]['verses'][ay-1]['words'])-1
+    def onscreen(miss,t,whole=False):          # the missing words are on screen near that time: a repeat or a reordered passage.  A chain that is a WHOLE instance of its verse (it runs from the verse's first word / to its last: a verse recited twice is complete twice) is refused only when the other copy is close (< near_whole s: a repeat right next to it)
+        return any(w['g'] in miss and abs(w['start']-t)<=(G['near_whole'] if whole else G['near']) for w in real)
+    def from_start(i): return back[i]+1>=WORDS[real[i]['g']][2]
+    def to_end(i): s_,ay,wi=WORDS[real[i]['g']][:3]; return fwd[i]+1>=len(Q[str(s_)]['verses'][ay-1]['words'])-wi+1
+    def basmala_between(t0,t1): return any(WORDS[w['g']][0]<=0 and t0-0.05<=w['start']<=t1+0.05 for w in out)
+    def lay(miss,s0,e1,a=None,b=None,key='skipped'):
+        tot=sum(len(PB.word_letters(g_)) for g_ in miss); t=s0; new=[]
+        for g_ in miss:
+            d=(e1-s0)*len(PB.word_letters(g_))/tot; new.append(dict(g=g_,start=round(t,3),end=round(t+d,3),src='skip')); t+=d
+        if a is not None: a['end']=min(a['end'],round(s0,3))
+        if b is not None: b['start']=max(b['start'],round(e1,3))
+        add.extend(new); an.setdefault(key,[]).extend((w['g'],w['start'],w['end']) for w in new)          # 'skipped': no time for them in the sound; 'inferred': their time was taken from a neighbour that the decoder stretched over them (the reciter DID say them)
+    import complete as _CP
+    def pace(t): return _CP._local_rate(real,t,20.0) or _CP._local_rate(real,t,60.0)          # letters per second of the recitation around t
+    def stretch(w,rl): return max(0.0,(w['end']-w['start'])-(1.5*len(PB.word_letters(w['g']))/rl+0.25))          # seconds a word is held beyond what its letters need at that pace (+ a hold allowance): the sound of the missing words may lie inside it (the decoder stretched the neighbour over them)
+    def need_of(miss,rl): return min(4.0,max(len(miss)*G['per_word'],sum(len(PB.word_letters(g_)) for g_ in miss)/rl))
+    def L_of(i,side): return min(G['ctx_max'],(back[i] if side=='after' else fwd[i])+1)
+    def need_chain(i,side):          # a chain must have min_chain words, or reach the verse's own edge when the verse has fewer on that side (the third word of a verse has two before it)
+        s_,ay,wi=WORDS[real[i]['g']][:3]; n_=len(Q[str(s_)]['verses'][ay-1]['words'])
+        return max(2,min(G['min_chain'],wi if side=='after' else n_-wi+1))          # (never a lone word, even where the verse ends)
+    def solid(w): return (w['end']-w['start'])>=G['anchor_per_letter']*len(PB.word_letters(w['g']))          # a word squeezed into less than 0.03 s per letter is a decoder artefact: nothing is built on it
+    def chain_ok(i,side): return (back[i] if side=='after' else fwd[i])+1>=need_chain(i,side) and solid(real[i])
+    for i in range(N-1):
+        a,b=real[i],real[i+1]
+        # ---- inside a verse / across a verse boundary
+        if WORDS[a['g']][0]==WORDS[b['g']][0] and b['start']>=a['start'] and 1<=b['g']-a['g']-1<=G['max_words']:
+            m=b['g']-a['g']-1; miss=list(range(a['g']+1,b['g'])); gap=b['start']-a['end']
+            if gap<G['pause_max'] and chain_ok(i,'after') and chain_ok(i+1,'before') and not onscreen(miss,a['end']) and not basmala_between(a['end'],b['start']) \
+               and not skel_hole_ambiguous(a['g'],L_of(i,'after'),b['g'],L_of(i+1,'before')):
+                c=0.5*(a['end']+b['start']); need=m*G['per_word']; key_='skipped'
+                s0=max(a['start']+G['min_word'],min(a['end'],c-0.5*need)); e1=min(b['end']-G['min_word'],max(b['start'],c+0.5*need))
+                rl=pace(c)
+                if rl:          # the time the words need at the pace of the recitation: from the gap, then from a neighbour that is held beyond what its letters need (the decoder stretched it over the missing words), else the squeeze above
+                    need_=need_of(miss,rl); g_=max(0.0,b['start']-a['end']); rem=max(0.0,need_-g_); bu=min(stretch(b,rl),rem); au=min(stretch(a,rl),rem-bu)
+                    if g_+bu+au>=m*G['per_word'] and (bu>0 or au>0 or g_>=need_): s0=min(a['end'],b['start'])-au; e1=max(a['end'],b['start'])+bu; key_='inferred' if (au>0 or bu>0) else 'skipped'
+                if e1-s0>=m*G['min_word']:
+                    lay(miss,s0,e1,a,b,key_); rows.append((WORDS[a['g']][:3],[WORDS[g_][:3] for g_ in miss],'hole',round(s0,2),round(e1,2))); continue
+        # ---- the end of a verse: the chain stops 1-2 words early and the NEXT verse begins right
+        s_,ay,wi=WORDS[a['g']][:3]; last=vend(a['g'])
+        if 1<=last-a['g']<=G['max_words'] and chain_ok(i,'after') and not (i+1<N and b['g']==a['g']+1):
+            nv=VERSE_START.get((s_,ay+1)) if (s_,ay+1) in VERSE_START else None
+            gap=b['start']-a['end']
+            if nv is not None and b['g']==nv and fwd[i+1]>=1 and solid(b) and 0<=gap<=G['edge_gap'] and b['start']>=a['end']:
+                miss=list(range(a['g']+1,last+1)); need=len(miss)*G['per_word']
+                if not onscreen(miss,a['end'],from_start(i)) and not skel_hole_ambiguous(a['g'],L_of(i,'after'),b['g'],L_of(i+1,'before')) and free_sound(a['end'],b['start'])<G['free_max']:
+                    s0=a['end'] if gap>=need+0.04 else max(a['start']+G['min_word'],a['end']-(need+0.04-gap)); e1=min(s0+need,b['start']-0.02) if gap>=need+0.04 else min(b['start'],s0+need)
+                    s0=min(s0,a['end']) if gap<need+0.04 else a['end']+0.01
+                    if gap>=need+0.04: e1=s0+need
+                    rl=pace(a['end']); key_='skipped'
+                    if rl:
+                        need_=need_of(miss,rl); g_=max(0.0,b['start']-0.02-a['end']); ug=min(g_,need_); au=min(stretch(a,rl),need_-ug)
+                        if ug+au>=len(miss)*G['per_word']: s0=a['end']-au+(0.01 if au==0 else 0.0); e1=s0+ug+au; key_='inferred' if au>0 else 'skipped'
+                    if e1-s0>=len(miss)*G['min_word']:
+                        lay(miss,s0,e1,a,None,key_); rows.append((WORDS[a['g']][:3],[WORDS[g_][:3] for g_ in miss],'end',round(s0,2),round(e1,2))); continue
+        # ---- the start of a verse: the chain begins 1-2 words late and the PREVIOUS verse ended right
+        s_,ay,wi=WORDS[b['g']][:3]; first=VERSE_START[(s_,ay)]
+        if 1<=b['g']-first<=G['max_words'] and chain_ok(i+1,'before') and not a['g']==b['g']-1:
+            pv_last=first-1; gap=b['start']-a['end']
+            if ay>1 and a['g']==pv_last and WORDS[a['g']][0]==s_ and back[i]>=1 and solid(a) and 0<=gap<=G['edge_gap'] and b['start']>=a['end']:
+                miss=list(range(first,b['g'])); need=len(miss)*G['per_word']
+                if not onscreen(miss,b['start'],to_end(i+1)) and not skel_hole_ambiguous(a['g'],L_of(i,'after'),b['g'],L_of(i+1,'before')) and free_sound(a['end'],b['start'])<G['free_max']:
+                    if gap>=need+0.04: e1=b['start']-0.01; s0=e1-need
+                    else: s0=min(a['end'],b['start']); e1=min(b['end']-G['min_word'],max(b['start'],s0+need))
+                    rl=pace(b['start']); key_='skipped'
+                    if rl:
+                        need_=need_of(miss,rl); g_=max(0.0,b['start']-(a['end']+0.02)); ug=min(g_,need_); bu=min(stretch(b,rl),need_-ug)
+                        if ug+bu>=len(miss)*G['per_word']: e1=b['start']+bu-(0.01 if bu==0 else 0.0); s0=e1-ug-bu; key_='inferred' if bu>0 else 'skipped'
+                    if e1-s0>=len(miss)*G['min_word']:
+                        lay(miss,s0,e1,None,b,key_); rows.append((WORDS[b['g']][:3],[WORDS[g_][:3] for g_ in miss],'start',round(s0,2),round(e1,2)))
+    for r in rows: diag.append(dict(p='skip',unit=(r[3],r[4]),added=[('skip-'+r[2],r[1])],removed=[],whisper=''))
+    return sorted(out+add,key=lambda w:w['start'])
+def _late_fill(an,lp,k,wav,P,diag):
+    """the structure fill as a hook of `_tail` (None when pass L is switched off)"""
+    if not P['L']: return None
+    return lambda w: pass_L(an,lp,w,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav',L_STRUCT)
+def _tail(an,words,diag,TR,T,lp=None,late=None):
     words=clamp_pauses(words,an['vf']); T('clamp',words)        # invariant must also hold for words added by the passes (interpolated/probed)
-    if lp is not None: words=pass_Z(an,lp,words,diag); T('Z',words)
+    if lp is not None:
+        words=pass_Z(an,lp,words,diag); T('Z',words)
+        if late is not None: words=_safe_pass('Ls',lambda: late(words),words,diag); T('Ls',words)          # the words the text and the sound's room demand although no ear hears them: AFTER the last pass that removes words (pass Z can dissolve the chain a fill would stand on: 1:1:1 in front of a basmala word that Z then left alone) and after the twin phrases are settled
+        words=_safe_pass('skip',lambda: pass_skip(an,words,diag),words,diag); T('skip',words)          # last: the words a reciter left out inside a flow are shown (and reported), no pass removes them again
     if TR is not None: an['trace']=TR
     spans=regroup(words)
     # a decoded single word that lasts <80 ms and is not part of a chain is a decoder artefact, not recitation
@@ -2438,7 +2585,7 @@ def finish_repair(an,k,passes=None,wav=None):
     def T(name,w):
         if TR is not None: TR.append((name,sorted((x['g'],round(x['start'],2),round(x['end'],2),x.get('src','q')) for x in w)))
     words=_last_passes(an,lp,pre['words'],pre['diag'],k,wav or an.get('wav'),P,T)
-    return _tail(an,words,pre['diag'],TR,T,lp=lp)
+    return _tail(an,words,pre['diag'],TR,T,lp=lp,late=_late_fill(an,lp,k,wav,P,pre['diag']))
 def repair(an,k,passes=None,wav=None,finish=True):
     """decode words -> the repair passes -> spans.  finish=False stops before the passes that complete what the sound holds (give_back, J, L): their input is kept in an['_pre'] and `finish_repair` runs them on the FINAL
     analysis, so that they never change what the second analysis pass of analyze_full sees (the first result decides whether and where it runs)"""
@@ -2477,4 +2624,4 @@ def repair(an,k,passes=None,wav=None,finish=True):
     words=pass_N(an,lp,words,diag); T('N',words)      # two words of different verses never share one sound
     an['_pre']=dict(words=[dict(w) for w in words],diag=diag,TR=TR)          # the input of finish_repair
     if finish: words=_last_passes(an,lp,words,diag,k,wav,P,T)
-    return _tail(an,words,diag,TR,T,lp=lp if finish else None)
+    return _tail(an,words,diag,TR,T,lp=lp if finish else None,late=_late_fill(an,lp,k,wav,P,diag) if finish else None)
