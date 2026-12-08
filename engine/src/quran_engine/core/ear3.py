@@ -21,13 +21,37 @@ def available():
         import transformers  # noqa: F401
         return all(os.path.exists(f'{DIR}/{f}') for f in ('config.json','model.safetensors','vocab.json'))
     except Exception: return False
+def _distinct_positions(module,query,key):
+    """the library's relative-key position term (transformers _apply_relative_key_position_encoding) without its frames x frames x 64 table in every layer: the distances are clipped to -left..right, so the product with
+    each of the DISTINCT position vectors is computed once and looked up.  The same numbers (checked: identical output), 1.3 - 1.5 x faster on the CPU, a fraction of the memory (Round 25)"""
+    import torch
+    ql,kl=query.shape[2],key.shape[2]; L=module.left_max_position_embeddings
+    per=torch.matmul(query,module.distance_embedding.weight.to(query.dtype).t())
+    idx=torch.clamp(torch.arange(kl,device=query.device)[None,:]-torch.arange(ql,device=query.device)[:,None],-L,module.right_max_position_embeddings)+L
+    return query,torch.gather(per,3,idx.expand(query.shape[0],query.shape[1],ql,kl))*module.scaling
+def _faster_positions():
+    try:
+        import transformers.models.wav2vec2_bert.modeling_wav2vec2_bert as M
+        if hasattr(M,'_apply_relative_key_position_encoding'): M._apply_relative_key_position_encoding=_distinct_positions
+    except Exception: pass          # another transformers version: its own code runs
 def _model():
     if 'm' not in _S:
         import torch,threads as TH
         from transformers import Wav2Vec2BertForCTC
-        torch.set_num_threads(TH.default_threads())
+        torch.set_num_threads(TH.default_threads()); _faster_positions()
         _S['m']=Wav2Vec2BertForCTC.from_pretrained(DIR).eval(); _S['vocab']=json.load(open(DIR+'/vocab.json'))['phonemes']
+        dev=_device()
+        if dev!='cpu': _S['m']=_S['m'].to(dev)          # the GPU backend (QURAN_CTC_DEVICE=cuda, tools/modal_engine.py): plain fp32 like the main acoustic model; the default is the CPU
     return _S['m']
+def _device():
+    """where the model runs: QURAN_EAR3_DEVICE, else the main acoustic model's QURAN_CTC_DEVICE, else 'cpu'.  A CUDA request on a machine without CUDA falls back to the CPU (the optional accelerator never makes the engine fail)"""
+    d=os.environ.get('QURAN_EAR3_DEVICE') or os.environ.get('QURAN_CTC_DEVICE') or 'cpu'
+    if d!='cpu':
+        try:
+            import torch
+            if d.startswith('cuda') and not torch.cuda.is_available(): return 'cpu'
+        except Exception: return 'cpu'
+    return d
 def _mel_banks():
     """Kaldi mel filterbank: 80 bins over 20 Hz .. Nyquist, 512-point FFT (written out here: torchaudio is not an engine dependency; checked against torchaudio.compliance.kaldi.fbank)"""
     if 'mb' not in _S:
@@ -73,8 +97,9 @@ def _read(x):
     for s in starts:
         f=features(x[s:s+w])
         if f is None: parts.append((s/SR,None)); continue
-        with torch.inference_mode(): lg=m(input_features=f[0],attention_mask=f[1]).logits
-        parts.append((s/SR,torch.log_softmax(lg[0].float(),-1).numpy()))
+        dev=_device()
+        with torch.inference_mode(): lg=m(input_features=f[0].to(dev),attention_mask=f[1].to(dev)).logits
+        parts.append((s/SR,torch.log_softmax(lg[0].float(),-1).cpu().numpy()))
     total=int(math.ceil(n/SR/FR3)); V=next(p for _,p in parts if p is not None).shape[1]; full=np.full((total,V),np.nan,np.float32)
     for j,(t,lp) in enumerate(parts):
         if lp is None: continue
@@ -92,6 +117,10 @@ def release():
     """give the 2.4 GB of the model back (a persistent worker keeps its memory otherwise): the next stretch asked for loads it again"""
     _S.pop('m',None)
     import gc; gc.collect()
+    try:
+        import torch
+        if torch.cuda.is_available(): torch.cuda.empty_cache()
+    except Exception: pass
 def logprobs(k,wav,t0,t1):
     """(lp, a0): the engine-vocabulary posteriors of the stretch [t0-MARGIN, t1+MARGIN] (cut to the audio) and the time a0 (s) of its first 20 ms frame; cached under work/ear3 by audio key, stretch and model.  A first run
     and a replay give identical numbers (the array is rounded to float16 before it is returned, as ear2 does); an unwritable or corrupt cache costs the recomputation, never the result"""

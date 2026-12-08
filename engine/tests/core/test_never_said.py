@@ -80,6 +80,11 @@ foreign=[G(2,94,w) for w in range(7,14)]
 w7=[W(g,a,b) for a,b,g in run_(A_,0.2)]+[W(g,a,b) for a,b,g in run_(foreign,0.2+0.7*6)][:6]+[W(g,a,b) for a,b,g in run_(B_,0.2+0.7*12)]
 new7,rows7=CP.lookalikes(w7,lp7)
 check('a foreign phrase between two runs of one surah gives way to the words the text expects (and the sound holds)',[WORDS[w['g']][:3] for w in new7]==[(62,6,w) for w in range(1,18)],[WORDS[w['g']][:3] for w in new7])
+# an earlier pass has already taken some of the mis-read words out: they are still part of what was shown there, not 'other speech' (Round 25)
+w7t=[w for w in w7 if not (WORDS[w['g']][0]==2 and w['start']>0.2+0.7*8)]; taken=[w for w in w7 if w not in w7t]
+without,_=CP.lookalikes([dict(w) for w in w7t],lp7)
+new7t,rows7t=CP.lookalikes([dict(w) for w in w7t],lp7,dropped=[(taken[0]['start'],taken[-1]['end'],[w['g'] for w in taken])])
+check('... also when an earlier pass removed part of the foreign phrase',[WORDS[w['g']][:3] for w in new7t]==[(62,6,w) for w in range(1,18)] and len(taken)>=3 and [w['g'] for w in without]==[w['g'] for w in w7t],([WORDS[w['g']][:3] for w in new7t],len(taken),len(without)))
 # the sound really holds the foreign phrase (a quotation of another verse): it stays
 spec8=run_(A_,0.2)+run_(foreign[:6],0.2+0.7*6)+run_(B_,0.2+0.7*12); lp8=synth(spec8,0.2+0.7*17+1.0)
 new8,rows8=CP.lookalikes([dict(w) for w in w7],lp8)

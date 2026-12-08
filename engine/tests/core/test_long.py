@@ -1,5 +1,6 @@
 """tests/test_long.py - long recordings: memory stays flat, values stay the same, a recording that cannot fit is refused or stopped with a message (docs/ISSUES.md Round 22).
-  1. the block-wise features (analyze_video.audio_feats, periodicity, dtwmatch.features) equal the whole-file formulas of the earlier code BIT FOR BIT, also with tiny blocks (every block edge is exercised)
+  1. the block-wise features (analyze_video.audio_feats, periodicity, dtwmatch.features) equal the whole-file formulas of the earlier code, also with tiny blocks (every block edge is exercised): level and the log-mel frames bit for
+     bit; pitch and periodicity, since Round 25 computed with a float32 FFT, to rounding (pitch within 0.05 Hz, the same voiced frames; periodicity within 1e-4)
   2. analyze_video.read_window equals slicing a read of the whole file
   3. memguard: the estimate, the refusal (clear message with the length that fits), the exit descriptions, the watchdog (a process over its ceiling reports and exits with EXIT_MEMORY)
   4. a SIXTY MINUTE recording through audio_feats under a hard address-space limit: it must finish, with a peak resident memory far below the 0.36 GB per minute of the whole-file code
@@ -17,12 +18,16 @@ from long_reference import SR,voiced,ref_feats,ref_logmel,ref_hf_level
 # ---- 1. block-wise features == whole-file formulas
 import analyze_video as AV,periodicity as PR,dtwmatch as DM
 with tempfile.TemporaryDirectory() as td:
-    x=voiced(40.0); w=td+'/a.wav'; sf.write(w,x,SR,subtype='FLOAT'); old=ref_feats(x); fb0,pb0,yc0=AV.FEAT_BLOCK,PR.PER_BLOCK,AV.YIN_CONTEXT
-    for fb,pb in ((6000,4000),(701,333),(97,53),(8,5)):
+    x=voiced(40.0); w=td+'/a.wav'; sf.write(w,x,SR,subtype='FLOAT'); old=ref_feats(x); fb0,pb0=AV.FEAT_BLOCK,PR.PER_BLOCK
+    voiced_=lambda f:(f>75)&(f<480)
+    def same(o,n): return (np.array_equal(o['db'],n['db']) and o['f0'].shape==n['f0'].shape and np.array_equal(voiced_(o['f0']),voiced_(n['f0'])) and bool(np.all(np.abs(o['f0']-n['f0'])<=0.05))
+                           and o['per'].shape==n['per'].shape and bool(np.all(np.abs(o['per']-n['per'])<=1e-4)))
+    def worst(o,n): return {k:float(np.nanmax(np.abs(o[k]-n[k]))) if len(o[k]) and o[k].shape==n[k].shape else str((o[k].shape,n[k].shape)) for k in o}
+    for fb,pb in ((6000,1000),(701,333),(97,53),(8,5)):
         AV.FEAT_BLOCK=fb; PR.PER_BLOCK=pb; new=AV.audio_feats('t',w)
-        check('audio_feats in blocks of %d / %d frames equals the whole-file formulas (db, f0, periodicity), bit for bit'%(fb,pb),all(np.array_equal(old[k],new[k],equal_nan=True) for k in old),{k:float(np.nanmax(np.abs(old[k]-new[k]))) for k in old})
+        check('audio_feats in blocks of %d / %d frames equals the whole-file formulas (db, f0, periodicity)'%(fb,pb),same(old,new),worst(old,new))
     AV.FEAT_BLOCK,PR.PER_BLOCK=fb0,pb0
-    for L in (640,1000,1601,3217): xs=voiced(L/SR,seed=L)[:L]; sf.write(w,xs,SR,subtype='FLOAT'); AV.FEAT_BLOCK=17; PR.PER_BLOCK=9; o=ref_feats(xs); nw=AV.audio_feats('t',w); AV.FEAT_BLOCK,PR.PER_BLOCK=fb0,pb0; check('audio_feats of a recording of only %d samples equals the whole-file formulas'%L,all(np.array_equal(o[k],nw[k],equal_nan=True) for k in o))
+    for L in (640,1000,1601,3217): xs=voiced(L/SR,seed=L)[:L]; sf.write(w,xs,SR,subtype='FLOAT'); AV.FEAT_BLOCK=17; PR.PER_BLOCK=9; o=ref_feats(xs); nw=AV.audio_feats('t',w); AV.FEAT_BLOCK,PR.PER_BLOCK=fb0,pb0; check('audio_feats of a recording of only %d samples equals the whole-file formulas'%L,same(o,nw),worst(o,nw))
     xm=voiced(30.0,seed=5); DM.FEAT_BLOCK=700; f_new=DM.features(xm); DM.FEAT_BLOCK=6000; f_new2=DM.features(xm); f_old=ref_logmel(xm)
     check('dtwmatch.features in blocks of 700 and 6000 frames equals the whole-file formula',np.array_equal(f_new,f_old) and np.array_equal(f_new2,f_old),float(np.abs(f_new-f_old).max()))
     import hf_features as HF; xh=voiced(35.0,seed=11); sf.write(w,xh,SR,subtype='FLOAT'); eh=ref_hf_level(sf.read(w,dtype='float32')[0]); hb0=HF.HF_BLOCK

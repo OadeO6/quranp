@@ -25,19 +25,21 @@ DEPTH_DB=14.0           # dip below local reference that counts as 'silent'
 FLOOR_MARGIN=5.0       # dB above local floor that is still silent
 import os
 ADAPTIVE=bool(int(os.environ.get('VF_ADAPTIVE','1'))); ADAPT_FRAC=0.7; ADAPT_MIN=6.0; ADAPT_MIN_DYN=7.0   # relative-depth pauses (dyn = local ref - floor)
-def _roll(x,w,fn):
-    n=len(x); out=np.empty(n,np.float32); h=w//2
-    # strided percentile on a coarse grid then interpolate (fast enough for 90 s at 10 ms)
-    step=max(1,w//10); idx=np.arange(0,n,step)
-    vals=np.array([fn(x[max(0,i-h):min(n,i+h+1)]) for i in idx],np.float32)
+def _roll(x,w,q):
+    """the q-th percentile of the window of +-w/2 frames around every (w//10)-th frame, interpolated in between.  The windows that lie inside the recording go through ONE np.percentile call (the same values as one call
+    per window, about 10 x faster); the ones cut by an end are taken one by one"""
+    n=len(x); h=w//2; step=max(1,w//10); idx=np.arange(0,n,step); vals=np.empty(len(idx),np.float32)
+    full=(idx-h>=0)&(idx+h+1<=n)
+    if full.any(): vals[full]=np.percentile(np.lib.stride_tricks.sliding_window_view(x,2*h+1)[idx[full]-h],q,axis=1)
+    for j in np.flatnonzero(~full): i=idx[j]; vals[j]=np.percentile(x[max(0,i-h):min(n,i+h+1)],q)
     return np.interp(np.arange(n),idx,vals).astype(np.float32)
 class VoiceFlow:
     def __init__(self,db,f0,min_pause=MIN_PAUSE,depth_db=DEPTH_DB):
         db=np.asarray(db,np.float32); n=len(db)
         k=5; level=np.convolve(np.pad(db,(k//2,k//2),mode='edge'),np.ones(k)/k,mode='valid').astype(np.float32)
         self.n=n; self.level=level; self.f0=np.asarray(f0,np.float32)[:n]
-        self.floor=_roll(level,1000,lambda a:np.percentile(a,5))     # +-5 s
-        self.ref=_roll(level,300,lambda a:np.percentile(a,90))       # +-1.5 s
+        self.floor=_roll(level,1000,5)     # +-5 s
+        self.ref=_roll(level,300,90)       # +-1.5 s
         self.depth=self.ref-level
         # a frame is silent when it dips deeply below its surroundings, or sits near the floor while the floor is clearly below ref
         dyn=self.ref-self.floor
@@ -123,12 +125,18 @@ class VoiceFlow:
     def sound_audit(self,intervals,margin=0.3,floor_db=-50.0,min_unit=0.3):
         """(sound seconds, seconds of it NOT explained): sound = the voice-flow units >= min_unit s whose frames are louder than floor_db (digital silence and a dead line are no sound; noise, music and speech are: a level
         cannot tell them from a voice); explained = within `margin` s of one of `intervals` (the words that were captioned).  One definition for the JSON summary (qjson2) and for the enhancement fallback (analysis2)."""
+        act,cov=self._sound_masks(intervals,margin,floor_db,min_unit)
+        return float(act.sum())*FR,float((act&~cov).sum())*FR
+    def unexplained(self,intervals,margin=0.3,floor_db=-50.0,min_unit=0.3):
+        """the frames sound_audit counts as unexplained (bool, one per voice-flow frame, FR s)"""
+        act,cov=self._sound_masks(intervals,margin,floor_db,min_unit); return act&~cov
+    def _sound_masks(self,intervals,margin,floor_db,min_unit):
         n=self.n; act=np.zeros(n,bool)
         for a,b in self.units(0.25):
             if b-a>=min_unit: act[int(a/FR):min(n,int(b/FR)+1)]=True
         act&=np.asarray(self.level)>=floor_db; cov=np.zeros(n,bool)
         for a,b in intervals: cov[max(0,int((a-margin)/FR)):min(n,int((b+margin)/FR)+1)]=True
-        return float(act.sum())*FR,float((act&~cov).sum())*FR
+        return act,cov
     # ---- prosodic descriptors used by the break model
     def pitch_med(self,t0,t1):
         a=int(max(0,t0)/FR); b=int(max(a+1,t1/FR)); x=self.f0[a:b]; x=x[(x>75)&(x<480)]

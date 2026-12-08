@@ -50,7 +50,7 @@ def ctc_logprobs(wav,threads=None):
     win=int(WIN*sr); hop=int(HOP*sr)
     starts=list(range(0,max(1,n-4*sr),hop)) if n>win else [0]
     parts=[]
-    for s in starts:
+    for s in starts:          # one window at a time on every device: batching shifted the posteriors by < 0.001, enough to flip near-ties of the decode on noisy audio (docs/ISSUES.md Round 24)
         seg=a[s:s+win]; x=(seg-seg.mean())/(seg.std()+1e-7)
         try:
             with torch.inference_mode(): lg=torch.log_softmax(m(torch.from_numpy(x)[None].to(_EAGER[0].device)).logits[0],-1).cpu().numpy()
@@ -84,8 +84,10 @@ def run(src,out_json=None,preview=None,translations=None,sentence_captions=False
     import pipeline2 as P2
     return P2.run(src,out_json,preview,translations=translations,sentence_captions=sentence_captions)
 if __name__=="__main__":
-    ap=argparse.ArgumentParser(); ap.add_argument('input',nargs='?'); ap.add_argument('-o','--output'); ap.add_argument('--preview'); ap.add_argument('--waqf',default=None,choices=['off','strict'],help="strict = caption boundaries follow the mushaf's stop signs (opt-in; default off: the captions follow the reciter's sound)"); ap.add_argument('--translation',default=None,help='translation source id(s), comma separated, the first is primary (default: env QURAN_TRANSLATION or yusuf_ali; --list-translations shows every source with its copyright status)'); ap.add_argument('--list-translations',action='store_true',help='print the supported translation sources with their status (available / unclear / unavailable) and exit'); ap.add_argument('--force-unverified',action='store_true',help="allow translation sources whose status is 'unavailable' (they need the rights holder's explicit permission): without this flag they are refused"); ap.add_argument('--sentence-captions',action='store_true',help='optional: show the WHOLE sentence of the translation under every caption instead of the piece for exactly its words (longer text; useful where the word order differs from the Arabic: Turkish, Persian, Bengali, Urdu, Hindi)')
+    ap=argparse.ArgumentParser(); ap.add_argument('input',nargs='?'); ap.add_argument('-o','--output'); ap.add_argument('--preview'); ap.add_argument('--device',default=None,choices=['cpu','gpu'],help='where the models run (default: env QURAN_DEVICE or cpu); gpu falls back to the cpu when no usable CUDA GPU is found'); ap.add_argument('--waqf',default=None,choices=['off','strict'],help="strict = caption boundaries follow the mushaf's stop signs (opt-in; default off: the captions follow the reciter's sound)"); ap.add_argument('--translation',default=None,help='translation source id(s), comma separated, the first is primary (default: env QURAN_TRANSLATION or yusuf_ali; --list-translations shows every source with its copyright status)'); ap.add_argument('--list-translations',action='store_true',help='print the supported translation sources with their status (available / unclear / unavailable) and exit'); ap.add_argument('--force-unverified',action='store_true',help="allow translation sources whose status is 'unavailable' (they need the rights holder's explicit permission): without this flag they are refused"); ap.add_argument('--sentence-captions',action='store_true',help='optional: show the WHOLE sentence of the translation under every caption instead of the piece for exactly its words (longer text; useful where the word order differs from the Arabic: Turkish, Persian, Bengali, Urdu, Hindi)')
     a=ap.parse_args()
+    if a.device: os.environ['QURAN_DEVICE']=a.device
+    import device as DEV; DEV.configure()          # before anything imports the engine's passes
     sys.path.insert(0,os.path.join(os.path.dirname(os.path.abspath(__file__)),'tools')); import translation as TRN
     if a.list_translations: TRN.print_listing(); sys.exit(0)
     if not a.input: ap.error('the following arguments are required: input')

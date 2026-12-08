@@ -438,12 +438,12 @@ def _forced_words(lp,a,b,gs):
 
 # ---------------------------------------------------------------- LOOK-ALIKES BETWEEN TWO RUNS OF ONE SURAH
 ALIKE=dict(anchor=3,reach=4,max_words=40,max_gap=40.0,len_lo=0.4,len_hi=2.5,back=60,ahead=3,near=0.3,margin=-0.2,ctx=4,ratio_lo=0.7,ratio_hi=1.4,outside_rel=0.2,outside=3,support=-2.0)
-def lookalikes(words,lp,G=None):
+def lookalikes(words,lp,G=None,dropped=()):
     """A RECITATION OF ONE SURAH THAT SEEMS TO LEAVE IT AND COME BACK.  Two runs of consecutive words of one surah with, between them, words of ANOTHER place - a look-alike verse of another surah, a twin phrase two
     verses further, or the surah's own verses in the wrong order - are a mis-reading unless the sound says otherwise: reciters do not quote another verse in the middle of one and continue where they left.  The words the
     text expects between the two runs are tried on the same sound; they replace the others when their likelihood (CTC, per letter, in the context of the neighbouring words) is not below the shown words' by more than
     `margin`.  A repeat or a step back (words just recited, in `back`..`ahead` of the runs) is never touched.  Census over 551 outputs: true mis-readings score -0 .. +4.5 for the expected text, legitimate returns
-    -10 and below.  -> (new word list, rows)"""
+    -10 and below.  `dropped`: (t0, t1, words) that an earlier pass removed (they were part of what was shown in that stretch: their sound is not 'something else being said', Round 25).  -> (new word list, rows)"""
     import ctcll as CL,probe as PB
     from qtext import WORDS,VERSE_START
     G=G or ALIKE; tok=lambda gs:[x for g in gs for x in PB.word_letters(g)]
@@ -459,15 +459,17 @@ def lookalikes(words,lp,G=None):
             A_,B_=strong[x],strong[y]; p,n=A_[-1],B_[0]; gp,gn=p['g'],n['g']; m=gn-gp-1
             if WORDS[gp][0]!=WORDS[gn][0] or not 1<=m<=G['max_words'] or n['start']-p['end']>G['max_gap'] or n['start']<p['end']-0.05: continue
             mid=real[pos[id(p)]+1:pos[id(n)]]
-            if not mid or not (G['len_lo']*m<=len(mid)<=G['len_hi']*m+2) or any(id(w) in gone for w in mid+[p,n]): continue
+            taken=[d for d in dropped if d[0]>=p['end']-0.3 and d[1]<=n['start']+0.3]; ntaken=sum(len(d[2]) for d in taken)
+            if not mid or not (G['len_lo']*m<=len(mid)+ntaken<=G['len_hi']*m+2) or any(id(w) in gone for w in mid+[p,n]): continue
             shown=[w['g'] for w in mid]; exp=list(range(gp+1,gn))
             if shown==exp: continue
             near=sum(1 for g in shown if gp-G['back']<=g<=gn+G['ahead'])/len(shown)
             if not (near<=G['near'] or sorted(shown)==exp): continue
             tm,te=tok(shown),tok(exp)
-            if not G['ratio_lo']<=len(te)/max(1,len(tm))<=G['ratio_hi']: continue          # a mis-reading has about the length of what was said
-            heard=[t for t in _letter_times(lp,p['end'],n['start']) if not any(w['start']-0.2<=t<=w['end']+0.2 for w in mid)]
-            if len(heard)>G['outside']+G['outside_rel']*len(tm): continue          # much more is said there than the shown words: speech, a quotation inside a talk - not a mis-reading to be rewritten
+            nshown=len(tm)+sum(len(tok(d[2])) for d in taken)          # the letters of everything that was shown there, removed words included
+            if not G['ratio_lo']<=len(te)/max(1,nshown)<=G['ratio_hi']: continue          # a mis-reading has about the length of what was said
+            heard=[t for t in _letter_times(lp,p['end'],n['start']) if not any(w['start']-0.2<=t<=w['end']+0.2 for w in mid) and not any(d[0]-0.2<=t<=d[1]+0.2 for d in taken)]
+            if len(heard)>G['outside']+G['outside_rel']*nshown: continue          # much more is said there than the shown words: speech, a quotation inside a talk - not a mis-reading to be rewritten
             before=A_[-G['ctx']:]; after=B_[:G['ctx']]
             a=before[0]['start']; b=after[-1]['end']; lpw=lp[max(0,int((a-0.1)/0.02)):int((b+0.1)/0.02)+1]
             s1=tok([w['g'] for w in before]+exp+[w['g'] for w in after]); s2=tok([w['g'] for w in before]+shown+[w['g'] for w in after])

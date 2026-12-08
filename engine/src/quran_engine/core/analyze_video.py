@@ -8,23 +8,18 @@ import ctcdec as C,retrieve as R,align_spans as A
 from qtext import WORDS
 ROOT='/home/ubuntu/quran_exp/engine1-fork'
 FEAT_BLOCK=6000          # frames (60 s) per block of audio_feats: the memory is that of ONE block, never of the recording (the whole-file frame matrices of yin and the periodicity took 0.36 GB per minute: a 60 minute file was killed by the OOM killer)
-YIN_CONTEXT=4            # frames of context around a block: yin looks 512 samples (3.2 frames) to each side of a frame centre, so the frames of a block do not see the block's own edge
 def audio_feats(k,wav=None):
-    """frame features at 10 ms: RMS level (dB, 40 ms window), f0 (yin) and periodicity (tools/periodicity.py).  Computed block by block; the values are the same as for the whole recording in one piece (tests/test_long.py)"""
+    """frame features at 10 ms: RMS level (dB, 40 ms window), f0 (YIN) and periodicity (tools/periodicity.py).  Computed block by block; the values are the same as for the whole recording in one piece (tests/test_long.py)"""
     a,sr=sf.read(wav or f'{ROOT}/data/audio/{k}.wav',dtype='float32')
-    import librosa,periodicity as _PR
+    import periodicity as _PR
     hop=160
     n=(len(a)-400)//hop
-    db=np.zeros(max(n,0),np.float32); f0=np.zeros(max(n,0),np.float32)
+    db=np.zeros(max(n,0),np.float32)
     for i0 in range(0,n,FEAT_BLOCK):
         i1=min(n,i0+FEAT_BLOCK)
-        # RMS dB at 10ms
         fr=np.lib.stride_tricks.sliding_window_view(a[i0*hop:(i1-1)*hop+400],400)[::hop]
         db[i0:i1]=20*np.log10(np.sqrt((fr**2).mean(1))+1e-6)
-        # f0: the excerpt starts on a frame boundary YIN_CONTEXT frames before the block (the true start of the recording for the first block) and ends YIN_CONTEXT frames after it
-        c0=max(0,i0-YIN_CONTEXT); s0=c0*hop; s1=min(len(a),(i1-1+YIN_CONTEXT)*hop+hop)
-        y=librosa.yin(a[s0:s1],fmin=70,fmax=500,sr=sr,frame_length=1024,hop_length=hop)
-        f0[i0:i1]=y[i0-c0:i1-c0]
+    f0=_PR.yin(a,sr,hop)[:max(n,0)]
     per=_PR.periodicity(a,sr)
     per=np.pad(per,(0,max(0,n-len(per))),constant_values=0)[:n]
     return dict(db=db,f0=f0,per=per.astype(np.float32))
@@ -55,6 +50,48 @@ def unexplained_regions(lp,spans,min_len=2.0,merge_gap=1.0):
     if st is not None and (last-st)*0.02>=min_len: reg.append((st*0.02,last*0.02))
     return reg
 HOMOPHONE_CAP=int(os.environ.get('QURAN_HOMOPHONE_CAP','8'))
+# A Whisper reading stops after 224 tokens (CTranslate2 generates at most half of the decoder's 448 positions; it cannot be raised): about 12 s of fast recitation with its vowel marks.  The rest of the window is then NEVER
+# transcribed, and a caller that takes the missing words for "not heard" deletes them (docs/ISSUES.md Round 24).  A reading that is used to DELETE goes through whisper_read: a 30 s chunk whose reading is at the
+# limit is thrown away and read in pieces of about WHISPER_PIECE_S, cut at quiet places (and again, until no piece hits the limit).  A reading below the limit is returned exactly as before.
+WHISPER_FULL=220          # tokens of one chunk from which its reading counts as cut off (the cut ones measured 221 - 224)
+WHISPER_PIECE_S=9.0       # length aimed at when a chunk has to be re-read
+WHISPER_MIN_S=3.0         # no piece is cut further below this
+def _quiet_cut(x,sr,at,reach):
+    """sample index of the quietest 0.1 s of x within `reach` samples of `at`"""
+    h=max(1,int(0.02*sr)); lo=max(0,at-reach); hi=min(len(x),at+reach)
+    e=np.array([float(np.mean(x[i:i+h]**2)) for i in range(lo,max(lo,hi-h),h)])
+    if len(e)<6: return at
+    e=np.convolve(e,np.ones(5)/5,mode='same')[2:-2]
+    return lo+(int(np.argmin(e))+2)*h+h//2
+def _in_pieces(x,sr,beam_size,depth):
+    k=max(2,int(np.ceil(len(x)/sr/WHISPER_PIECE_S))); step=len(x)/k; cuts=[0]
+    for i in range(1,k): cuts.append(_quiet_cut(x,sr,int(i*step),int(0.3*step)))
+    cuts.append(len(x))
+    return ' '.join(whisper_read(x[a:b],sr,beam_size,depth+1) for a,b in zip(cuts,cuts[1:]) if b>a)
+SECOND_PIECE_S=28          # the second model reads at most this much at once; a longer window is cut at quiet places
+def second_read(x,sr=16000):
+    """the SECOND model's transcript (ear2.read_text: Uthmani spelling; ear2.engine_spelling converts it) of x, any length; '' for under 0.4 s"""
+    import ear2 as E2
+    assert sr==16000
+    y=np.asarray(x,dtype=np.float32); y=y if y.ndim==1 else y.mean(1)
+    if len(y)<int(0.4*sr): return ''
+    cuts=[0]
+    while len(y)-cuts[-1]>SECOND_PIECE_S*sr: cuts.append(_quiet_cut(y,sr,cuts[-1]+(SECOND_PIECE_S-4)*sr,4*sr))
+    cuts.append(len(y))
+    return ' '.join(E2.read_text(y[a:b]) for a,b in zip(cuts,cuts[1:]) if b-a>=int(0.2*sr)).strip()
+def whisper_read(x,sr=16000,beam_size=1,_depth=0,plain=None):
+    """the text of the audio x (any length), complete: see WHISPER_FULL.  plain: a list that receives the one plain reading of x (what a caller without this function gets), at no extra cost"""
+    segs=list(whisper_model().transcribe(x,language='ar',beam_size=beam_size,condition_on_previous_text=False)[0])
+    if plain is not None: plain.append(' '.join(s.text for s in segs))
+    per={}
+    for s in segs: per[s.seek]=per.get(s.seek,0)+len(s.tokens)
+    if _depth>=3 or len(x)<2*WHISPER_MIN_S*sr or max(per.values(),default=0)<WHISPER_FULL: return ' '.join(s.text for s in segs)
+    seeks=sorted(per); out=[]; y=np.asarray(x,dtype=np.float32)
+    for i,sk in enumerate(seeks):
+        if per[sk]<WHISPER_FULL: out+=[s.text for s in segs if s.seek==sk]; continue
+        a=int(sk*sr//100); b=int(seeks[i+1]*sr//100) if i+1<len(seeks) else len(y)          # (a segment's seek counts 10 ms feature frames)
+        out.append(_in_pieces(y[a:b],sr,beam_size,_depth) if b-a>=2*WHISPER_MIN_S*sr else ' '.join(s.text for s in segs if s.seek==sk))
+    return ' '.join(out)
 def whisper_verses(k,regions,wav=None):
     import soundfile as sf, qpass as QP
     import repair as _RP

@@ -440,7 +440,13 @@ def _enhance_fill(an0,k,lp,wav,feats,pv,cache):
     # of the verses between the first and the last decoded one missing is recognition failing, not the reciter skipping; measured first-pass values: the three noisy QAB recordings that gain from the fallback 0.72 - 0.85, a held recitation 0.87, a very noisy own video 0.90, clean recordings 1.0)
     complete=_completeness(ws0,vf,pv)
     an0['failing']=bool((un>=ENH_MIN_UNEXPLAINED_S and un>=ENH_UNEXPLAINED_FRAC*sound) or complete<ENH_COMPLETE)          # a recording the first decode is seen to fail on: the third ear may be asked for edges as well (pass L)
-    if not an0['failing']: return an0
+    # TALK, decided once, on the first decode of the whole recording (a later decode restricted to a few verses leaves clearly heard RECITATION unexplained): the sound it cannot explain is written by the first ear at a normal
+    # pace - the ear is following it, and no de-echoing makes speech Quran.  The second pass of the acoustic model over an enhanced copy is then not made (Round 25: it was a quarter of a talk's CPU time and added nothing)
+    if 'talk' not in cache:
+        rate=unexplained_rate(lp,vf,[(w['start'],w['end']) for w in ws0]) if an0['failing'] else 0.0
+        cache['talk']=rate>=EAR3_HEARD_RATE
+        if cache['talk']: sys.stderr.write(f'enhancement fallback not needed: the unexplained sound is heard at {rate:.1f} letters/s\n')
+    if not an0['failing'] or cache['talk']: return an0
     if 'enh' not in cache:
         import quran_timeline as QT,enhance as EN
         x,sr=sf.read(wav,dtype='float32'); y=EN.enhance(x if x.ndim==1 else x.mean(1)); kE=k+'_enh'
@@ -490,13 +496,28 @@ def _ear(k,lp,wav):
 EAR3_BUDGET_S=240.0          # seconds of audio the third ear may be asked for per recording (about one second of CPU per second asked): a recording that needs more is too far gone for it to settle
 _EAR3_USED={}          # audio key -> seconds asked so far (the first and the second decode of one recording share the budget)
 _EAR3_SKIPPED=set(); _EAR3_DUR={}
-def _ear3(k,wav):
+EAR3_HEARD_RATE=4.0          # letters per second of the stretch: where the FIRST ear writes this many it is following the sound (a recitation runs at 5 - 12), and what it does not hold is not missing for want of hearing - the third ear is for sound the others barely hear (Round 25: every stretch where its answer was ever used had at most 2.7; a talk with quotes has 4.5 and more everywhere and waited minutes of CPU for nothing)
+def heard_rate(lp,t0,t1):
+    """letters per second the main model writes between t0 and t1"""
+    import fuzzy as FZ,ctcdec as C
+    w=lp[max(0,int(t0/0.02)):int(t1/0.02)+1]
+    return sum(len(FZ.letters_of_text([x['text']])) for x in C.greedy(w))/max(t1-t0,0.1) if len(w) else 0.0
+def unexplained_rate(lp,vf,intervals):
+    """letters per second the main model writes over the sound that no caption word explains"""
+    import fuzzy as FZ,ctcdec as C,voiceflow as VFM
+    m=vf.unexplained(intervals)          # one value per voice-flow frame (10 ms); the model's frames are 20 ms
+    if not m.any(): return 0.0
+    step=int(round(0.02/VFM.FR))
+    n=sum(len(FZ.letters_of_text([x['text']])) for x in C.greedy(lp) if x['f0']*step<len(m) and m[x['f0']*step])
+    return n/(float(m.sum())*VFM.FR)
+def _ear3(k,wav,lp=None):
     """the third ear (ear3.py) as a getter of one stretch's posteriors, or None when its files / the audio file are absent; a failure is logged once and the ear is off for this recording; the stretches asked for are limited to
     EAR3_BUDGET_S seconds in all (the model costs about one second per second and 2.4 GB while it is loaded)"""
     import ear3 as E3,memguard as MG
     if not wav or not E3.available(): return None
     st={'dead':False}
     def get(t0,t1):
+        if lp is not None and heard_rate(lp,t0,t1)>=EAR3_HEARD_RATE: return None          # (not asked, and nothing taken from the budget)
         if st['dead'] or _EAR3_USED.get(k,0.0)+(t1-t0)>EAR3_BUDGET_S*max(1.0,_EAR3_DUR.get(k,0.0)/600.0): return None          # (the budget grows with the recording: no cap per recording)
         if 'm' not in E3._S and not MG.third_ear_room():          # optional: never loaded when the memory for it is not there (the JSON says so)
             if k not in _EAR3_SKIPPED: print('third ear skipped: not enough free memory to load it',file=sys.stderr); _EAR3_SKIPPED.add(k)
@@ -512,7 +533,7 @@ def decode_pass(k,lp,wav,feats,extra=None,pv=None):
     an0=analyze2(k,lp=lp,wav=wav,feats=feats,extra=extra)
     pv=pv or surah_prior_verses(an0,len(lp)*0.02)          # a poor first decode (noise) may show no dominant surah that the second, Whisper-nominated decode does show: the surah is decided again until one is found
     ear=_ear(k,lp,wav); an0['ear']=ear          # the second ear, asked only when the first does not settle a test
-    ear3=_ear3(k,wav); an0['ear3']=ear3          # the third ear (a stretch at a time): only pass L asks it, for words the text structure already makes likely
+    ear3=_ear3(k,wav,lp); an0['ear3']=ear3          # the third ear (a stretch at a time): only pass L asks it, for words the text structure already makes likely
     if pv:
         an1=analyze2(k,lp=lp,wav=wav,feats=feats,only_verses=pv)
         if an1['spans']: an0=arbitrate_prior(an0,an1,lp,pv,ear); an0['verses']=sorted(set(an0['verses'])|set(pv))
@@ -538,7 +559,8 @@ def analyze_full(k,lp,wav,feats=None,second_pass=True,extra=None):
     an.pop('lpq',None); an.pop('lpraw',None); an.pop('ear',None); an.pop('ear3',None); an['wav']=wav; _EAR3_USED.pop(k,None); _EAR3_DUR.pop(k,None)
     if k in _EAR3_SKIPPED: an['ear3_skipped']=True; _EAR3_SKIPPED.discard(k)
     try:
-        import ear3 as E3; E3.release()          # the 2.4 GB of the third ear go back before the next recording of a persistent worker
+        import ear3 as E3
+        if E3._device()=='cpu': E3.release()          # the 2.4 GB of the third ear go back before the next recording of a persistent worker (on a GPU it stays in GPU memory: loading it again cost every request 5 s)
     except Exception: pass
     return an
 

@@ -20,14 +20,32 @@ def available():
         import onnxruntime  # noqa: F401
         return all(os.path.exists(f'{DIR}/{f}') for f in ('onnx/model_int8.onnx','onnx/fb.bin','vocab.json'))
     except Exception: return False
+def want_gpu():
+    """the GPU path of this ear is asked for (QURAN_EAR2_DEVICE=cuda, tools/device.py) AND its float32 file is there (tools/export_ear2_fp32.py)"""
+    return os.environ.get('QURAN_EAR2_DEVICE','cpu').startswith('cuda') and os.path.exists(DIR+'/onnx/model_fp32.onnx')
+def variant():
+    """which arithmetic the posteriors / texts of this process come from ('' = the int8 CPU model): part of every cache name"""
+    return '_fp32' if _session() is not None and _S.get('gpu') else ''
 def _session():
     if 's' not in _S:
-        import onnxruntime as ort,threads as TH
-        o=ort.SessionOptions(); o.intra_op_num_threads=TH.default_threads(); o.log_severity_level=3
+        import onnxruntime as ort,torch
+        o=ort.SessionOptions(); o.intra_op_num_threads=1; o.log_severity_level=3          # ONE thread per call: the arithmetic (and so the text) does not depend on the machine's cores; parallelism comes from reading windows side by side
         o.add_session_config_entry('session.x64quantprecision','1')          # exact int8 arithmetic on CPUs without VNNI (no saturation): the same posteriors on every machine (analyze_video.py, docs/ISSUES.md Round 22)
-        _S['s']=ort.InferenceSession(DIR+'/onnx/model_int8.onnx',o,providers=['CPUExecutionProvider'])
-        import torch; _S['fb']=torch.from_numpy(np.fromfile(DIR+'/onnx/fb.bin',dtype=np.float32).reshape(80,257))
+        _S['gpu']=False
+        if want_gpu():
+            try:
+                if hasattr(ort,'preload_dlls'): ort.preload_dlls()          # the CUDA libraries that came with torch
+                s=ort.InferenceSession(DIR+'/onnx/model_fp32.onnx',o,providers=['CUDAExecutionProvider','CPUExecutionProvider'])
+                if 'CUDAExecutionProvider' in s.get_providers(): _S['s']=s; _S['gpu']=True
+            except Exception as e: print(f'second ear: no GPU session ({type(e).__name__}: {str(e)[:120]}); using the int8 CPU model',file=sys.stderr)
+        if 's' not in _S: _S['s']=ort.InferenceSession(DIR+'/onnx/model_int8.onnx',o,providers=['CPUExecutionProvider'])
+        _S['fb']=torch.from_numpy(np.fromfile(DIR+'/onnx/fb.bin',dtype=np.float32).reshape(80,257))
     return _S['s']
+def _workers():
+    """windows read at once on a CPU: two per thread of the engine (tools/threads.py: one thread per physical core; a container reports its HOST's CPU count, so that is not asked), QURAN_EAR2_PARALLEL overrides, at most 8 (each holds its own activations, about 0.2 GB)"""
+    v=os.environ.get('QURAN_EAR2_PARALLEL')
+    import threads as TH
+    return max(1,int(v)) if v and v.isdigit() else min(8,2*TH.default_threads())
 def _feats(x):
     """NeMo AudioToMelSpectrogramPreprocessor of the model's config: preemphasis 0.97, 25 ms Hann / 10 ms hop / 512 FFT, 80 mel bins (fb.bin), log(x + 2^-24), per-feature normalisation"""
     import torch
@@ -50,8 +68,13 @@ def _raw(wav):
     sess=_session(); x,sr=sf.read(wav,dtype='float32'); x=x if x.ndim==1 else x.mean(1); assert sr==SR
     n=len(x); win=int(WIN_S*SR); starts=list(range(0,max(1,n-4*SR),int(HOP_S*SR))) if n>win else [0]; parts=[]
     if n>win and starts[-1]+win<n: starts.append(n-win)          # the last window must reach the end of the audio (else its last 2 s stay blank)
-    for a in starts:
-        f=_feats(x[a:a+win])[None].astype(np.float32); parts.append((a/SR,sess.run(None,{'features':f,'lengths':np.array([f.shape[2]],np.int64)})[0][0]))
+    def one(a,s_):
+        f=_feats(x[a:a+win])[None].astype(np.float32); return (a/SR,s_.run(None,{'features':f,'lengths':np.array([f.shape[2]],np.int64)})[0][0])
+    par=min(_workers(),len(starts))
+    if par>1 and not _S.get('gpu'):          # several windows at once, one thread each: the same posteriors (checked window by window), about 1.7 x faster on 2 physical cores
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(par) as ex: parts=list(ex.map(lambda a:one(a,sess),starts))
+    else: parts=[one(a,sess) for a in starts]
     total=int(np.ceil(n/SR/FR2)); V=parts[0][1].shape[1]; full=np.full((total,V),-30.0,np.float32); full[:,V-1]=0.0
     for j,(t,lp) in enumerate(parts):
         f0=int(round(t/FR2)); f1=f0+len(lp); lo=f0 if j==0 else f0+int(TRIM_S/FR2); hi=f1 if j==len(parts)-1 else f1-int(TRIM_S/FR2); lo=max(lo,0); hi=min(hi,total)
@@ -87,7 +110,7 @@ def read_text(seg):
     return ' '.join(''.join(out).replace('\u0671','\u0627').split())
 def logprobs(k,wav,n20):
     """engine-vocabulary log-probabilities on the 20 ms grid, n20 frames; cached by audio key"""
-    f=f'{CACHE}/{k}.npy'
+    f=f'{CACHE}/{k}{variant()}.npy'
     if os.path.exists(f):
         try:
             a=np.load(f).astype(np.float32)
