@@ -68,14 +68,17 @@ def run(src,out_json=None,preview=None,stages=None,**kw):
         wav=td+'/a.wav'; t=time.time(); ex=QT.extract_wav(src,wav); st['extract']=time.time()-t; st['extract_warn']=float(len(ex['warnings'])); st['extract_skip_s']=float(ex['skip_s'])
         J,an=run_wav(wav,name,stages=st,**kw)
         import audio_extract as AE; J['summary']['warnings']=J['summary'].get('warnings',[])+AE.json_warnings(ex,an['dur'])          # a file that decodes to less than it declares, or is under a second long, says so IN the JSON
+    finish(J,src,out_json,preview,kw.get('translations'),st)
+    return J
+def finish(J,src,out_json,preview,translations,st):
+    """the result of a job to disk: the JSON, then the optional preview video (a preview that fails is only a failed preview).  Also used for a job that was computed on Modal (tools/backend.py)"""
     t=time.time()
     if out_json: json.dump(J,open(out_json,'w'),ensure_ascii=False,indent=1); WRITTEN[0]=out_json          # the result is on disk: nothing after this may replace it (a preview that fails is only a failed preview)
     st['json_write']=time.time()-t
     if preview:
         try:
-            import render_preview as RP; t=time.time(); RP.render(src,out_json,preview,translation=','.join(__import__('translation').ids(kw.get('translations'))) if kw.get('translations') else None); st['embed']=time.time()-t
+            import render_preview as RP; t=time.time(); RP.render(src,out_json,preview,translation=','.join(__import__('translation').ids(translations)) if translations else None); st['embed']=time.time()-t
             try: st['embed_video_seconds']=float(subprocess.run(['ffprobe','-v','error','-show_entries','format=duration','-of','csv=p=0','file:'+src],capture_output=True,text=True).stdout.strip().rstrip(','))
             except Exception: pass
         except Exception as e:
             log('preview failed (the captions are written): %s: %s'%(type(e).__name__,str(e)[:300])); st['preview_failed']=1.0; PREVIEW_ERROR[0]='%s: %s'%(type(e).__name__,str(e)[:300])
-    return J

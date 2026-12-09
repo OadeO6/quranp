@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""quran_timeline: audio/video of (possibly partial) Quran recitation -> JSON of translation phrases with timings (CPU only).
+"""quran_timeline: audio/video of (possibly partial) Quran recitation -> JSON of translation phrases with timings (CPU mode by default, on this machine; GPU mode on this machine's GPU or on Modal).
 
-usage: python quran_timeline.py INPUT [-o OUT.json] [--preview PREVIEW.mp4] [--translation ID[,ID]] [--sentence-captions]
+usage: python quran_timeline.py INPUT [-o OUT.json] [--preview PREVIEW.mp4] [--device cpu|gpu] [--backend auto|local|modal] [--translation ID[,ID]] [--sentence-captions]
+  CPU mode (default) always runs on this machine; GPU mode runs on this machine's GPU if it has one, otherwise on Modal; `--backend modal` forces Modal (CPU mode on Modal's CPU class) - tools/backend.py
 """
 import sys,os,json,time,argparse,subprocess,tempfile,warnings
 os.environ.setdefault('MKL_ENABLE_INSTRUCTIONS','AVX512')          # the same int8 Whisper arithmetic on every CPU, set before any library loads (tools/analyze_video.py, docs/ISSUES.md Round 22)
@@ -84,11 +85,16 @@ def run(src,out_json=None,preview=None,translations=None,sentence_captions=False
     import pipeline2 as P2
     return P2.run(src,out_json,preview,translations=translations,sentence_captions=sentence_captions)
 if __name__=="__main__":
-    ap=argparse.ArgumentParser(); ap.add_argument('input',nargs='?'); ap.add_argument('-o','--output'); ap.add_argument('--preview'); ap.add_argument('--device',default=None,choices=['cpu','gpu'],help='where the models run (default: env QURAN_DEVICE or cpu); gpu falls back to the cpu when no usable CUDA GPU is found'); ap.add_argument('--waqf',default=None,choices=['off','strict'],help="strict = caption boundaries follow the mushaf's stop signs (opt-in; default off: the captions follow the reciter's sound)"); ap.add_argument('--translation',default=None,help='translation source id(s), comma separated, the first is primary (default: env QURAN_TRANSLATION or yusuf_ali; --list-translations shows every source with its copyright status)'); ap.add_argument('--list-translations',action='store_true',help='print the supported translation sources with their status (available / unclear / unavailable) and exit'); ap.add_argument('--force-unverified',action='store_true',help="allow translation sources whose status is 'unavailable' (they need the rights holder's explicit permission): without this flag they are refused"); ap.add_argument('--sentence-captions',action='store_true',help='optional: show the WHOLE sentence of the translation under every caption instead of the piece for exactly its words (longer text; useful where the word order differs from the Arabic: Turkish, Persian, Bengali, Urdu, Hindi)')
+    ap=argparse.ArgumentParser(); ap.add_argument('input',nargs='?'); ap.add_argument('-o','--output'); ap.add_argument('--preview'); ap.add_argument('--device',default=None,choices=['cpu','gpu'],help='where the models run (default: env QURAN_DEVICE or cpu); gpu falls back to the cpu when no usable CUDA GPU is found'); ap.add_argument('--backend',default=None,choices=['auto','local','modal'],help="which machine runs it (default: env QURAN_BACKEND or auto): auto = cpu mode here, gpu mode on this machine's GPU if it has one, otherwise on Modal; local = here whatever the device; modal = forced on Modal (with --device cpu: CPU mode on Modal's CPU class)"); ap.add_argument('--waqf',default=None,choices=['off','strict'],help="strict = caption boundaries follow the mushaf's stop signs (opt-in; default off: the captions follow the reciter's sound)"); ap.add_argument('--translation',default=None,help='translation source id(s), comma separated, the first is primary (default: env QURAN_TRANSLATION or yusuf_ali; --list-translations shows every source with its copyright status)'); ap.add_argument('--list-translations',action='store_true',help='print the supported translation sources with their status (available / unclear / unavailable) and exit'); ap.add_argument('--force-unverified',action='store_true',help="allow translation sources whose status is 'unavailable' (they need the rights holder's explicit permission): without this flag they are refused"); ap.add_argument('--sentence-captions',action='store_true',help='optional: show the WHOLE sentence of the translation under every caption instead of the piece for exactly its words (longer text; useful where the word order differs from the Arabic: Turkish, Persian, Bengali, Urdu, Hindi)')
     a=ap.parse_args()
-    if a.device: os.environ['QURAN_DEVICE']=a.device
-    import device as DEV; DEV.configure()          # before anything imports the engine's passes
     sys.path.insert(0,os.path.join(os.path.dirname(os.path.abspath(__file__)),'tools')); import translation as TRN
+    import backend as BK
+    if a.device: os.environ['QURAN_DEVICE']=a.device
+    try: want_device=BK.want_device(); BK.want_backend(a.backend)
+    except ValueError as e: ap.error(str(e))
+    where=BK.decide(want_device,a.backend)[0] if not a.list_translations else 'local'
+    if where=='modal': os.environ['QURAN_DEVICE']='cpu'          # nothing runs HERE: the device is for Modal's container (if it cannot be reached, this machine's CPU runs the job)
+    import device as DEV; DEV.configure()          # before anything imports the engine's passes
     if a.list_translations: TRN.print_listing(); sys.exit(0)
     if not a.input: ap.error('the following arguments are required: input')
     if a.force_unverified: os.environ['QURAN_FORCE_UNVERIFIED']='1'
@@ -106,7 +112,9 @@ if __name__=="__main__":
         except OSError as e: print('error: cannot write %s: %s'%(out,e),file=sys.stderr)
     MG.Watchdog(on_exceed=lambda msg: (sys.stderr.write('error: '+msg+'\n'),sys.stderr.flush(),fail('out_of_memory',msg)),
                 hint=lambda: 'If the recording is very long, split it at a pause and process the parts, or use a machine with more memory (tools/memguard.py).').start()          # a process about to run out of memory says so and stops (exit 86) instead of being killed silently by the kernel
-    try: J=run(a.input,out,a.preview,translations=a.translation,sentence_captions=a.sentence_captions)
+    def local_run(): return run(a.input,out,a.preview,translations=a.translation,sentence_captions=a.sentence_captions)
+    try: J=BK.route(a.input,out,a.preview,want_device,a.backend,local_run,log=log,translations=a.translation,sentence_captions=a.sentence_captions,waqf=a.waqf,force_unverified=a.force_unverified)
+    except BK.ModalUnavailable as e: print('error: modal_unavailable: %s (forced Modal request; run without --backend modal to use this machine)'%e,file=sys.stderr); fail('modal_unavailable',str(e)); sys.exit(BK.EXIT_MODAL)
     except MG.AudioTooLong as e: print('error: '+str(e),file=sys.stderr); fail('audio_too_long',str(e)); sys.exit(3)
     except AE.AudioInputError as e:          # an input that is not (usable) audio: a readable error JSON where the result would be, a one-line message, exit code 4
         print('error: %s: %s'%(e.code,e.message),file=sys.stderr); fail(e.code,e.message); sys.exit(4)
