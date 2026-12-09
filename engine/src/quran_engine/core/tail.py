@@ -105,6 +105,54 @@ def word_edges(seq,letters,dur,db=None):
         if w['start']-prv>=0.2:
             got=letters[bisect.bisect_left(starts,prv+0.02):bisect.bisect_left(starts,w['start']-0.02)]
             if 2<=len(got)<len(L) and [l for l,_,_ in got]==L[:len(got)] and not silent(w,got[0][1],w['start']): w['start']=min(w['start'],round(max(got[0][1]-0.02,prv+0.02),3))
+STEADY_MIN=1.0; STEADY_ST=0.5; STEADY_PER=0.9; STEADY_START=0.6
+def steady_notes(f0,per,a=0,b=None):
+    """[(start_s, end_s)] of the STEADY NOTES inside frames a..b (10 ms): at least STEADY_MIN s in which the pitch stays within STEADY_ST semitones of its own median (a held vowel: measured 0.1 semitone) and the sound is periodic
+    (>= STEADY_PER).  Words are not steady: syllables move the pitch and consonants break it, so no stretch of speech is that flat for a second.  Unlike held_tail_end this does not ask the acoustic model for letters - at a word
+    boundary the decoder got wrong (a squeezed word, a held vowel it read as syllables) the model writes letters at the start of the very note it should be silent in."""
+    f0=np.asarray(f0,np.float32); per=np.asarray(per,np.float32); n=min(len(f0),len(per)); b=n if b is None else min(b,n); a=max(0,a)
+    if b-a<int(STEADY_MIN*100): return []
+    ok=(f0[a:b]>0)&(per[a:b]>=STEADY_PER); st=np.where(ok,12.0*np.log2(np.maximum(f0[a:b],1.0)),0.0); out=[]; i=0; N=b-a; w=int(STEADY_MIN*100)
+    while i<N:
+        if not ok[i]: i+=1; continue
+        j=i
+        while j<N and ok[j]: j+=1                                           # a voiced, periodic run [i,j)
+        k=i
+        while k<j:
+            e=k
+            lo=hi=st[k]
+            while e<j and max(hi,st[e])-min(lo,st[e])<=2*STEADY_ST: lo=min(lo,st[e]); hi=max(hi,st[e]); e+=1          # grow while the pitch range stays within +- STEADY_ST
+            if e-k>=w: out.append(((a+k)*0.01,(a+e)*0.01))
+            k=e if e>k else k+1
+        i=j
+    return out
+def steady_end(an,a_end,limit):
+    """-> end (s) of the steady note that begins within STEADY_START s after a_end (or contains a_end) and lasts to at most `limit`; a_end when there is none."""
+    f=an.get('feats') or {}
+    if f.get('f0') is None or f.get('per') is None: return a_end
+    for s0,e0 in steady_notes(f['f0'],f['per'],int(max(0.0,a_end-1.0)*100),int(limit*100)):
+        if e0>a_end+0.05 and s0<=a_end+STEADY_START: return min(e0,limit)
+    return a_end
+TAIL_MAX=float(os.environ.get('QURAN_TAIL_MAX','10')); TAIL_SPEECH_GAP=3.0; TAIL_VOICED=0.6; TAIL_VOICED_HOLD=0.6
+def cap_tail(an,last_end,end):
+    """A caption is over when its last word is over plus the held note, never minutes later (Round 26: in a limiter-crushed noisy recording the voice never dipped between two captions 74 - 286 s apart, so the first caption
+    stayed on screen over everything the engine could not explain).  Two limits, both on the END only (word times are never touched):
+      - a held note lasts seconds: over the 729 generated recordings (15 712 captions) the longest end-after-last-word is 9.0 s and 99.9 % are under 4.4 s -> never more than TAIL_MAX (10 s) after the last word;
+      - a long tail (> TAIL_SPEECH_GAP) with no voiced frame (periodicity >= TAIL_VOICED) is reverb or noise: it ends TAIL_VOICED_HOLD after the last voiced frame (the mujawwad recording whose caption stayed 6.8 s over a decaying room);
+      - a long tail (> TAIL_SPEECH_GAP) in which the main model writes letters at the pace of speech (more than LET_MAX per s, five or more) is speech that no caption explains, not a note: it ends where that speech begins (five letters
+        within two seconds; the held tail has the same rule from its first letters, here for the tail that runs to the next caption because the voice never dipped).
+    -> the end in seconds (never before last_end)."""
+    end=min(end,last_end+TAIL_MAX)
+    per=(an.get('feats') or {}).get('per')
+    if per is not None and end-last_end>TAIL_SPEECH_GAP:          # a long tail with NO voice in it (reverb and noise decay above the floor of a degraded recording: periodicity 0.15 - 0.2 where a held note has 0.9) ends where the voice does
+        a_,b_=int((last_end+0.3)*100),min(len(per),int(end*100)+1); v=np.nonzero(np.asarray(per[a_:b_])>=TAIL_VOICED)[0]
+        end=min(end,(a_+int(v[-1]))*0.01+TAIL_VOICED_HOLD if len(v) else last_end+TAIL_VOICED_HOLD)
+    pnb=an.get('pnb')
+    if pnb is not None and end-last_end>TAIL_SPEECH_GAP:
+        sp=spikes(pnb,int((last_end+0.3)/0.02),int(end/0.02)+1)
+        run=next((i for i in range(len(sp)-4) if (sp[i+4]-sp[i])*0.02<=5.0/LET_MAX),None)          # five letters within two seconds: the pace of speech
+        if run is not None: end=min(end,sp[run]*0.02)
+    return max(end,last_end)
 LOUDER_DB=10.0; LOUD_RUN=0.2; LOUD_REACH=2.0
 def end_before_louder(an,start,last_end,limit):
     """A pause is measured against the loudest sound around it, so a MUCH louder sound that follows (an outro jingle, a clap, an announcement) turns the reciter's last held note into 'silence' and the caption leaves early
@@ -145,3 +193,19 @@ def held_head_start(an,w0,floor):
         sp=spikes(pnb,int(a0/0.02),int(w0/0.02)+1)
         if len(sp)/max(lead,0.2)>HEAD_LET: return w0                       # letters emitted: a missing word / mis-timed word, not a held onset (pass H / G decide those)
     return a0
+def owned_spans(an,a,b):
+    """[(t0,t1)] of the sound between the words a and b (a before b: dicts with start / end) that the neighbours OWN: the held tail of a (a sustained note: periodic, as loud as the speech, no letters written - held_tail_end -
+    or a steady note of flat pitch, which the letters of a wrongly placed neighbour cannot hide - steady_end) and the sung opening of b (held_head_start).  Words that no ear hears are never laid over such sound as 'room'
+    (Round 26: a reciter held the last vowel of 5:59:11 for 2.2 s, pitch flat at 152 Hz, and the structure fill, the rescue and the slip rule put 5:59:12-14 - cut out of the recitation - over it).  Without the features (a
+    test's stub) there is nothing to measure: no span."""
+    f=an.get('feats') or {}
+    if f.get('per') is None or f.get('db') is None or an.get('vf') is None: return []
+    if 'pnb' not in an and an.get('lpq') is not None: an['pnb']=(1-np.exp(an['lpq'][:,0])).astype(np.float16)          # (the letters the first ear writes, as the caption builder has them later)
+    out=[]
+    try:
+        te=max(held_tail_end(an,max(0.0,a['start']-1.5),a['end'],b['start']-0.05,a['end'],b['start']),steady_end(an,a['end'],b['start']-0.05))
+        if te>a['end']+0.05: out.append((a['end'],min(te,b['start'])))
+        hs=held_head_start(an,b['start'],a['end'])
+        if hs<b['start']-0.1: out.append((max(hs,a['end']),b['start']))
+    except Exception: return []
+    return out

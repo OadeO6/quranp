@@ -50,6 +50,21 @@ check('a hole of two words with voiced sound and room is filled although the ear
 srt=sorted(out,key=lambda w:w['start']); check('  ... in order, inside the gap, without overlap',all(a['end']<=b['start']+1e-6 for a,b in zip(srt,srt[1:])) and all(hole[0]-0.1<=w['start'] and w['end']<=hole[1]+0.1 for w in out if w.get('src')=='L'))
 check('  ... and it is listed as inferred',sorted(WORDS[x[0]][2] for x in an.get('inferred',[]))==[5,6],an.get('inferred'))
 out_off,_=run(spoken,seen,[(0.5,end+0.5)],G=OFF); check('  ... switched off nothing is filled (the fill does it)',L_(out_off)==[],L_(out_off))
+# ---- 1b. the gap is the HELD VOWEL of the word before it (Round 26: a reciter held 5:59:11 for 2.2 s, the words 12-14 had been cut out; the fill laid them over the held note): a sustained, periodic, flat-pitch sound with no
+#      letters in the posteriors is the neighbour's own; the same gap with the dips of syllables in it (the words really there but the ears deaf) is still filled
+def feats_for(gap,held,total=14.0):
+    n=int(total*100); db=np.full(n,-60.0,np.float32); per=np.zeros(n,np.float32); f0=np.zeros(n,np.float32)
+    db[int(0.5*100):int((end+0.5)*100)]=-23.0; per[int(0.5*100):int((end+0.5)*100)]=1.0; f0[int(0.5*100):int((end+0.5)*100)]=150.0
+    if not held:          # syllables: a dip of 0.15 s every 0.3 s inside the gap
+        t=gap[0]
+        while t<gap[1]:
+            a_=int(t*100); b_=int(min(t+0.15,gap[1])*100); db[a_:b_]=-45.0; per[a_:b_]=0.3; f0[a_:b_]=0.0; t+=0.30
+    return dict(per=per,db=db,f0=f0)
+def run_f(feats,G=ON):
+    an={'vf':VF([(0.5,end+0.5)]),'dur':14.0,'ear':None,'ear3':None,'feats':feats}
+    out=RP.pass_L(an,synth(T,spoken,()),dec(seen),[],'k',None,G); return out,an
+out,_=run_f(feats_for(hole,True)); check('a gap that is the held vowel of the word before it is not filled with words',L_(out)==[],L_(out))
+out,_=run_f(feats_for(hole,False)); check('  ... the same gap with the dips of syllables in it is filled',L_(out)==[5,6],L_(out))
 # ---- 2. the gap is a pause: no voiced sound
 out,_=run(spoken,seen,[(0.5,hole[0]-0.02),(hole[1]+0.02,end+0.5)]); check('no voiced sound in the gap (a pause): nothing is filled',L_(out)==[],L_(out))
 # ---- 3. a real skip: the neighbours abut

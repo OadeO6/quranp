@@ -143,7 +143,32 @@ def implausible_words(ws):
     held words measured, slowed mujawwad: 1.35 s per letter over 448 words of correct spans) and at least WORD_MAX_FLOOR_S seconds are always allowed.  ws = aligned word dicts (g,start,end)."""
     import probe as PB
     return any(w['end']-w['start']>max(WORD_MAX_FLOOR_S,WORD_MAX_S_PER_LETTER*len(PB.word_letters(w['g']))) for w in ws)
-RESCUE_MIN_WORDS=3; RESCUE_MIN_FRAC=0.8; RESCUE_MIN_SCORE=-0.3; RESCUE_MIN_NEW_SECONDS=0.6
+RESCUE_MIN_WORDS=3; RESCUE_MIN_FRAC=0.8; RESCUE_MIN_SCORE=-0.3; RESCUE_MIN_NEW_SECONDS=0.6; RESCUE_MOVE_S=0.75
+RESCUE_MAX_RATE=14.0          # letters per second: the fastest recitation measured (the slowest plausible one is the lower bar of pass J); no run of words is squeezed into more
+def rescue_room(an,ws,run,decoded):
+    """True when the words ws[run] (new words between two decoded ones, laid by the forced alignment of the retrieved text) have ROOM: the voiced sound between the neighbours that the neighbours do not own (a held tail of the word
+    before, the sung opening of the word after: tail.owned_spans) holds their letters at no more than RESCUE_MAX_RATE per second.  A reciter who leaves words out leaves no sound for them: the neighbours abut or the gap is the
+    held vowel of the word before (Round 26: 66:3:19-21 cut out, the rescue put them over the held 'ta' of 66:3:18).  Without the neighbours' decoded times or the voice-flow layer there is nothing to measure: True."""
+    import probe as PB,tail as TL
+    vf=an.get('vf'); i0,i1=run[0],run[-1]
+    if vf is None: return True
+    pa=[w for w in decoded if w['g']==ws[i0-1]['g']]; nb=[w for w in decoded if w['g']==ws[i1+1]['g']]
+    if not pa or not nb: return True
+    a=min(pa,key=lambda w:abs(w['start']-ws[i0-1]['start'])); b=min(nb,key=lambda w:abs(w['start']-ws[i1+1]['start']))
+    if b['start']<=a['end']: return False
+    iv=[(max(x,a['end']),min(y,b['start'])) for x,y in vf.units(0.25) if y>a['end'] and x<b['start']]
+    for o0,o1 in TL.owned_spans(an,a,b):
+        iv=[seg for x,y in iv for seg in ((x,min(y,o0)),(max(x,o1),y)) if seg[1]-seg[0]>0.0]
+    free=sum(y-x for x,y in iv); n=sum(len(PB.word_letters(ws[i]['g'])) for i in run)
+    return free>0.0 and n/free<=RESCUE_MAX_RATE
+def rescue_keeps(ws,have):
+    """True when the forced alignment `ws` (dicts g,start,end) puts every word that the decode already has where the decode has it (within RESCUE_MOVE_S s).  The alignment of a retrieved verse text is monotone over the whole
+    stretch and knows no deletions: where the reciter left words out and the verse has the same words twice ('wa-ma unzila' 5:59:12-13 and 15-16), it gives the sound of the later words to the earlier labels and squeezes
+    the rest (Round 26: the words 15-20 on screen as 12-17 and a few squeezed ones).  The words the decode has are evidence the alignment must not contradict."""
+    for w in have:
+        mine=[r for r in ws if r['g']==w['g']]
+        if mine and not any(abs(r['start']-w['start'])<=RESCUE_MOVE_S and abs(r['end']-w['end'])<=RESCUE_MOVE_S for r in mine): return False
+    return True
 def rescue_spans(an):
     """RECALL RESCUE for recitation that the decode could not make: slow, held words (a drawn-out tarannum recitation of 4 words: the decoder recovers 2 and the clean-up needs an anchor of 4) leave NO span or only part of one.  The letter-stream
     retrieval of the recognised words (retrieve.decode) followed by a forced alignment of the retrieved verse text (align_spans.align_span) finds them.  A retrieved span is taken when at least RESCUE_MIN_WORDS words align, all the words of its
@@ -176,7 +201,9 @@ def rescue_spans(an):
             ok_idx=set()
             for run in runs:
                 i0,i1=run[0],run[-1]
-                if i0>0 and i1<len(ws)-1 and ws[i0-1]['g'] in had and ws[i1+1]['g'] in had: ok_idx.update(run); continue
+                if i0>0 and i1<len(ws)-1 and ws[i0-1]['g'] in had and ws[i1+1]['g'] in had:
+                    if rescue_room(an,ws,run,[w for sp in over for w in sp['words']]): ok_idx.update(run)          # continuity is the evidence, ROOM is the check: sound for the words that the neighbours do not own
+                    continue
                 L_=[int(t) for t in PB.letters_of([ws[i]['g'] for i in run])]; a_i,b_i=max(0,int((ws[i0]['start']-0.1)/0.02)),int((ws[i1]['end']+0.1)/0.02)+1
                 if len(L_)>=ARB_LETTERS and b_i-a_i>=len(L_) and _zx(lp,an.get('ear'),a_i,b_i,L_,SPOT_Z)>=SPOT_Z: ok_idx.update(run)
             ws=[r for i,r in enumerate(ws) if r['g'] in had or i in ok_idx]
@@ -186,6 +213,7 @@ def rescue_spans(an):
             if over:
                 inside=all(g0<=w['g']<=g1 and t0-0.3<=w['start'] and w['end']<=t1+0.3 for sp in over for w in sp['words'])
                 if not inside or sum(len(sp['words']) for sp in over)>=len(ws): continue
+                if not rescue_keeps(ws,[w for sp in over for w in sp['words']]): continue          # the rescue adds words, it never moves the ones the decode has
                 had={w['g'] for sp in over for w in sp['words']}
                 if sum(r['end']-r['start'] for r in ws if r['g'] not in had)<RESCUE_MIN_NEW_SECONDS: continue          # a forced alignment squeezes a neighbouring word into a few frames at a span's edge although the recogniser emitted nothing there (3 of 101 videos)
             words=[dict(g=r['g'],id=WORDS[r['g']],start=r['start'],end=r['end']) for r in ws]
@@ -205,13 +233,34 @@ def prior_dominance(an):
         for (s2,a2) in [(s_,a_)]+list(TW.TWINS.get((s_,a_),[])): dw[s2].add(w['g']); occ[s2].append((a2,w['start'],w['end']))
     total=len({w['g'] for w in ws}); s=max(dw,key=lambda x:(len(dw[x]),-x))
     return s,len(dw[s])/total,occ[s]
+def coherent_words(an):
+    """{surah: number of distinct decoded words that lie in its COHERENT PASSAGE}: the decoded stretches (runs of consecutive words, in time order) of a surah, and the heaviest set of them whose positions in the surah never go
+    backwards as time goes on (a recitation moves through its surah; a repeat that steps back is dropped, not a cause of doubt).  A recitation of one surah is one long coherent passage whatever noise scatters around it
+    (the first decode of a noisy 18 minute recording: 10 stretches of 35:2 ... 35:44 in order, and 9 stretches of nine other surahs, none of them a passage); a second surah that is really recited is a passage of its own."""
+    res={}; ws=[w for sp in an['spans'] for w in sp['words'] if WORDS[w['g']][0]>0]
+    by={}
+    for w in sorted(ws,key=lambda w:w['start']): by.setdefault(WORDS[w['g']][0],[]).append(w)
+    for t,lst in by.items():
+        runs=[]
+        for w in lst:
+            if runs and w['g']==runs[-1][-1]['g']+1: runs[-1].append(w)
+            else: runs.append([w])
+        best=[0]*len(runs)
+        for i,r in enumerate(runs):
+            best[i]=len({w['g'] for w in r})+max([best[j] for j in range(i) if runs[j][-1]['g']<=r[0]['g']]+[0])          # (heaviest chain of runs that never steps back in the text)
+        res[t]=max(best)
+    return res
+PRIOR_COHERENCE=0.35; PRIOR_COH_MIN=25
 def surah_prior_verses(an,dur):
     """A recitation is, far more often than not, a passage of ONE surah: the verses of the dominant surah from as far before its first decoded verse as the undecoded head can hold to as far after its last as the undecoded tail
     can hold are the likely candidates.  Applied only when the dominant surah supports at least PRIOR_SHARE of the decoded words: a recording of SEVERAL surahs (a montage, a recitation with quoted verses, letter openers of
     four surahs) must not be pulled into one.  Measured on the engine's outputs of 400 samples: the dominant share is >= 0.86 in every single-surah recording and <= 0.67 in every multi-surah one.
     Returns None when there is no dominant surah, else the candidate verses."""
     d=prior_dominance(an)
-    if d is None or d[1]<PRIOR_SHARE: return None
+    if d is None: return None
+    if d[1]<PRIOR_SHARE:          # a share under the bar is not yet 'several surahs': noise decodes verses of every surah (a noisy 18 minute recitation of Fatir: 0.58), a second surah that is really recited is a passage of its own
+        coh=coherent_words(an); dom=coh.get(d[0],0); other=max([v for k,v in coh.items() if k!=d[0]]+[0])
+        if dom<PRIOR_COH_MIN or other>PRIOR_COHERENCE*dom: return None
     s,_,occ=d; vs=[a for a,b,e in occ]; t0=min(b for a,b,e in occ); tl=max(e for a,b,e in occ)
     # the audio BEFORE the first decoded verse can hold as many verses as the audio after the last one (a noisy recording whose first 98 s were not decoded: the verses before it were never candidates)
     lo=max(1,min(vs)-int(np.ceil(max(0.0,t0)/PRIOR_FWD_S))-PRIOR_BACK); hi=max(vs)+int(np.ceil(max(0,dur-tl)/PRIOR_FWD_S))+PRIOR_FWD_PLUS

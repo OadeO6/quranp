@@ -243,8 +243,17 @@ def _audit_continuity(an,out):
         units=vf.units(0.25); allspans=[(d['start'],d['end']) for d in out if d.get('words')]
         import slots as SL
         def free_sound(a,b): return sum(y-x for x,y in SL.islands(units,allspans,a,b,pad=0.0,min_len=0.0))          # the voiced sound of [a,b] that no caption covers
-        def captioned_near(miss,t):          # a reciter who steps back inside a long verse leaves a caption that opens (or closes) inside it: the other words are on screen around that time, nothing is missing
+        gsets=[set(range(span(d_)[0],span(d_)[1]+1)) for d_ in vs]          # the words each caption shows
+        def captioned_near(miss,t,i=None):          # a reciter who steps back inside a long verse leaves a caption that opens (or closes) inside it: the other words are on screen around that time, nothing is missing
             have={g for g,tt in shown_all if abs(tt-t)<=OPEN_NEAR_S}
+            if all(g in have for g in miss): return True
+            if i is None: return False
+            # (a long verse of 54 words takes more than OPEN_NEAR_S: the captions that follow each other through the SAME verse, with no other verse between them, show it all - Round 26, longverse2_04 48:29)
+            verse=set(range(VERSE_START[(WORDS[miss[0]][0],WORDS[miss[0]][1])],VERSE_START[(WORDS[miss[0]][0],WORDS[miss[0]][1])]+len(Q[str(WORDS[miss[0]][0])]['verses'][WORDS[miss[0]][1]-1]['words'])))
+            have=set(gsets[i])
+            for step in (-1,1):
+                k=i+step
+                while 0<=k<len(vs) and gsets[k]&verse: have|=gsets[k]; k+=step
             return all(g in have for g in miss)
         for i,d in enumerate(vs):
             g0,g1=span(d); s0,a0,w0=WORDS[g0]; s1,a1,w1=WORDS[g1]; prev=vs[i-1] if i>0 else None; nxt=vs[i+1] if i+1<len(vs) else None
@@ -253,14 +262,14 @@ def _audit_continuity(an,out):
                 if not cont:
                     t1=d['words'][0][0]; t0=max(prev['words'][-1][1] if prev is not None else 0.0,t1-1.5); v=free_sound(t0,t1)
                     first_g=VERSE_START[(s0,a0)]; miss=list(range(first_g,g0))
-                    if v>=0.25 and not captioned_near(miss,t1): res.append(dict(code='verse_open_start',message=f'{s0}:{a0} starts at word {w0}: its first {len(miss)} word(s) are not captioned and {v:.1f} s of voiced sound lies before it',surah=s0,ayah=a0,missing=[list(WORDS[g][:3]) for g in miss[:20]],from_s=r2(t0),to_s=r2(t1),voiced_s=r2(v),probably_recited=bool(v>=0.25*len(miss))))
+                    if v>=0.25 and not captioned_near(miss,t1,i): res.append(dict(code='verse_open_start',message=f'{s0}:{a0} starts at word {w0}: its first {len(miss)} word(s) are not captioned and {v:.1f} s of voiced sound lies before it',surah=s0,ayah=a0,missing=[list(WORDS[g][:3]) for g in miss[:20]],from_s=r2(t0),to_s=r2(t1),voiced_s=r2(v),probably_recited=bool(v>=0.25*len(miss))))
             last_w=len(Q[str(s1)]['verses'][a1-1]['words'])
             if w1<last_w and not (d.get('continues')):          # stops inside its verse
                 cont=nxt is not None and span(nxt)[0]==g1+1 and nxt['words'][0][0]>=d['words'][-1][1]-0.05
                 if not cont:
                     t0=d['words'][-1][1]; t1=min(nxt['words'][0][0] if nxt is not None else t0+1.5,t0+1.5); v=free_sound(t0+0.25,t1) if t1>t0+0.25 else 0.0
                     miss=list(range(g1+1,VERSE_START[(s1,a1)]+last_w))
-                    if v>=0.25 and not captioned_near(miss,t0): res.append(dict(code='verse_open_end',message=f'{s1}:{a1} stops at word {w1} of {last_w}: its last {len(miss)} word(s) are not captioned and {v:.1f} s of voiced sound lies after it',surah=s1,ayah=a1,missing=[list(WORDS[g][:3]) for g in miss[:20]],from_s=r2(t0),to_s=r2(t1),voiced_s=r2(v),probably_recited=bool(v>=0.25*len(miss))))
+                    if v>=0.25 and not captioned_near(miss,t0,i): res.append(dict(code='verse_open_end',message=f'{s1}:{a1} stops at word {w1} of {last_w}: its last {len(miss)} word(s) are not captioned and {v:.1f} s of voiced sound lies after it',surah=s1,ayah=a1,missing=[list(WORDS[g][:3]) for g in miss[:20]],from_s=r2(t0),to_s=r2(t1),voiced_s=r2(v),probably_recited=bool(v>=0.25*len(miss))))
     # LONG STRETCHES OF SOUND NO CAPTION EXPLAINS.  Whatever the cause, the consumer is told where a stretch of >= LONG_UNCAPTIONED_S s of voiced sound lies outside every caption (docs/SCHEMA.md `sound_not_captioned`):
     # it never claims that words are missing (the reciter may have stopped to speak), it says that the captions are silent over sound.
     if vf is not None:
@@ -321,6 +330,7 @@ def build(k,an,ranges,duration=None,video_name=None,translations=None,sentences=
         if TL.ON:          # a much louder sound after the last word hides the end of the recitation
             e2=TL.end_before_louder(an,start,last['end'],(nxt-0.05) if nxt is not None else dur)
             if e2 is not None: end=max(end,e2)
+        end=TL.cap_tail(an,last['end'],end)          # never minutes past the last word (a stretch the engine cannot explain stays uncaptioned)
         sg['start']=start; sg['end']=min(dur,max(end,last['end']+0.1))
     if TL.HEAD:                            # held head: a sung / sustained opening of the first word precedes its first letter (tools/tail.py); never earlier than the previous caption's end
         for n,sg in enumerate(segs):

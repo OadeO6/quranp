@@ -3,6 +3,7 @@
   2. pass_readers adds a run of 4+ Quran words that both readers write over sound without a caption; not a sentence that quotes a few of them
   3. a word too short to be seen is given time; the order of the words is kept
   4. a much louder sound after the last word does not end the caption early
+  6. a caption never stays on screen minutes past its last word (a noisy recording whose voice never dips)
 usage: python tests/test_viewer.py"""
 import sys,os,tempfile
 ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0,ROOT+'/tools'); sys.path.insert(0,ROOT)
@@ -91,4 +92,20 @@ quiet=np.full(500,-20.0,np.float32); quiet[190:260]=-70.0          # silence bet
 seq=[dict(g=g+1,start=0.2,end=1.0),dict(g=g,start=times[2],end=3.3)]
 TL.word_edges(seq,TL.heard_letters(lp),5.0,quiet)
 check('letters on the far side of a silence do not move the word',seq[1]['start']==times[2],seq[1])
+# ---- 6: the voice never dips between two captions 74 s apart: the first one does not stay over the stretch nobody explained
+check('a caption stays at most TAIL_MAX after its last word',abs(TL.cap_tail(dict(),101.78,167.79)-(101.78+TL.TAIL_MAX))<1e-9,TL.cap_tail(dict(),101.78,167.79))
+check('an ordinary tail is not touched',TL.cap_tail(dict(),10.0,10.6)==10.6 and TL.cap_tail(dict(),10.0,16.9)==16.9)
+pnb=np.zeros(3000,np.float32)
+for t in (5.4,5.8,6.1,6.5,6.9,7.2,7.6): pnb[int(t/FR)]=0.9          # letters at the pace of speech after the last word (4.0 s)
+e=TL.cap_tail(dict(pnb=pnb),4.0,20.0)
+check('a long tail with letters written at the pace of speech ends where the speech begins',abs(e-5.4)<0.05,e)
+pnb2=np.zeros(3000,np.float32)
+for t in (5.0,9.0): pnb2[int(t/FR)]=0.9          # two stray letters over a long held note: it is a note
+check('a held note with a stray letter or two is kept to its cap',abs(TL.cap_tail(dict(pnb=pnb2),4.0,20.0)-(4.0+TL.TAIL_MAX))<1e-9)
+check('a short tail with letters is left to the other rules',TL.cap_tail(dict(pnb=pnb),4.0,6.5)==6.5)
+per=np.full(2000,0.9,np.float32); per[1000:1750]=0.15          # voice to 10.0 s, then 7.5 s of decay (periodicity 0.15)
+e=TL.cap_tail(dict(feats=dict(per=per)),10.0,17.0); check('a long tail with no voice in it (reverb, noise) ends where the voice ends',10.5<e<=10.7,e)
+per2=np.full(2000,0.9,np.float32); per2[1000:1200]=0.15; per2[1300:1400]=0.15          # a held note with two dips: periodic again at 12 - 13 s and 14 - 17 s
+check('a long periodic held note with dips is kept to its cap',abs(TL.cap_tail(dict(feats=dict(per=per2)),10.0,17.0)-17.0)<0.7,TL.cap_tail(dict(feats=dict(per=per2)),10.0,17.0))
+check('a short tail is not looked at',TL.cap_tail(dict(feats=dict(per=per)),10.0,12.0)==12.0)
 print('\n%d checks failed: %s'%(len(bad),bad) if bad else '\nall checks passed'); sys.exit(1 if bad else 0)

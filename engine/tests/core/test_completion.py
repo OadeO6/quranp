@@ -75,6 +75,13 @@ res=QJ._audit_continuity({'vf':VF([(1.0,4.0)])},out_)
 check('audit: a verse that goes on in the next caption is not an open edge',not any(r['code'] in ('verse_open_start','verse_open_end') for r in res),str([r['code'] for r in res]))
 out_=[seg(2,255,1,10,1.0)]; res=QJ._audit_continuity({'vf':VF([(1.0,6.0)])},out_)
 check('audit: a verse that stops at word 10 of 50 with voiced sound after it is reported (verse_open_end)',any(r['code']=='verse_open_end' for r in res),str([(r['code'],r.get('voiced_s')) for r in res]))
+# a reciter steps back inside a LONG verse (48:29, 54 words): the captions that follow each other through the verse show every word, so neither edge is open, however far apart (> 30 s) the words are
+out_=[seg(48,29,1,10,1.0),seg(48,29,11,25,10.0),seg(48,29,26,39,17.0),seg(48,29,37,40,40.0),seg(48,29,41,54,60.0)]
+res=QJ._audit_continuity({'vf':VF([(1.0,5.0),(10.0,16.0),(17.0,22.6),(23.0,24.1),(38.6,40.0),(60.0,66.0)]),'dur':70.0},out_)
+check('audit: a step back inside a verse longer than 30 s of recitation leaves no open edge',not any(r['code'] in ('verse_open_start','verse_open_end') for r in res),str([(r['code'],len(r.get('missing',[]))) for r in res]))
+out_=[seg(48,29,26,39,17.0),seg(48,29,37,40,40.0),seg(3,2,1,4,50.0)]          # the same step back, but the words after it never come: the end IS open
+res=QJ._audit_continuity({'vf':VF([(17.0,22.6),(23.0,24.1),(38.6,40.0),(40.0,42.0)]),'dur':70.0},out_)
+check('audit: ... and a verse that really stops short is still reported',any(r['code']=='verse_open_end' for r in res),str([(r['code'],len(r.get('missing',[]))) for r in res]))
 # ---- long stretches of sound that no caption explains (sound_not_captioned)
 out_=[seg(2,255,1,3,1.0),seg(2,255,4,6,22.0)]
 res=QJ._audit_continuity({'vf':VF([(1.0,2.2),(5.0,19.0),(22.0,23.2)]),'dur':25.0},out_)
