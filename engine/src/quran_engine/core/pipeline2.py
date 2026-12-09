@@ -30,7 +30,7 @@ def _alongside(kid,wav,inf):
             def read(a,b):
                 seg,sr=AV.read_window(wav,a-0.3,b+0.3,mono=True); return AV.second_read(seg,sr)
             ex=ThreadPoolExecutor(E2._workers())
-            RP._PREFETCH.clear(); RP._PREFETCH[kid]={f'fc:{u0:.2f}-{u1:.2f}':ex.submit(read,u0,u1) for u0,u1 in VFM.VoiceFlow(f['db'],f['f0']).units(0.25)}
+            RP._PREFETCH.clear(); RP._PREFETCH[kid]={f'fc:{u0:.2f}-{u1:.2f}':ex.submit(read,u0,u1) for u0,u1 in VFM.VoiceFlow(f['db'],f['f0']).units(0.25) if u1-u0<RP.FC_UNIT_S}
             ex.shutdown(wait=False)
         except Exception as e: log(f'reading the sound units ahead failed ({type(e).__name__}: {str(e)[:100]})')
     t3=threading.Thread(target=ahead,daemon=True); t3.start(); ts.append(t3)

@@ -1,7 +1,7 @@
 """tests/test_speed_paths.py - the faster paths of Round 25 give what the paths they replace gave (docs/ISSUES.md Round 25).
   1. ctcll.ll_batch (numba, CPU) == torch's ctc_loss with zero_infinity: random windows, repeated letters, empty and impossible sequences; null_stats from its cache == computed afresh
-  2. who reads what: the units are read by the SECOND model (Whisper only without its files or when it fails), pass_Q's complete reading too, every other window stays Whisper's; cache entries of the
-     earlier code ('fc:' keys) are reused
+  2. who reads what: a short unit in which the decode found a word is read by the SECOND model (its reading cached, or taken from the GPU's read-ahead); long or empty units, pass_R's unit, sparse readings,
+     every window and everything without the second model's files are Whisper's
   3. the second model's whole-file windows read side by side == one after the other (needs its files; skipped without them)
 usage: python tests/test_speed_paths.py      (1 and 2 load no model)"""
 import sys,os,tempfile
@@ -44,40 +44,31 @@ with tempfile.TemporaryDirectory() as td:
     SEC=E2.engine_spelling(FULL)
     E2.available=lambda: True; E2.read_text=lambda seg: heard.append(len(seg)) or FULL; AV.whisper_model=lambda: _W(); RP._CROOT=td+'/c'
     def fresh(): RP._UCACHE.clear(); RP._WCACHE.clear(); RP._PREFETCH.clear(); del heard[:]; del _W.calls[:]
-    fresh(); t=RP.unit_text('k1',wav,1.0,3.0)
-    check('a unit is read by the second model, not by Whisper',t==SEC and len(heard)==1 and not _W.calls,(t,heard,_W.calls))
-    fresh(); t=RP.unit_text('k1',wav,1.0,3.0)
+    def unit(k,a,b,decoded=True): RP._DECODED[k]=[(a+0.1,min(b,a+1.0))] if decoded else []; return RP.unit_text(k,wav,a,b)
+    fresh(); t=unit('k1',1.0,3.0)
+    check('a short unit with a decoded word is read by the second model, not by Whisper',t==SEC and len(heard)==1 and not _W.calls,(t,heard,_W.calls))
+    fresh(); t=unit('k1',1.0,3.0)
     check('... and its reading is cached (no second call)',t==SEC and not heard and not _W.calls)
-    fresh(); t=RP.unit_text('k2',wav,2.0,34.0)
-    check('a unit longer than the second model reads at once is read in pieces',t.split()==SEC.split()*len(heard) and len(heard)>=2 and max(heard)<=28*16000,(t,heard))
-    fresh(); t=RP.whisper_text('k3',wav,1.0,9.0)
-    check('a plain window (the passes that add over unexplained sound, the decision of pass_Q) is Whisper\'s',t=='whisper' and len(_W.calls)==1 and not heard,(t,heard,_W.calls))
-    t=RP.whisper_text('k3',wav,1.0,9.0,full=True)
-    check('the complete reading of the same window (pass_Q\'s rescue) is the second model\'s, kept apart from the plain one',t==SEC and RP.whisper_text('k3',wav,1.0,9.0)=='whisper' and len(_W.calls)==1,(t,_W.calls))
+    fresh(); t=unit('k2',2.0,2.0+RP.FC_UNIT_S+1)
+    check('a long unit is Whisper\'s',t=='whisper' and not heard and len(_W.calls)==1,(t,heard,_W.calls))
+    fresh(); t=unit('k3',1.0,3.0,decoded=False)
+    check('a unit in which the decode found nothing is Whisper\'s',t=='whisper' and not heard,(t,heard))
+    fresh(); t=RP.whisper_text('k3',wav,1.0,9.0); t2=RP.whisper_text('k3',wav,1.0,9.0,full=True)
+    check('windows, plain and complete, are Whisper\'s',t=='whisper' and t2=='whisper' and not heard,(t,t2,heard))
     from concurrent.futures import ThreadPoolExecutor
-    fresh(); ex=ThreadPoolExecutor(1); RP._PREFETCH['k4']={'fc:5.00-7.00':ex.submit(lambda:FULL.replace('بسم','تلك'))}; t=RP.unit_text('k4',wav,5.0,7.0); ex.shutdown()
+    fresh(); ex=ThreadPoolExecutor(1); RP._PREFETCH['k4']={'fc:5.00-7.00':ex.submit(lambda:FULL.replace('بسم','تلك'))}; t=unit('k4',5.0,7.0); ex.shutdown()
     check('a reading made ahead is taken as it is',t==E2.engine_spelling(FULL.replace('بسم','تلك')) and not heard and not _W.calls,(t,heard))
-    fresh(); RP._NO_FC[0]=True; t=RP.unit_text('k10',wav,1.0,3.0); RP._NO_FC[0]=False
+    fresh(); RP._NO_FC[0]=True; t=unit('k10',1.0,3.0); RP._NO_FC[0]=False
     check('pass R\'s unit reading is Whisper\'s',t=='whisper' and not heard and len(_W.calls)==1,(t,heard,_W.calls))
-    E2.read_text=lambda seg: heard.append(len(seg)) or 'آم كشفنا'; fresh(); t=RP.unit_text('k7',wav,1.0,7.0)
+    E2.read_text=lambda seg: heard.append(len(seg)) or 'آم كشفنا'; fresh(); t=unit('k7',1.0,7.0)
     check('a reading with too few letters for its length (words dropped) goes to Whisper',t=='whisper' and len(heard)==1 and len(_W.calls)==1,(t,heard,_W.calls))
-    E2.read_text=lambda seg: heard.append(len(seg)) or FULL
-    from qtext import VERSE_START
-    RP._DECODED['k8']=[(2.0,2.4,VERSE_START[(68,1)]+1)]; fresh(); t=RP.unit_text('k8',wav,1.0,3.0)
-    check('a unit at a letter opening (68:1, nun) is Whisper\'s',t=='whisper' and not heard and len(_W.calls)==1,(t,heard,_W.calls))
-    RP._DECODED['k9']=[(2.0,2.4,VERSE_START[(68,5)])]; fresh(); t=RP.unit_text('k9',wav,1.0,3.0)
-    check('... and not a unit at another verse of that surah',t==SEC and not _W.calls,(t,_W.calls)); RP._DECODED.clear()
-    fresh(); t=RP.unit_text('k11',wav,30.0,39.9)
-    check('a long unit that the end of the recording cuts is Whisper\'s (it writes a half heard last word)',t=='whisper' and not heard and len(_W.calls)==1,(t,heard,_W.calls))
-    fresh(); t=RP.unit_text('k12',wav,37.0,39.9); t2=RP.unit_text('k12',wav,10.0,20.0)
-    t3=RP.unit_text('k12',wav,0.0,9.0)
-    check('... a short one there, a long one in the middle and one at the start are the second model\'s',t==SEC and t2==SEC and t3==SEC and not _W.calls,(t,t2,t3,_W.calls))
-    E2.available=lambda: False; fresh(); t=RP.unit_text('k5',wav,1.0,3.0); t2=RP.whisper_text('k5',wav,1.0,9.0,full=True)
-    check('without the second model Whisper reads units and complete windows',t=='whisper' and t2=='whisper' and not heard and len(_W.calls)==2,(t,t2,_W.calls))
+    E2.available=lambda: False; fresh(); t=unit('k5',1.0,3.0)
+    check('without the second model Whisper reads',t=='whisper' and not heard,(t,heard))
     E2.available=lambda: True
     def boom(seg): raise RuntimeError('out of memory')
-    E2.read_text=boom; fresh(); t=RP.unit_text('k6',wav,1.0,3.0); t2=RP.whisper_text('k6',wav,1.0,9.0,full=True)
-    check('a failure of the second model costs nothing: Whisper reads',t=='whisper' and t2=='whisper',(t,t2))
+    E2.read_text=boom; fresh(); t=unit('k6',1.0,3.0)
+    check('a failure of the second model costs nothing: Whisper reads',t=='whisper',t)
+    RP._DECODED.clear()
 E2.available,E2.read_text,AV.whisper_model,RP._CROOT=saved; RP._UCACHE.clear(); RP._WCACHE.clear(); RP._PREFETCH.clear()
 # ---- 3. windows side by side
 if E2.available():
@@ -146,4 +137,21 @@ db=np.full(int(8.0/VFM.FR),-20.0,np.float32); f0=np.full(len(db),150.0,np.float3
 two=np.concatenate([spikes(6.0),spikes(1.0)])          # 4 s heard at 6 letters/s, then 4 s at 1
 r_all=A2.unexplained_rate(two,vf8,[]); r_late=A2.unexplained_rate(two,vf8,[(0.0,3.7)]); r_early=A2.unexplained_rate(two,vf8,[(4.3,8.0)])
 check('the heard rate is taken over the unexplained sound only',3.0<r_all<4.0 and r_late<1.5 and r_early>5.0,(round(r_all,2),round(r_late,2),round(r_early,2)))
+# a pass does not run on from one surah into the next without a basmala
+from qtext import WORDS as _WO,VERSE_START
+def said(txt,dur=20.0):
+    lp=np.full((int(dur/0.02),len(CD.VOCAB)),np.log(1e-4),np.float32); lp[:,CD.BLANK]=np.log(0.99); f=100
+    for ch in txt:
+        i=CD.VOCAB.get(ch if ch!=' ' else '|')
+        if i is None: continue
+        lp[f,:]=np.log(1e-4); lp[f,i]=np.log(0.97); f+=8
+    return lp
+last2=VERSE_START[(3,1)]-1; first3=VERSE_START[(3,1)]
+ws=[dict(g=last2,start=1.0,end=2.0,src='q'),dict(g=first3,start=15.0,end=15.4,src='G'),dict(g=first3+1,start=15.5,end=16.0,src='G'),dict(g=first3+2,start=17.0,end=17.5,src='G')]
+d_=[]; a_=RP.drop_unannounced_surah(said('سمع الله لمن حمده'),[dict(w) for w in ws],d_)
+check('no basmala heard: the added words of the next surah are removed',[w['g'] for w in a_]==[last2] and d_[0]['p']=='surah-open',[_WO[w['g']][:3] for w in a_])
+a_=RP.drop_unannounced_surah(said('بسم الله الرحمن الرحيم'),[dict(w) for w in ws],[])
+check('basmala heard between them: they stay',len(a_)==4)
+a_=RP.drop_unannounced_surah(said('سمع'),[dict(w,src='q') for w in ws],[])
+check('words of the first decode are never removed by this rule',len(a_)==4)
 print('all checks passed' if not bad else 'FAILED: '+', '.join(bad)); sys.exit(1 if bad else 0)

@@ -555,6 +555,8 @@ def analyze_full(k,lp,wav,feats=None,second_pass=True,extra=None):
                 an2,pv2=decode_pass(k,lp,wav,feats,ex,pv); an=RP.repair(enhance_fill(an2,k,lp,wav,feats,pv2,cache),k,wav=wav,finish=False)
     an=RP.finish_repair(an,k,wav=wav)
     an['spans']=rescue_spans(an)          # recall rescue for slow / held recitation
+    if 'lpq' in an:
+        import tail as TL; an['letters']=TL.heard_letters(an.get('lpraw',an['lpq']))          # what the first ear writes, for the word edges of the caption builder
     if 'lpq' in an: an['pnb']=(1-np.exp(an['lpq'][:,0])).astype(np.float16)       # 'a letter is emitted' probability per 20 ms frame (held-tail detection, caption builder)
     an.pop('lpq',None); an.pop('lpraw',None); an.pop('ear',None); an.pop('ear3',None); an['wav']=wav; _EAR3_USED.pop(k,None); _EAR3_DUR.pop(k,None)
     if k in _EAR3_SKIPPED: an['ear3_skipped']=True; _EAR3_SKIPPED.discard(k)

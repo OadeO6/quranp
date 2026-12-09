@@ -300,31 +300,21 @@ _CROOT=_os0.environ.get('QURAN_WHISPER_CACHE','/home/ubuntu/quran_exp/engine1-fo
 WSTAT=dict(calls=0,sec=0.0,audio=0.0,calls_u=0,calls_w=0)                                  # cache MISSES only: how many Whisper calls / seconds / audio seconds were really run
 _WCACHE={}
 def whisper_text(k,wav,a,b,full=False):
-    """the text of [a,b].  Plain: Whisper (beam 5) - the passes that ADD words over unexplained sound (W, X) and the DECISION of pass_Q keep this ear, built differently from the acoustic model (the second model reads
-    the phantom words a held sound makes exactly like the first: docs/ISSUES.md Round 25).  full=True: the COMPLETE reading, for pass_Q's rescue (it must not miss a word that is there) - the second model, which has no
-    token limit; without its files, Whisper read in pieces (analyze_video.whisper_read, Round 24)."""
-    import json as _j,os as _os,analyze_video as AV,ear2 as _E2
-    second=full and _E2.available()
-    key=f"{a:.2f}-{b:.2f}"+(':second' if second else ':full' if full else ''); fn=f'{_CROOT}/whisper_regions{_WSFX}/{k}.json'
+    """Whisper's text of [a,b].  full=True: never cut off at the decoder's token limit (analyze_video.whisper_read) - for a caller that takes a word's absence from the text as a reason to DELETE it (pass_Q).  The callers
+    that nominate or add words keep the plain reading they were calibrated on (docs/ISSUES.md Round 24: re-reading their long speech windows in pieces captioned look-alike verses in place of a quoted one)"""
+    import json as _j,os as _os
+    key=f"{a:.2f}-{b:.2f}"+(':full' if full else ''); fn=f'{_CROOT}/whisper_regions{_WSFX}/{k}.json'
     d=_WCACHE.get(k)
     if d is None:
         d=_j.load(open(fn)) if _os.path.exists(fn) else {}; _WCACHE[k]=d
-    if key in d: return _E2.engine_spelling(d[key]) if second else d[key]
+    if key in d: return d[key]
+    import soundfile as sf,analyze_video as AV
     seg,sr=AV.read_window(wav,a,b)
     _t=_t0.time()
-    if second:
-        try: txt=AV.second_read(seg,sr)
-        except Exception as e: _second_failed(e); second=False; key=f"{a:.2f}-{b:.2f}:full"          # Whisper's complete reading instead
-    if second: pass
-    elif full:
+    if full:
         first=[]; txt=AV.whisper_read(seg,sr,5,plain=first); d.setdefault(f"{a:.2f}-{b:.2f}",first[0])          # the plain reading of the same window comes for free
     else: segs,_=AV.whisper_model().transcribe(seg,language='ar',beam_size=5,condition_on_previous_text=False); txt=' '.join(sg.text for sg in segs)
-    if not second: WSTAT['calls']+=1; WSTAT['calls_w']+=1; WSTAT['sec']+=_t0.time()-_t; WSTAT['audio']+=len(seg)/sr
-    d[key]=txt; _os.makedirs(_os.path.dirname(fn),exist_ok=True); _j.dump(d,open(fn,'w'),ensure_ascii=False); return _E2.engine_spelling(txt) if second else txt
-def _second_failed(e):
-    """a failure of the second model (memory, onnx runtime) never costs the recording its result: Whisper reads instead (logged once)"""
-    if not WSTAT.get('fc_fail'): import sys as _sys; _sys.stderr.write(f'second model failed to read ({type(e).__name__}: {str(e)[:120]}): Whisper reads\n')
-    WSTAT['fc_fail']=WSTAT.get('fc_fail',0)+1
+    WSTAT['calls']+=1; WSTAT['calls_w']+=1; WSTAT['sec']+=_t0.time()-_t; WSTAT['audio']+=len(seg)/sr; d[key]=txt; _os.makedirs(_os.path.dirname(fn),exist_ok=True); _j.dump(d,open(fn,'w'),ensure_ascii=False); return txt
 def _interp_times(blk,cnt,vf,ra,rb):
     """spread the words of a block over the sound of the region (no acoustic confirmation available)"""
     L=sum(cnt); T=max(0.3,rb-ra)
@@ -521,49 +511,48 @@ def pass_W(an,lp,words,diag,k,wav,G=None):
     return sorted(out,key=lambda w:w['start'])
 # ---------------------------------------------------------------- pass U: unit completion (Whisper per sound unit)
 _UCACHE={}
-FC_MIN_RATE=2.0        # letters per second of the unit: below this the second model has dropped words (Round 25: 'wa-yunusa lamma' gone from a 6.5 s unit) and Whisper reads the unit.  At 3.0, 30 % of all units went to Whisper, and between 2 and 3 it heard clearly more in only 1 of 10 of them
-_DECODED={}          # audio id -> (start,end,word) of the words the ACOUSTIC stages found, set by repair()
-_OPENING=[None]
-def _letter_opening_near(k,a,b):
-    """is one of the first words of a verse that opens with disjoint letters decoded in or next to [a,b]?  The second model garbles letter names ('nun wal-qalam' read without its nun): Whisper reads such a unit"""
-    if _OPENING[0] is None: _OPENING[0]={g for g0 in _letter_word_set() for g in range(g0,g0+3)}
-    return any(g in _OPENING[0] and min(e,b+1.0)>max(s,a-1.0) for s,e,g in _DECODED.get(k,()))
+FC_UNIT_S=8.0          # a unit shorter than this is read by the second model (ear2.read_text), not by Whisper, when the acoustic decode found a word in it and its transcript is dense enough (FC_MIN_RATE); measured: see docs/MODEL_SWAP.md
+_PREFETCH={}          # audio id -> {cache key: future of the second model's reading}
 _NO_FC=[False]          # set while pass R asks for the unit text: its reading is Whisper's (a flag, not a parameter, so that a replaced `unit_text` keeps its 4-argument signature)
-_PREFETCH={}          # audio id -> {cache key: future of the second model's reading}: on a GPU the units are read on the idle CPU cores while the acoustic model runs (pipeline2.read_units_ahead)
+FC_MIN_RATE=3.0        # letters per second of the unit: the second model drops words of a multi-word unit (QAB raad-mid4 13:18, a 4.7 s unit read as 14 letters: the repair passes lost the held tail of the word before it), so a sparser transcript is not trusted and Whisper reads the unit
+_DECODED={}          # audio id -> sorted (start,end) of the words the ACOUSTIC stages found (decode, prior, spot), set by repair(): the second model reads a unit only where one of them lies
+def _decoded_in(k,a,b,min_ov=0.2):
+    """True when a word found by the acoustic decode overlaps the unit [a,b] by at least min_ov seconds"""
+    return any(min(e,b)-max(st,a)>=min_ov for st,e in _DECODED.get(k,()) if st<b and e>a)
 def _dump_unit_cache(fn,d):
     """the unit cache is written atomically (a second process that loads the same audio id while this one writes must never see half a file)"""
     import json as _j,os as _os
     _os.makedirs(_os.path.dirname(fn),exist_ok=True); tmp=f'{fn}.{_os.getpid()}.tmp'
     with open(tmp,'w') as fh: _j.dump(d,fh,ensure_ascii=False)
     _os.replace(tmp,fn)
-CUT_UNIT_S=8.0          # a unit at least this long that runs into the END of the recording is Whisper's: a clip cuts a word there, pass U takes the transcript as the only witness, and only a decoder with a language model writes a word it half heard (not at the start: there the second model reads better, and Whisper's garbled first phrase cost a repeat)
-def _at_cut(wav,a,b):
-    import soundfile as sf
-    if b-a<CUT_UNIT_S: return False
-    i=sf.info(wav); return b>=i.frames/i.samplerate-U_GATE['edge_touch']
 def unit_text(k,wav,a,b):
-    """The text of ONE sound unit (+-0.3 s), cached in work/whisper_u1/<id>.json under the unit bounds: the SECOND model's transcript (key prefix 'fc:', engine spelling).  Whisper (beam 1) reads instead where the second model is
-    weak - a transcript with fewer than FC_MIN_RATE letters per second (words dropped), a unit at a letter opening (_letter_opening_near), a long unit that the clip's end cuts (_at_cut) - for pass R (a head word taken from it passed a supplication off as
-    recitation when the second model read it) - and without its files or when it fails.  Round 25: Whisper pads every unit to 30 s and was most of a CPU run; the second model reads a unit in a fraction of the time, with the same or better results (docs/ISSUES.md Round 25)."""
-    import json as _j,os as _os,ear2 as _E2,analyze_video as AV
+    """The text of ONE sound unit (+-0.3 s), cached in work/whisper_u1/<id>.json under the unit bounds: Whisper (beam 1), or - for a unit shorter than FC_UNIT_S seconds in which the acoustic decode found a word, when the second model files are present and its transcript has at least FC_MIN_RATE letters per second of the unit - the second model's own transcript (key prefix 'fc:'; same cache file: both depend on the machine).  A sparser transcript means the second model dropped words: Whisper reads the unit."""
+    import json as _j,os as _os
     fn=f'{_CROOT}/whisper_u1{_WSFX}/{k}.json'; d=_UCACHE.get(k)
     if d is None: d=_j.load(open(fn)) if _os.path.exists(fn) else {}; _UCACHE[k]=d
     key=f"{a:.2f}-{b:.2f}"
-    if not _NO_FC[0] and _E2.available() and not _letter_opening_near(k,a,b) and not _at_cut(wav,a,b):
-        fk='fc:'+key
-        if fk not in d:
-            _t=_t0.time()
-            try:
-                ahead=_PREFETCH.get(k,{}).pop(fk,None)
-                if ahead is not None: d[fk]=ahead.result()
-                else: seg,sr=AV.read_window(wav,a-0.3,b+0.3,mono=True); d[fk]=AV.second_read(seg,sr)
-                WSTAT['calls_f']=WSTAT.get('calls_f',0)+1; WSTAT['sec_f']=WSTAT.get('sec_f',0.0)+_t0.time()-_t; _dump_unit_cache(fn,d)
-            except Exception as e: _second_failed(e)
-        if fk in d:
-            import fuzzy as _FZ
-            txt=_E2.engine_spelling(d[fk])
-            if len(_FZ.letters_of_text(txt.split()))>=FC_MIN_RATE*(b-a): return txt
+    if not _NO_FC[0] and (b-a)<FC_UNIT_S and _decoded_in(k,a,b):          # a unit in which the decode found nothing (speech, a supplication that quotes a verse) keeps Whisper's reading, which the passes were tuned on
+        import ear2 as _E2
+        if _E2.available():
+            fk='fc:'+key
+            if fk not in d:
+                import analyze_video as AV
+                seg,sr=AV.read_window(wav,a-0.3,b+0.3,mono=True)
+                _t=_t0.time()
+                ahead=_PREFETCH.get(k,{}).pop(fk,None)          # on a GPU the unit may already have been read on the idle CPU cores (pipeline2._alongside): the same text
+                try: d[fk]=ahead.result() if ahead is not None else (_E2.read_text(seg) if len(seg)>=int(0.4*sr) else '')
+                except Exception as e:          # like the second ear's posteriors: a failure of the second model (memory, onnx runtime) never costs the recording its result - Whisper reads this unit (logged once)
+                    if not WSTAT.get('fc_fail'): import sys as _sys; _sys.stderr.write(f'second model failed to read a unit ({type(e).__name__}: {str(e)[:120]}): Whisper reads it\n')
+                    WSTAT['fc_fail']=WSTAT.get('fc_fail',0)+1; d[fk]=None
+                if d[fk] is not None:
+                    WSTAT['calls_f']=WSTAT.get('calls_f',0)+1; WSTAT['sec_f']=WSTAT.get('sec_f',0.0)+_t0.time()-_t; _dump_unit_cache(fn,d)
+                else: del d[fk]
+            if fk in d:
+                import fuzzy as _FZ
+                txt=_E2.engine_spelling(d[fk])
+                if len(_FZ.letters_of_text(txt.split()))>=FC_MIN_RATE*(b-a): return txt
     if key not in d:
+        import soundfile as sf,analyze_video as AV
         seg,sr=AV.read_window(wav,a-0.3,b+0.3)
         _t=_t0.time(); segs,_=AV.whisper_model().transcribe(seg,language='ar',beam_size=1,condition_on_previous_text=False)
         d[key]=' '.join(sg.text for sg in segs); WSTAT['calls']+=1; WSTAT['calls_u']+=1; WSTAT['sec']+=_t0.time()-_t; WSTAT['audio']+=len(seg)/sr; _dump_unit_cache(fn,d)
@@ -844,7 +833,7 @@ def pass_U(an,lp,words,diag,k,wav,G=None):
         sur=collections_Counter([WORDS[w['g']][0] for w in dec]).most_common(1)[0][0]; gs=[w['g'] for w in dec if WORDS[w['g']][0]==sur]
         v0=VERSE_START[(sur,1)]; vN=VERSE_START[(sur,len(Q[str(sur)]['verses']))]+len(Q[str(sur)]['verses'][-1]['words'])-1
         gl=max(v0,min(gs)-8); gh=min(vN,max(gs)+8)
-        runs=FZ.whisper_runs_cov(txt.split(),gl,gh,min_hits=4); span_=(gl,gh)
+        runs=FZ.whisper_runs_cov(txt.split(),gl,gh,min_hits=4)
         best=None
         for r0,r1,n,cv in runs:
             strong=(n>=G['min_hits'] and n/max(1,len(q)-2)>=G['min_frac']) or (n>=G['strong_hits'] and n/max(1,len(q)-2)>=G['strong_frac'])
@@ -901,12 +890,6 @@ def pass_U(an,lp,words,diag,k,wav,G=None):
                         added.append(('tail',tail))
         # overshoot: words added by other passes (not decoded) that lie outside the heard run
         drop=[w for w in inside if w.get('src','q') in ('W','E','D') and not (r0<=w['g']<=r1) and WORDS[w['g']][0]==sur and w['g']-r1<=4 and r0-w['g']<=4]
-        if drop:          # a DELETION is decided with Whisper, like pass Q's (the second model mis-hears 'Yunus' as the main model might: its silence is no evidence): only what Whisper's reading of the unit does not hold either goes
-            _NO_FC[0]=True
-            try: wtxt=unit_text(k,wav,u0,u1)
-            finally: _NO_FC[0]=False
-            wruns=FZ.whisper_runs_cov(wtxt.split(),span_[0],span_[1],min_hits=4)
-            drop=[w for w in drop if wruns and not any(a_<=w['g']<=b_ for a_,b_,_,_ in wruns)]
         for w in drop:
             if w in out: out.remove(w)
         if added or drop: diag.append(dict(p='U',unit=(round(u0,2),round(u1,2)),run=(WORDS[r0][:3],WORDS[r1][:3],n),added=[(sd,[WORDS[g][:3] for g in gl_]) for sd,gl_ in added],removed=[WORDS[w['g']][:3] for w in drop],whisper=txt[:60]))
@@ -1527,13 +1510,18 @@ def pass_C(an,lp,words,diag,k=None,wav=None):
     from the back: letter-name opening -> basmala -> isti'adha, each accepted only on probe evidence (or, for the letter-name,
     a structural fallback: the single sound unit right before the verse)"""
     vf=an['vf']; units=vf.units(0.25); out=list(words)
-    spans=regroup(words); subs=[sp for sp in spans if WORDS[sp['words'][0]['g']][0]>0 and len(sp['words'])>=3]
-    prev_end=0.0; removed=set()
+    spans=regroup(words); subs=[]
+    for sp in spans:          # the passages: a run of words that goes on into the NEXT surah is two (the next surah's basmala lies between them)
+        if WORDS[sp['words'][0]['g']][0]<=0: continue
+        cut=[0]+[j for j in range(1,len(sp['words'])) if WORDS[sp['words'][j]['g']][0]!=WORDS[sp['words'][j-1]['g']][0]]+[len(sp['words'])]
+        subs+=[dict(sp,words=sp['words'][x:y]) for x,y in zip(cut,cut[1:]) if y-x>=3]
+    prev_end=0.0; prev_s=None; removed=set()
     forms=[sp for sp in spans if sp.get('formula')]
     for S in subs:
         t_s=S['words'][0]['start']
-        if t_s-prev_end<3.0 and prev_end>0: prev_end=S['words'][-1]['end']; continue
         s,a,i=WORDS[S['words'][0]['g']]
+        opens=a==1 and i<=2 and prev_s not in (None,s); prev_s=s          # another surah begins here: its basmala is looked for even when it follows closely (Round 25b: said in full between 67 and 68, not captioned - the last word's time had swallowed its start)
+        if t_s-prev_end<3.0 and prev_end>0 and not opens: prev_end=S['words'][-1]['end']; continue
         region0=max(prev_end,t_s-45.0); have={sp['formula'] for sp in forms if region0-0.5<=sp['words'][0]['start']<t_s}
         junk=lambda w: w['end']>region0 and w['start']<t_s-0.05 and WORDS[w['g']][0]>0 and not any(w is x or (w['g']==x['g'] and abs(w['start']-x['start'])<1e-6) for sp in subs for x in sp['words'])
         # sound units in the region that are not substantive words and not formulas already found
@@ -2394,7 +2382,7 @@ def _last_passes(an,lp,words,diag,k,wav,P,T):
     if P['Y']: words=pass_Y(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('Y',words)
     if P['L']: words=pass_L(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('L',words)
     words=pass_alike(an,lp,words,diag); T('alike',words)          # the chains are complete: a foreign phrase left between two of them is compared with the text's own words
-    words=pass_Z(an,lp,words,diag); T('Z0',words)          # before the repeat pass: a template must not copy words that were never said (it runs once more after the clamp, on the final words)
+    words=pass_Z(an,lp,words,diag,src=(k,wav) if wav else None); T('Z0',words)          # before the repeat pass: a template must not copy words that were never said (it runs once more after the clamp, on the final words)
     if P['P']: words=pass_P(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('P',words)          # the chains are complete (the templates too)
     return words
 def drop_inside_formula(words,diag):
@@ -2410,7 +2398,40 @@ def drop_inside_formula(words,diag):
     if gone: diag.append(dict(p='F2',unit=(round(gone[0]['start'],2),round(gone[-1]['end'],2)),added=[],removed=[WORDS[w['g']][:3] for w in gone],whisper=''))
     return out
 NEVER_SAID=dict(per_letter=0.045,min_words=2,dll=-5.0,ctx=4,reach=4.0,stray_reach=3.0,stray_margin=1.0,stray_expected=-3.0)
-def pass_Z(an,lp,words,diag,G=None):
+Z_READ_HOLDS=0.5          # share of the removed words' letters a clip reading must write BEYOND its neighbours for them to count as said.  Round 25b, every removal of the verification: 0 % for never-said runs, at most 23 % for any other, 100 % for the phrase the main model was deaf to (2981cb0b: three of its four words lost although three other models write them)
+def _readings_hold(k,wav,a,b,gs,gone):
+    """True when EVERY available clip reader (the second model, Whisper) writes MORE than the other words of gs explain, and that surplus holds at least Z_READ_HOLDS of the letters of the words at the positions `gone`.
+    (Not merely 'their letters are found': words squeezed beside an earlier pass over the same phrase are found in the reading of that pass - a mujawwad recitation showed 73:16:1-3 twice.)"""
+    import difflib,fuzzy as FZ,ctcdec as C,probe as PB,ear2 as E2,analyze_video as AV
+    inv={i:c for c,i in C.VOCAB.items()}; want=[]; mine=[]
+    for j,g in enumerate(gs):
+        L=[int(x) for x in FZ.letters_of_text([''.join(inv[int(t)] for t in PB.word_letters(g))])]; want+=L; mine+=[j in gone]*len(L)
+    a_,b_=max(0.0,a-0.3),b+0.3
+    rest=[l for l,m in zip(want,mine) if not m]
+    def holds(txt):
+        h=[int(x) for x in FZ.letters_of_text(txt.split())]
+        matched=lambda L: sum(m.size for m in difflib.SequenceMatcher(None,L,h,autojunk=False).get_matching_blocks() if m.size>=2)
+        return matched(want)-matched(rest)>=Z_READ_HOLDS*max(1,sum(mine))
+    try:
+        if E2.available() and not holds(E2.engine_spelling(AV.second_read(AV.read_window(wav,a_,b_,mono=True)[0],16000))): return False
+        return holds(whisper_text(k,wav,a_,b_))
+    except Exception: return False
+def _retime(an,ws,t0,t1):
+    """give the words ws the sound [t0,t1]: by the third model's letter alignment where it is at hand, else shared by their letters"""
+    import probe as PB
+    gs=[w['g'] for w in ws]; nl=[max(1,len(PB.word_letters(g))) for g in gs]; times=None
+    get=an.get('ear3')
+    if get is not None:
+        r3=get(max(0.0,t0-0.2),t1+0.2)
+        if r3 is not None and r3[0] is not None:
+            sc,fr=PB.spot(r3[0][max(0,int((t0-r3[1])/FR)):int((t1-r3[1])/FR)+1],PB.letters_of(gs))
+            if len(fr)==sum(nl):
+                i=0; times=[]
+                for n_ in nl: times.append(t0+float(fr[i])*FR); i+=n_
+    if times is None or any(y-x<0.15 for x,y in zip(times,times[1:]+[t1])):
+        times=[t0+(t1-t0)*sum(nl[:j])/sum(nl) for j in range(len(ws))]
+    for j,w in enumerate(ws): w['start']=round(times[j],3); w['end']=round(times[j+1] if j+1<len(ws) else t1,3)
+def pass_Z(an,lp,words,diag,G=None,src=None):
     """NEVER SAID.  A reciter who breaks off inside a verse and goes back leaves the decoder (and the bridging passes) free to lay the REST of the verse - or the next verse - into the instant before the restart or over a
     held last vowel: words that were never said, faster than any recitation.  Two or more words that share less than `per_letter` s per letter (corpus: 99 % of correct words have >= 0.055; the squeezed runs
     measured on 551 outputs against truth and clean copies fall in two groups: real words badly timed cost -3.2 per letter or less, words that are not in the sound -5.4 or more (two cut-off first words aside)) are tested by
@@ -2435,6 +2456,13 @@ def pass_Z(an,lp,words,diag,G=None):
             if d_>G['dll']: break
             keep-=1
         bad=[w for w in run[keep:] if w.get('src','q') not in WHISPER_SRC]
+        if bad and src is not None:          # the first ear's verdict is not the last word: where both clip readers write these words they were said, and the word after them was laid over their sound
+            around=before[-2:]+run+after[:2]; gone={j for j,w in enumerate(around) if any(w is x for x in bad)}
+            if _readings_hold(src[0],src[1],around[0]['start'],around[-1]['end'],[w['g'] for w in around],gone):
+                tail_=after[:1] if after and after[0]['g']==run[-1]['g']+1 else []
+                _retime(an,run+tail_,t0,tail_[0]['end'] if tail_ else t1)
+                diag.append(dict(p='Z-said',unit=(round(t0,2),round(t1,2)),added=[],removed=[],kept=[WORDS[w['g']][:3] for w in bad],whisper=''))
+                bad=[]
         if bad:
             drop.update(id(w) for w in bad)
             diag.append(dict(p='Z',unit=(round(t0,2),round(t1,2)),added=[],removed=[WORDS[w['g']][:3] for w in bad],whisper='',dll=steps[:-1][::-1] if keep else steps[::-1],kept=keep))
@@ -2649,13 +2677,95 @@ def _late_fill(an,lp,k,wav,P,diag):
     """the structure fill as a hook of `_tail` (None when pass L is switched off)"""
     if not P['L']: return None
     return lambda w: pass_L(an,lp,w,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav',L_STRUCT)
-def _tail(an,words,diag,TR,T,lp=None,late=None):
+READERS=dict(min_len=2.0,join=0.8,max_len=28.0,words=3,letters=12,second=0.75,whisper=0.7,keep_words=4,of_reading=0.7,each=0.5)
+def pass_readers(an,words,diag,k,wav,G=None):
+    """RECITATION ONLY THE READERS HEAR.  The main model is deaf to some voices and recordings: voiced sound stays without a caption although other models write the verse (26d26dbf: 37:9 and 70:1 recited clearly, no
+    word of them in the first model's output).  Every voiced stretch of 2 s or more that no word covers is read by the second model; where its reading is a run of 4+ Quran words and little else AND Whisper's
+    reading of the same sound holds that run too, the words are added, timed by the third model.  Two readers built differently have to write the same text: found on the 729 verification recordings only what is
+    really recited (Round 25b)."""
+    import ear2 as E2,analyze_video as AV,fuzzy as FZ,probe as PB,ctcdec as C,difflib
+    G=G or READERS; vf=an['vf']
+    if not E2.available() or not wav: return words
+    cov=[(w['start']-0.3,w['end']+0.3) for w in words]
+    pieces=[]
+    for a,b in vf.units(0.25):
+        ps=[(a,b)]
+        for x,y in cov: ps=[q for u,v in ps for q in ((u,min(v,x)),(max(u,y),v)) if q[1]-q[0]>0.3]
+        pieces+=ps
+    stretches=[]
+    for a,b in sorted(pieces):
+        if stretches and a-stretches[-1][1]<G['join'] and b-stretches[-1][0]<G['max_len'] and not any(x<a and y>stretches[-1][1] for x,y in cov): stretches[-1][1]=b
+        else: stretches.append([a,b])
+    inv={i:c for c,i in C.VOCAB.items()}
+    wl=lambda g:[int(t) for t in FZ.letters_of_text([''.join(inv[int(x)] for x in PB.word_letters(g))])]
+    def share(txt,gs,least=2):
+        q=[int(t) for t in FZ.letters_of_text(txt.split())]; L=[x for g in gs for x in wl(g)]
+        m=sum(x.size for x in difflib.SequenceMatcher(None,L,q,autojunk=False).get_matching_blocks() if x.size>=least)
+        return m,m/max(1,len(L))
+    out=list(words)
+    for a,b in stretches:
+        if b-a<G['min_len']: continue
+        a_,b_=max(0.0,a-0.3),b+0.3
+        txt=E2.engine_spelling(AV.second_read(AV.read_window(wav,a_,b_,mono=True)[0],16000)); heard=txt.split()
+        if len(FZ.letters_of_text(heard))<G['letters']: continue
+        best=None
+        for v,_ in FZ.nominate(heard,min_votes=5)[:4]:
+            g0=VERSE_START[v]; n=len(Q[str(v[0])]['verses'][v[1]-1]['words'])
+            for x,y,_,_ in FZ.whisper_runs_cov(heard,g0-6,g0+n+6,min_hits=5):
+                gs=list(range(x,y+1)); m,sh=share(txt,gs)
+                if len(gs)>=G['words'] and m>=G['letters'] and sh>=G['second'] and (best is None or m>best[0]): best=(m,gs)
+        if best is None: continue
+        gs=best[1]; wtxt=whisper_text(k,wav,a_,b_)
+        if share(wtxt,gs)[1]<G['whisper']: continue
+        for side in ('head','tail'):          # a neighbouring word of the verse most of whose letters the second reading holds too belongs to it (the beginning of a verse is what a viewer reads first: 70:1 'sa'ala')
+            while True:
+                g=gs[0]-1 if side=='head' else gs[-1]+1
+                if not 0<=g<len(WORDS) or WORDS[g][0]!=WORDS[gs[0]][0]: break
+                more=[g]+gs if side=='head' else gs+[g]
+                if share(txt,more,1)[0]-share(txt,gs,1)[0]<0.6*len(wl(g)): break
+                gs=more
+        # RECITATION, not a sentence that quotes some of its words: the run is most of what was read (a supplication 'make the great Qur'an the spring of our hearts' explains 27 % of its reading with 15:87, true finds 73 - 100 %),
+        # has four words or more, and each of its words is there (a doubled takbir matched three words of 29:45)
+        q=[int(t) for t in FZ.letters_of_text(heard)]; L=[x for g in gs for x in wl(g)]; hit=[0]*len(L); any_=[0]*len(L)          # (any_: single letters too, for a short word whose middle letter the reader dropped)
+        for m_ in difflib.SequenceMatcher(None,L,q,autojunk=False).get_matching_blocks():
+            if m_.size>=2: hit[m_.a:m_.a+m_.size]=[1]*m_.size
+            any_[m_.a:m_.a+m_.size]=[1]*m_.size
+        i=0; each=[]
+        for g in gs: each.append(sum(any_[i:i+len(wl(g))])/max(1,len(wl(g)))); i+=len(wl(g))
+        if len(gs)<G['keep_words'] or sum(hit)<G['of_reading']*len(q) or min(each)<G['each']: continue
+        ws=[dict(g=g,start=a,end=b,src='RD') for g in gs]
+        _retime(an,ws,a,b)
+        out+=ws
+        diag.append(dict(p='readers',unit=(round(a,2),round(b,2)),added=[('readers',[WORDS[g][:3] for g in gs])],removed=[],whisper=wtxt[:60]))
+    return sorted(out,key=lambda w:w['start'])
+def drop_unannounced_surah(lp,words,diag):
+    """A reciter does not run from one surah into the next without the basmala (every surah but the 9th opens with one).  Words a PASS added because the text goes on are removed where they follow the LAST word of the
+    surah before and no basmala was heard in between: 'sami\'a llahu liman hamidah' after the last verse of al-Baqarah was captioned as 3:1-2 (Round 25b).  Words of the first decode are not touched."""
+    import ctcdec as C,unicodedata
+    out=sorted(words,key=lambda w:w['start']); drop=set()
+    for i,w in enumerate(out):
+        s,a,n=WORDS[w['g']]
+        if w.get('src','q')=='q' or s<=1 or s==9 or a!=1 or n!=1 or id(w) in drop: continue
+        prev=next((v for v in reversed(out[:i]) if id(v) not in drop and WORDS[v['g']][0]>=0),None)          # the verse or basmala word before it (0 = basmala)
+        if prev is None or prev['g']!=w['g']-1 or WORDS[prev['g']][0]!=s-1: continue          # only the TEXT running on: the very next word after the last word of the surah before (a montage of passages is not that)
+        said=''.join(ch for x in C.greedy(lp[max(0,int(prev['start']/FR)):min(len(lp),int((w['start']+0.3)/FR))]) for ch in x['text'] if unicodedata.category(ch).startswith('L'))
+        if 'بسم' in said: continue
+        run=[w]
+        for v in out[i+1:]:
+            if v.get('src','q')=='q' or WORDS[v['g']][0]!=s or v['g']<run[-1]['g']: break
+            run.append(v)
+        drop.update(id(v) for v in run)
+        diag.append(dict(p='surah-open',unit=(round(w['start'],2),round(run[-1]['end'],2)),added=[],removed=[WORDS[v['g']][:3] for v in run],whisper=''))
+    return [w for w in out if id(w) not in drop]
+def _tail(an,words,diag,TR,T,lp=None,late=None,src=None):
     words=clamp_pauses(words,an['vf']); T('clamp',words)        # invariant must also hold for words added by the passes (interpolated/probed)
     if lp is not None:
-        words=pass_Z(an,lp,words,diag); T('Z',words)
+        words=pass_Z(an,lp,words,diag,src=src); T('Z',words)
         words=_safe_pass('SW',lambda: pass_swallowed(an,lp,[dict(w) for w in words],diag),words,diag); T('SW',words)          # first of the completion passes: words the sound holds although a neighbour was laid over them
         if late is not None: words=_safe_pass('Ls',lambda: late(words),words,diag); T('Ls',words)          # the words the text and the sound's room demand although no ear hears them: AFTER the last pass that removes words (pass Z can dissolve the chain a fill would stand on: 1:1:1 in front of a basmala word that Z then left alone) and after the twin phrases are settled
         words=_safe_pass('skip',lambda: pass_skip(an,words,diag),words,diag); T('skip',words)          # last: the words a reciter left out inside a flow are shown (and reported), no pass removes them again
+        if src is not None: words=_safe_pass('readers',lambda: pass_readers(an,words,diag,src[0],src[1]),words,diag); T('readers',words)          # what only the other readers hear
+        words=_safe_pass('surah-open',lambda: drop_unannounced_surah(an.get('lpraw',lp),words,diag),words,diag); T('surah-open',words)          # (a text rule, after every pass that adds)
     if TR is not None: an['trace']=TR
     spans=regroup(words)
     # a decoded single word that lasts <80 ms and is not part of a chain is a decoder artefact, not recitation
@@ -2675,14 +2785,14 @@ def finish_repair(an,k,passes=None,wav=None):
     def T(name,w):
         if TR is not None: TR.append((name,sorted((x['g'],round(x['start'],2),round(x['end'],2),x.get('src','q')) for x in w)))
     words=_last_passes(an,lp,pre['words'],pre['diag'],k,wav or an.get('wav'),P,T)
-    return _tail(an,words,pre['diag'],TR,T,lp=lp,late=_late_fill(an,lp,k,wav,P,pre['diag']))
+    return _tail(an,words,pre['diag'],TR,T,lp=lp,late=_late_fill(an,lp,k,wav,P,pre['diag']),src=(k,wav or an.get('wav')) if (wav or an.get('wav')) else None)
 def repair(an,k,passes=None,wav=None,finish=True):
     """decode words -> the repair passes -> spans.  finish=False stops before the passes that complete what the sound holds (give_back, J, L): their input is kept in an['_pre'] and `finish_repair` runs them on the FINAL
     analysis, so that they never change what the second analysis pass of analyze_full sees (the first result decides whether and where it runs)"""
     P=dict(PASSES); P.update(passes or {})
     lp=an['lpq'] if 'lpq' in an else np.load(f'/home/ubuntu/quran_exp/engine1-fork/work/ctc/{k}.npy').astype(np.float32)
     diag=[]; words=cap_holds(clamp_pauses(flat(an),an['vf']))
-    _DECODED[k]=sorted((w['start'],w['end'],w['g']) for w in words if WORDS[w['g']][0]>0)
+    _DECODED[k]=sorted((w['start'],w['end']) for w in words if WORDS[w['g']][0]>0)
     import twins as _TW; _TW.relabel(sorted(words,key=lambda w:w['start']))          # a verse that occurs twice is labelled by its neighbours BEFORE the passes use its context (pass C looks for the letter opening of the verse it sees: 39:1 has none, the same text as 45:2 has 'Ha-Mim'); the output stage does the same
     relabel_orphans(words)
     relabel_chains(words)
@@ -2714,4 +2824,4 @@ def repair(an,k,passes=None,wav=None,finish=True):
     words=pass_N(an,lp,words,diag); T('N',words)      # two words of different verses never share one sound
     an['_pre']=dict(words=[dict(w) for w in words],diag=diag,TR=TR)          # the input of finish_repair
     if finish: words=_last_passes(an,lp,words,diag,k,wav,P,T)
-    return _tail(an,words,diag,TR,T,lp=lp if finish else None,late=_late_fill(an,lp,k,wav,P,diag) if finish else None)
+    return _tail(an,words,diag,TR,T,lp=lp if finish else None,late=_late_fill(an,lp,k,wav,P,diag) if finish else None,src=(k,wav) if wav else None)

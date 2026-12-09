@@ -273,10 +273,21 @@ def _audit_continuity(an,out):
             v=sum(max(0.0,min(b,t1)-max(a,t0+0.25)) for a,b in units)
             if v>=LONG_UNCAPTIONED_S: res.append(dict(code='sound_not_captioned',message=f'{v:.0f} s of voiced sound {where} ({t0:.1f} s - {t1:.1f} s) are not captioned: speech between recitations, or recitation the engine could not recognise',from_s=r2(t0),to_s=r2(t1),voiced_s=r2(v)))
     return res
+MIN_WORD_S=0.12; SHORT_WORD_S=0.3          # a word under MIN_WORD_S seconds on screen is given up to SHORT_WORD_S (enough to be seen; not stretched over a pause)
+def visible_words(ww,end):
+    """ww = [[start,end],...] of a caption's words (changed in place), `end` the caption's: a word too short to be seen (a 20 ms 'ra\'a' before a long madd: highlighted for one video frame, then nothing) is given time
+    from what follows it; where there is none the word before gives it"""
+    for i in range(len(ww)):
+        nxt=ww[i+1][0] if i+1<len(ww) else end
+        if ww[i][1]-ww[i][0]<MIN_WORD_S and nxt>ww[i][1]: ww[i][1]=min(nxt,ww[i][0]+SHORT_WORD_S)
+        if ww[i][1]-ww[i][0]<MIN_WORD_S and i>0:
+            a=max(ww[i-1][0]+MIN_WORD_S,ww[i][1]-MIN_WORD_S)
+            if a<ww[i][0]: ww[i][0]=a; ww[i-1][1]=min(ww[i-1][1],a)
 def build(k,an,ranges,duration=None,video_name=None,translations=None,sentences=False):
     """translations: ids of the sources to show (a list or a comma string; default env QURAN_TRANSLATION / Sahih International); the first is the PRIMARY one: its text is `en` of every segment, the others
     (and the primary) are in `tr` {id: text} when more than one is asked for.  The segmentation never depends on them."""
     tids=TRN.ids(translations); seq=BD.seq_of(an); dur=an['dur'] if duration is None else duration
+    if an.get('letters'): TL.word_edges(seq,an['letters'],dur,(an.get('feats') or {}).get('db'))          # (copies of the analysis' words: only the times shown change, not what is captioned or where captions break)
     segs=[]; seen={}
     for n,(i,j) in enumerate(ranges):
         ws=seq[i:j+1]; typ,parts,ar,en,aend=phrase_text(ws,tids[0])
@@ -307,6 +318,9 @@ def build(k,an,ranges,duration=None,video_name=None,translations=None,sentences=
         end=sound_end+hold
         if nxt is not None: end=min(end,nxt-0.03)
         if TL.ON and 'tail_end' in sg: end=max(end,end_old)                   # a held tail can only make the caption LONGER
+        if TL.ON:          # a much louder sound after the last word hides the end of the recitation
+            e2=TL.end_before_louder(an,start,last['end'],(nxt-0.05) if nxt is not None else dur)
+            if e2 is not None: end=max(end,e2)
         sg['start']=start; sg['end']=min(dur,max(end,last['end']+0.1))
     if TL.HEAD:                            # held head: a sung / sustained opening of the first word precedes its first letter (tools/tail.py); never earlier than the previous caption's end
         for n,sg in enumerate(segs):
@@ -336,6 +350,7 @@ def build(k,an,ranges,duration=None,video_name=None,translations=None,sentences=
         ww=[[float(w['start']),float(w['end'])] for w in sg['ws']]
         for i_ in range(1,len(ww)):                    # word times must be non-overlapping and increasing
             if ww[i_][0]<ww[i_-1][1]: ww[i_-1][1]=max(ww[i_-1][0],ww[i_][0])
+        visible_words(ww,sg['end'])
         d['words']=[[r2(a_),r2(b_)] for a_,b_ in ww]
         out.append(d)
         dd=sg['end']-sg['start']; tot+=dd
