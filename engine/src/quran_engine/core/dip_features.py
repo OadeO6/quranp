@@ -1,9 +1,10 @@
 """Dip-and-reattack features for every adjacent word boundary of an output: dip depth (below BOTH neighbouring peaks), dip width, onset rise."""
 import sys,glob,pickle,warnings,json; warnings.filterwarnings('ignore')
-sys.path.insert(0,'/home/ubuntu/quran_exp/engine1-fork/tools')
+_ENGINE_ROOT=__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))          # where THIS copy of the engine is (never a fixed path: a copy on another machine / folder must not import the original)
+sys.path.insert(0,_ENGINE_ROOT+'/tools')
 import numpy as np
 from qtext import WORDS
-R='/home/ubuntu/quran_exp/engine1-fork'; FR=0.01
+R=_ENGINE_ROOT; FR=0.01
 def feats(vf,a,b):
     L=vf.level; n=len(L)
     lo=int(max(0,a['end']-0.35)/FR); hi=int(min(n*FR,b['start']+0.12)/FR)

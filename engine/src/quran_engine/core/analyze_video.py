@@ -3,10 +3,11 @@ import sys,os,json,pickle,numpy as np,soundfile as sf
 # recording scored 0.888 on one and 0.922 on the other).  Whisper (CTranslate2, Intel MKL) is limited to the AVX-512 kernels without VNNI - what a machine without VNNI does anyway - and the second ear (ear2.py) uses ONNX
 # Runtime's exact int8 mode; the acoustic model and the third ear are float32 and already identical.  Must be set before CTranslate2 is first loaded.
 os.environ.setdefault('MKL_ENABLE_INSTRUCTIONS','AVX512')
-sys.path.insert(0,'/home/ubuntu/quran_exp/engine1-fork/tools')
+_ENGINE_ROOT=__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))          # where THIS copy of the engine is (never a fixed path: a copy on another machine / folder must not import the original)
+sys.path.insert(0,_ENGINE_ROOT+'/tools')
 import ctcdec as C,retrieve as R,align_spans as A
 from qtext import WORDS
-ROOT='/home/ubuntu/quran_exp/engine1-fork'
+ROOT=_ENGINE_ROOT
 FEAT_BLOCK=6000          # frames (60 s) per block of audio_feats: the memory is that of ONE block, never of the recording (the whole-file frame matrices of yin and the periodicity took 0.36 GB per minute: a 60 minute file was killed by the OOM killer)
 def audio_feats(k,wav=None):
     """frame features at 10 ms: RMS level (dB, 40 ms window), f0 (YIN) and periodicity (tools/periodicity.py).  Computed block by block; the values are the same as for the whole recording in one piece (tests/test_long.py)"""

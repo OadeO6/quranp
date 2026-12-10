@@ -1,7 +1,8 @@
 """v2 JSON builder: caption timing from the voice-flow layer (pause/sound-end based), repeat flags from real back-jumps.
 (derived from qjson.py; schema unchanged: quran-translation-timeline/1)"""
 import sys,os,re,json,numpy as np
-sys.path.insert(0,'/home/ubuntu/quran_exp/engine1-fork/tools')
+_ENGINE_ROOT=__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))          # where THIS copy of the engine is (never a fixed path: a copy on another machine / folder must not import the original)
+sys.path.insert(0,_ENGINE_ROOT+'/tools')
 from qtext import WORDS,Q,FORMULA_TEXT,VERSE_START
 import sahih_split2 as SS,translation as TRN,twins as TW
 import boundary_data as BD

@@ -8,11 +8,12 @@ Differences to v1 (analyze_video.analyze_core), each tied to a diagnosed root ca
 Output has the same structure as v1 ('spans' with words dict(g,id,start,end), 'feats', 'dur', 'rwords') plus 'vf', 'diag'.
 """
 import sys,os,json,pickle,numpy as np,soundfile as sf
-sys.path.insert(0,'/home/ubuntu/quran_exp/engine1-fork/tools')
+_ENGINE_ROOT=__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))          # where THIS copy of the engine is (never a fixed path: a copy on another machine / folder must not import the original)
+sys.path.insert(0,_ENGINE_ROOT+'/tools')
 import ctcdec as C,retrieve as R,align_spans as A,qpass as QP,qdecode2 as Q2,qdecode3 as Q3,qdecode4 as Q4
 import analyze_video as AV,voiceflow as VFM,twins as TW
 from qtext import WORDS,VERSE_START,Q
-ROOT='/home/ubuntu/quran_exp/engine1-fork'
+ROOT=_ENGINE_ROOT
 UNIT_GAP=0.25
 PAUSE_MIN=float(os.environ.get('V2_PAUSE_MIN','0.45'))         # s: pauses at least this long are hard structure (no word may span their core)
 PAUSE_SHRINK=int(os.environ.get('V2_PAUSE_SHRINK','10'))

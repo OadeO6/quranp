@@ -3,10 +3,11 @@ The greedy output of a window is reduced to its consonant skeleton (letters only
 looked up in an index of the whole Quran skeleton and vote for (position-offset) diagonals.  Verses under the winning
 diagonals are returned.  Cheap (<50 ms per window) and independent of word segmentation."""
 import sys,os,pickle,collections,numpy as np
-sys.path.insert(0,'/home/ubuntu/quran_exp/engine1-fork/tools')
+_ENGINE_ROOT=__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))          # where THIS copy of the engine is (never a fixed path: a copy on another machine / folder must not import the original)
+sys.path.insert(0,_ENGINE_ROOT+'/tools')
 import probe as PB,qdecode as QD,ctcdec as C
 from qtext import WORDS
-K=5; GP='/home/ubuntu/quran_exp/engine1-fork/data/fuzzy_index.pkl'
+K=5; GP=_ENGINE_ROOT+'/data/fuzzy_index.pkl'
 def build():
     NQ=77429; letters=[];gof=[]
     for g in range(NQ):

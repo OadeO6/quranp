@@ -1,6 +1,7 @@
 """Quran-constrained CTC Viterbi on a sub-graph of candidate verses (+garbage state, jumps to any word start in the set)."""
 import sys,time,numpy as np
-sys.path.insert(0,'/home/ubuntu/quran_exp/engine1-fork/tools')
+_ENGINE_ROOT=__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))          # where THIS copy of the engine is (never a fixed path: a copy on another machine / folder must not import the original)
+sys.path.insert(0,_ENGINE_ROOT+'/tools')
 import ctcdec as C
 import qdecode as QD
 from qtext import WORDS,VERSE_START,Q

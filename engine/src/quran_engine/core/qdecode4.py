@@ -2,7 +2,8 @@
 be in the garbage state or in a word-final state (after the last letter / separator), so a word cannot span a pause."""
 import sys,numpy as np
 from numba import njit
-sys.path.insert(0,'/home/ubuntu/quran_exp/engine1-fork/tools')
+_ENGINE_ROOT=__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))          # where THIS copy of the engine is (never a fixed path: a copy on another machine / folder must not import the original)
+sys.path.insert(0,_ENGINE_ROOT+'/tools')
 import ctcdec as C
 SEP=C.WORD_SEP
 @njit(cache=True)

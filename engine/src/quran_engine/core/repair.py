@@ -9,7 +9,8 @@ The result keeps the v1 structure: an['spans'] = list of dict(words=[dict(g,id,s
 """
 import sys,os,json,numpy as np,unicodedata
 from collections import Counter as collections_Counter
-sys.path.insert(0,'/home/ubuntu/quran_exp/engine1-fork/tools')
+_ENGINE_ROOT=__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))          # where THIS copy of the engine is (never a fixed path: a copy on another machine / folder must not import the original)
+sys.path.insert(0,_ENGINE_ROOT+'/tools')
 import probe as PB,ctcdec as C,retrieve as R,voiceflow as VFM
 from qtext import WORDS,VERSE_START,Q,FORMULA_TEXT
 NQ=77429
@@ -299,7 +300,7 @@ def pass_E(an,lp,words,diag,G=None,k=None,wav=None):
 # ---------------------------------------------------------------- pass W: Whisper as an independent ear for unexplained sound
 import os as _os0,time as _t0
 _WSFX=('_e2fp32' if _os0.environ.get('QURAN_EAR2_DEVICE','cpu').startswith('cuda') else '')+('' if (_os0.environ.get('QURAN_WHISPER_DEVICE','cpu'),_os0.environ.get('QURAN_WHISPER_COMPUTE','int8'))==('cpu','int8') else '_%s_%s'%(_os0.environ.get('QURAN_WHISPER_DEVICE','cpu'),_os0.environ.get('QURAN_WHISPER_COMPUTE','int8')))   # texts depend on device+precision: never mix them in one cache
-_CROOT=_os0.environ.get('QURAN_WHISPER_CACHE','/home/ubuntu/quran_exp/engine1-fork/work')     # cache folders whisper_regions/ and whisper_u1/ live here (default: work/)
+_CROOT=_os0.environ.get('QURAN_WHISPER_CACHE',_ENGINE_ROOT+'/work')     # cache folders whisper_regions/ and whisper_u1/ live here (default: work/)
 WSTAT=dict(calls=0,sec=0.0,audio=0.0,calls_u=0,calls_w=0)                                  # cache MISSES only: how many Whisper calls / seconds / audio seconds were really run
 _WCACHE={}
 def whisper_text(k,wav,a,b,full=False):
@@ -1065,7 +1066,7 @@ def pass_H(an,lp,words,diag,k,dry=False,wav=None):
     No Whisper involved, so the result does not depend on the Whisper precision/device.  The extension and the edge words of the chain are re-timed together by a Viterbi alignment of the whole group."""
     import edgecomp as EC
     lp=an.get('lpraw',lp)           # the formula regions (isti'adha / basmala) are masked in lpq; an edge word right after one must be judged on the real posteriors
-    wavp=wav or an.get('wav') or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'
+    wavp=wav or an.get('wav') or f'{_ENGINE_ROOT}/data/audio/{k}.wav'
     ut=(lambda a,b: unit_text(k,wavp,a,b)) if (wav or an.get('wav')) else None          # Whisper's text of a voiced stretch (cached: pass U transcribed it already)
     out=sorted(words,key=lambda w:w['start']); units=an['vf'].units(0.25)
     def escore(side,base_w,add,a,b):
@@ -2473,12 +2474,12 @@ def _last_passes(an,lp,words,diag,k,wav,P,T):
     words=pass_fragments(an,lp,words,diag); T('FR',words)          # an isolated fragment of a verse proves its words before any pass completes or copies it
     words=drop_inside_formula(words,diag); relabel_chains(words); T('F2',words)          # the formula's sound is the formula's; and the twin phrases again: later passes trimmed the chains the first relabelling saw
     words=pass_Qv(an,lp,words,diag); T('Qv',words)          # first: the whole verses it finds are chains the later passes (L, P) complete and copy
-    if P['J']: words=pass_J(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('J',words)
-    if P['Y']: words=pass_Y(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('Y',words)
-    if P['L']: words=pass_L(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('L',words)
+    if P['J']: words=pass_J(an,lp,words,diag,k,wav or f'{_ENGINE_ROOT}/data/audio/{k}.wav'); T('J',words)
+    if P['Y']: words=pass_Y(an,lp,words,diag,k,wav or f'{_ENGINE_ROOT}/data/audio/{k}.wav'); T('Y',words)
+    if P['L']: words=pass_L(an,lp,words,diag,k,wav or f'{_ENGINE_ROOT}/data/audio/{k}.wav'); T('L',words)
     words=pass_alike(an,lp,words,diag); T('alike',words)          # the chains are complete: a foreign phrase left between two of them is compared with the text's own words
     words=pass_Z(an,lp,words,diag,src=(k,wav) if wav else None); T('Z0',words)          # before the repeat pass: a template must not copy words that were never said (it runs once more after the clamp, on the final words)
-    if P['P']: words=pass_P(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('P',words)          # the chains are complete (the templates too)
+    if P['P']: words=pass_P(an,lp,words,diag,k,wav or f'{_ENGINE_ROOT}/data/audio/{k}.wav'); T('P',words)          # the chains are complete (the templates too)
     return words
 def drop_inside_formula(words,diag):
     """a word laid inside the time of a basmala or isti'adha word is not there: the sound is the formula's (muqattaat2_03: '46:1' and '42:4' laid inside the basmala kept the real 'Ha-Mim' from being added as the
@@ -2859,7 +2860,7 @@ def pass_swallowed(an,lp,words,diag,G=None):
 def _late_fill(an,lp,k,wav,P,diag):
     """the structure fill as a hook of `_tail` (None when pass L is switched off)"""
     if not P['L']: return None
-    return lambda w: pass_L(an,lp,w,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav',L_STRUCT)
+    return lambda w: pass_L(an,lp,w,diag,k,wav or f'{_ENGINE_ROOT}/data/audio/{k}.wav',L_STRUCT)
 READERS=dict(min_len=2.0,join=0.8,max_len=28.0,words=3,letters=12,second=0.75,whisper=0.7,keep_words=4,of_reading=0.7,each=0.5)
 def pass_readers(an,words,diag,k,wav,G=None):
     """RECITATION ONLY THE READERS HEAR.  The main model is deaf to some voices and recordings: voiced sound stays without a caption although other models write the verse (26d26dbf: 37:9 and 70:1 recited clearly, no
@@ -3031,7 +3032,7 @@ def finish_repair(an,k,passes=None,wav=None):
     """the last passes (see _last_passes) on the analysis that `repair(..., finish=False)` left: run once, on the final analysis of a recording"""
     pre=an.pop('_pre',None)
     if pre is None: return an
-    P=dict(PASSES); P.update(passes or {}); TR=pre['TR']; lp=an['lpq'] if 'lpq' in an else np.load(f'/home/ubuntu/quran_exp/engine1-fork/work/ctc/{k}.npy').astype(np.float32)
+    P=dict(PASSES); P.update(passes or {}); TR=pre['TR']; lp=an['lpq'] if 'lpq' in an else np.load(f'{_ENGINE_ROOT}/work/ctc/{k}.npy').astype(np.float32)
     def T(name,w):
         if TR is not None: TR.append((name,sorted((x['g'],round(x['start'],2),round(x['end'],2),x.get('src','q')) for x in w)))
     words=_last_passes(an,lp,pre['words'],pre['diag'],k,wav or an.get('wav'),P,T)
@@ -3040,7 +3041,7 @@ def repair(an,k,passes=None,wav=None,finish=True):
     """decode words -> the repair passes -> spans.  finish=False stops before the passes that complete what the sound holds (give_back, J, L): their input is kept in an['_pre'] and `finish_repair` runs them on the FINAL
     analysis, so that they never change what the second analysis pass of analyze_full sees (the first result decides whether and where it runs)"""
     P=dict(PASSES); P.update(passes or {})
-    lp=an['lpq'] if 'lpq' in an else np.load(f'/home/ubuntu/quran_exp/engine1-fork/work/ctc/{k}.npy').astype(np.float32)
+    lp=an['lpq'] if 'lpq' in an else np.load(f'{_ENGINE_ROOT}/work/ctc/{k}.npy').astype(np.float32)
     diag=[]; words=cap_holds(clamp_pauses(flat(an),an['vf']))
     _DECODED[k]=sorted((w['start'],w['end']) for w in words if WORDS[w['g']][0]>0)
     import twins as _TW; _TW.relabel(sorted(words,key=lambda w:w['start']))          # a verse that occurs twice is labelled by its neighbours BEFORE the passes use its context (pass C looks for the letter opening of the verse it sees: 39:1 has none, the same text as 45:2 has 'Ha-Mim'); the output stage does the same
@@ -3053,22 +3054,22 @@ def repair(an,k,passes=None,wav=None,finish=True):
     T('decode',words)
     if P['D']: words=pass_D(an,lp,words,diag); T('D',words)
     if P['B']: words=pass_B(dict(an,spans=regroup(words)),lp,diag); T('B',words)
-    if P['W']: words=pass_W(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('W',words)
+    if P['W']: words=pass_W(an,lp,words,diag,k,wav or f'{_ENGINE_ROOT}/data/audio/{k}.wav'); T('W',words)
     if P['U']:
-        words=pass_U(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('U',words)
-        words=pass_S(an,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('S',words)
-        words=pass_O(an,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('O',words)
-        words=pass_R(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('R',words)
+        words=pass_U(an,lp,words,diag,k,wav or f'{_ENGINE_ROOT}/data/audio/{k}.wav'); T('U',words)
+        words=pass_S(an,words,diag,k,wav or f'{_ENGINE_ROOT}/data/audio/{k}.wav'); T('S',words)
+        words=pass_O(an,words,diag,k,wav or f'{_ENGINE_ROOT}/data/audio/{k}.wav'); T('O',words)
+        words=pass_R(an,lp,words,diag,k,wav or f'{_ENGINE_ROOT}/data/audio/{k}.wav'); T('R',words)
         if _os.environ.get('QURAN_PASS_G','1')=='1': words=pass_G(an,lp,words,diag,k); T('G',words)      # sung stretches by relative evidence
-    words=pass_lone_fatiha(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('LF',words)          # before pass C reads the opener of the verse it sees
-    if P['E']: words=pass_E(an,lp,words,diag,k=k,wav=wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('E',words)
-    if P['C']: words=pass_C(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('C',words)
+    words=pass_lone_fatiha(an,lp,words,diag,k,wav or f'{_ENGINE_ROOT}/data/audio/{k}.wav'); T('LF',words)          # before pass C reads the opener of the verse it sees
+    if P['E']: words=pass_E(an,lp,words,diag,k=k,wav=wav or f'{_ENGINE_ROOT}/data/audio/{k}.wav'); T('E',words)
+    if P['C']: words=pass_C(an,lp,words,diag,k,wav or f'{_ENGINE_ROOT}/data/audio/{k}.wav'); T('C',words)
     if P['A']: words=pass_A(an,words,diag); T('A',words)
-    if P['U']: words=pass_K(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('K',words)     # last: only skips that no evidence-based pass could fill
+    if P['U']: words=pass_K(an,lp,words,diag,k,wav or f'{_ENGINE_ROOT}/data/audio/{k}.wav'); T('K',words)     # last: only skips that no evidence-based pass could fill
     import edgecomp as _EC
     if _EC.ON: words=pass_H(an,lp,words,diag,k,wav=wav); T('H',words)      # head/tail words by relative evidence (needs no Whisper)
-    if _os.environ.get('QURAN_PASS_X','1')=='1': words=pass_X(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('X',words)      # a word cut by the clip boundary
-    if _os.environ.get('QURAN_PASS_Q','1')=='1': words=pass_Q(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('Q',words)      # an impossibly fast group that Whisper does not hear is not recitation
+    if _os.environ.get('QURAN_PASS_X','1')=='1': words=pass_X(an,lp,words,diag,k,wav or f'{_ENGINE_ROOT}/data/audio/{k}.wav'); T('X',words)      # a word cut by the clip boundary
+    if _os.environ.get('QURAN_PASS_Q','1')=='1': words=pass_Q(an,lp,words,diag,k,wav or f'{_ENGINE_ROOT}/data/audio/{k}.wav'); T('Q',words)      # an impossibly fast group that Whisper does not hear is not recitation
     words=pass_V(an,lp,words,diag); T('V',words)      # skip and return: a group that skips text and is followed by a return is re-read as the continuation
     if _os.environ.get('QURAN_PASS_F','1')=='1': words=pass_F(an,lp,words,diag); T('F',words)      # Quran or just Arabic: what is heard (open vocabulary) and the words before / after (replaces the list of supplications)
     if _os.environ.get('QURAN_PASS_M','1')=='1': words=pass_M(an,lp,words,diag); T('M',words)      # one word or two: every adjacent same-word pair needs the acoustic model's likelihood of TWO occurrences

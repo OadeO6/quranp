@@ -1,6 +1,7 @@
 """Map a CTC transcript (list of recognized words) to Quran spans: windowed seed voting + Viterbi chain (handles repeats/jumps/non-Quran)."""
 import sys,collections,numpy as np
-sys.path.insert(0,'/home/ubuntu/quran_exp/engine1-fork/tools')
+_ENGINE_ROOT=__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))          # where THIS copy of the engine is (never a fixed path: a copy on another machine / folder must not import the original)
+sys.path.insert(0,_ENGINE_ROOT+'/tools')
 from qtext import SK,WORDS,skel,skel_idx
 # global skeleton char stream of the Quran
 N_Q=77429

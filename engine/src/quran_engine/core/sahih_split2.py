@@ -1,9 +1,10 @@
 """Sahih splitter v2: IBM-1/2 style lexicon learned from all verses (seeded by glosses) + monotone DP."""
 import re,sys,json,math,os,pickle,functools
-sys.path.insert(0,'/home/ubuntu/quran_exp/engine1-fork/tools')
+_ENGINE_ROOT=__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))          # where THIS copy of the engine is (never a fixed path: a copy on another machine / folder must not import the original)
+sys.path.insert(0,_ENGINE_ROOT+'/tools')
 from qtext import Q,skel
 from sahih_split import norm,core,is_func,etoks,FUNC
-PK='/home/ubuntu/quran_exp/engine1-fork/data/ibm.pkl'
+PK=_ENGINE_ROOT+'/data/ibm.pkl'
 def arab_unit(u):
     s=skel(u)
     return s

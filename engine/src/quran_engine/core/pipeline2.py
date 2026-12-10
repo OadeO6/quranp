@@ -1,6 +1,7 @@
 """v2 production pipeline: audio/video -> JSON (CPU).  analyze_full -> voice-flow aware segmentation -> qjson2."""
 import sys,os,json,time,tempfile,subprocess,warnings; warnings.filterwarnings('ignore')
-ROOT='/home/ubuntu/quran_exp/engine1-fork'; sys.path.insert(0,ROOT+'/tools'); sys.path.insert(0,ROOT)
+_ENGINE_ROOT=__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))          # where THIS copy of the engine is (never a fixed path: a copy on another machine / folder must not import the original)
+ROOT=_ENGINE_ROOT; sys.path.insert(0,ROOT+'/tools'); sys.path.insert(0,ROOT)
 import device; device.configure()          # QURAN_DEVICE=cpu|gpu, before any model or pass module reads its settings
 import numpy as np
 def log(*a): print(*a,file=sys.stderr,flush=True)
@@ -57,15 +58,21 @@ def run_wav(wav,name='audio',model_path=None,lam=1.0,bias=1.0,second_pass=True,l
     if verbose: log(f"acoustic {t1-t0:.1f}s | decode+repair {t2-t1:.1f}s | segmentation+json {t3-t2:.1f}s | audio {an['dur']:.1f}s | recitation {J['summary']['recitation_percent']}%")
     return J,an
 WRITTEN=[None]; PREVIEW_ERROR=[None]          # the result file of the current job once it is on disk; why its preview failed
-def run(src,out_json=None,preview=None,stages=None,**kw):
+def run(src,out_json=None,preview=None,stages=None,extracted=None,name=None,**kw):
     """audio/video -> JSON (+ optional video with the captions burned in).  `stages` (dict) receives the seconds of every step:
-    extract, acoustic, analysis, segmentation_json, json_write, embed (+ audio_seconds, embed_video_seconds)."""
+    extract, acoustic, analysis, segmentation_json, json_write, embed (+ audio_seconds, embed_video_seconds).
+    extracted: the client's extraction info when `src` is the lossless audio the CLIENT already extracted (a server computing a job for a client that holds the original: tools/remote.py, as Modal's process_audio does);
+    `name` is then the original's file name"""
     import quran_timeline as QT
     st=stages if stages is not None else {}
     WRITTEN[0]=None; PREVIEW_ERROR[0]=None
-    name=os.path.basename(src)
+    name=name or os.path.basename(src)
     with tempfile.TemporaryDirectory() as td:
-        wav=td+'/a.wav'; t=time.time(); ex=QT.extract_wav(src,wav); st['extract']=time.time()-t; st['extract_warn']=float(len(ex['warnings'])); st['extract_skip_s']=float(ex['skip_s'])
+        wav=td+'/a.wav'; t=time.time()
+        if extracted is None: ex=QT.extract_wav(src,wav)
+        else:
+            import soundfile as sf; x,sr=sf.read(src,dtype='int16'); assert sr==16000 and x.ndim==1,'extracted audio must be 16 kHz mono'; sf.write(wav,x,16000,subtype='PCM_16'); ex=extracted
+        st['extract']=time.time()-t; st['extract_warn']=float(len(ex.get('warnings',[]))); st['extract_skip_s']=float(ex.get('skip_s',0.0))
         J,an=run_wav(wav,name,stages=st,**kw)
         import audio_extract as AE; J['summary']['warnings']=J['summary'].get('warnings',[])+AE.json_warnings(ex,an['dur'])          # a file that decodes to less than it declares, or is under a second long, says so IN the JSON
     finish(J,src,out_json,preview,kw.get('translations'),st)

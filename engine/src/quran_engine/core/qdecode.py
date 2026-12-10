@@ -1,7 +1,8 @@
 """Quran-constrained CTC Viterbi decoding with a garbage state and word-start jumps.
 Input: log-probs (T x V). Output: list of recited stretches with word-level frame times."""
 import sys,json,time,numpy as np
-sys.path.insert(0,'/home/ubuntu/quran_exp/engine1-fork/tools')
+_ENGINE_ROOT=__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))          # where THIS copy of the engine is (never a fixed path: a copy on another machine / folder must not import the original)
+sys.path.insert(0,_ENGINE_ROOT+'/tools')
 import ctcdec as C
 from qtext import WORDS,Q
 import align_spans as A
@@ -18,7 +19,7 @@ def build_graph():
         toks.append(SEP); wordof.append(g)
     return np.array(toks,np.int32),wstart,wend,np.array(wordof,np.int64)
 import os,pickle
-GP='/home/ubuntu/quran_exp/engine1-fork/data/qgraph.pkl'
+GP=_ENGINE_ROOT+'/data/qgraph.pkl'
 if os.path.exists(GP): TOK,WSTART,WEND,WORDOF=pickle.load(open(GP,'rb'))
 else:
     TOK,WSTART,WEND,WORDOF=build_graph(); pickle.dump((TOK,WSTART,WEND,WORDOF),open(GP,'wb'))

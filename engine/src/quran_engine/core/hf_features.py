@@ -1,10 +1,11 @@
 """High-band (2-5 kHz) re-attack features per adjacent word boundary: how long the high band had decayed before the next word's attack, and how sharp the attack is."""
 import sys,glob,pickle,warnings,json,os; warnings.filterwarnings('ignore')
-sys.path.insert(0,'/home/ubuntu/quran_exp/engine1-fork/tools')
+_ENGINE_ROOT=__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))          # where THIS copy of the engine is (never a fixed path: a copy on another machine / folder must not import the original)
+sys.path.insert(0,_ENGINE_ROOT+'/tools')
 import numpy as np,soundfile as sf
 from scipy import signal
 from qtext import WORDS
-R='/home/ubuntu/quran_exp/engine1-fork'; FR=0.01
+R=_ENGINE_ROOT; FR=0.01
 HF_BLOCK=6000          # frames (60 s) per block: the spectrogram of a whole recording took 0.13 GB per minute of audio (docs/ISSUES.md Round 22); the frames are independent, so the blocks give the same numbers
 def hf_level(k,wav=None):
     x,sr=sf.read(wav or f'{R}/data/audio/{k}.wav',dtype='float32'); x=x if x.ndim==1 else x.mean(1)

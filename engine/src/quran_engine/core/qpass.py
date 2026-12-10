@@ -1,5 +1,6 @@
 import sys,collections,time,numpy as np
-sys.path.insert(0,'/home/ubuntu/quran_exp/engine1-fork/tools')
+_ENGINE_ROOT=__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))          # where THIS copy of the engine is (never a fixed path: a copy on another machine / folder must not import the original)
+sys.path.insert(0,_ENGINE_ROOT+'/tools')
 import ctcdec as C,retrieve as R,qdecode2 as Q2,qdecode3 as Q3
 from qtext import WORDS,VERSE_START,Q
 VERSE_LIST=[(s,a) for s in range(1,115) for a in range(1,len(Q[str(s)]['verses'])+1)]

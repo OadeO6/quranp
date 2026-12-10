@@ -1,6 +1,7 @@
 """Feature extraction for phrase-break classification between consecutive recited words."""
 import sys,os,glob,numpy as np,re
-sys.path.insert(0,'/home/ubuntu/quran_exp/engine1-fork/tools')
+_ENGINE_ROOT=__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))          # where THIS copy of the engine is (never a fixed path: a copy on another machine / folder must not import the original)
+sys.path.insert(0,_ENGINE_ROOT+'/tools')
 from qtext import WORDS,Q,skel
 import boundary_data as BD
 import sahih_split2 as SS

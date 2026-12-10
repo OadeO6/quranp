@@ -1,7 +1,8 @@
 """v2 segmentation: voice-flow features + silence-based hard breaks.
 features2 = v1 features (bfeat) + descriptors from the voice-flow layer (pause length/depth, hold after the last letter, cadence)."""
 import sys,os,glob,pickle,numpy as np
-sys.path.insert(0,'/home/ubuntu/quran_exp/engine1-fork/tools')
+_ENGINE_ROOT=__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))          # where THIS copy of the engine is (never a fixed path: a copy on another machine / folder must not import the original)
+sys.path.insert(0,_ENGINE_ROOT+'/tools')
 import bfeat as BF,boundary_data as BD,phrases as PH
 from qtext import WORDS
 from sklearn.ensemble import RandomForestClassifier

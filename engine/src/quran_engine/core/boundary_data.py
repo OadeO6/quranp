@@ -1,8 +1,9 @@
 import sys,os,json,glob,pickle,numpy as np,re
-sys.path.insert(0,'/home/ubuntu/quran_exp/engine1-fork/tools')
+_ENGINE_ROOT=__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))          # where THIS copy of the engine is (never a fixed path: a copy on another machine / folder must not import the original)
+sys.path.insert(0,_ENGINE_ROOT+'/tools')
 import analyze_video as AV
 from qtext import WORDS,VERSE_START,Q
-ROOT='/home/ubuntu/quran_exp/engine1-fork'
+ROOT=_ENGINE_ROOT
 WAQF=set('ۖۗۚۛۘۙۜ')
 def word_waqf(g):
     s,a,i=WORDS[g]
