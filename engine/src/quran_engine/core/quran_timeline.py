@@ -112,8 +112,10 @@ if __name__=="__main__":
         except OSError as e: print('error: cannot write %s: %s'%(out,e),file=sys.stderr)
     MG.Watchdog(on_exceed=lambda msg: (sys.stderr.write('error: '+msg+'\n'),sys.stderr.flush(),fail('out_of_memory',msg)),
                 hint=lambda: 'If the recording is very long, split it at a pause and process the parts, or use a machine with more memory (tools/memguard.py).').start()          # a process about to run out of memory says so and stops (exit 86) instead of being killed silently by the kernel
-    def local_run(): return run(a.input,out,a.preview,translations=a.translation,sentence_captions=a.sentence_captions)
-    try: J=BK.route(a.input,out,a.preview,want_device,a.backend,local_run,log=log,translations=a.translation,sentence_captions=a.sentence_captions,waqf=a.waqf,force_unverified=a.force_unverified)
+    import stage_input as SI,contextlib,atexit          # a recording on a network mount is read once, from a local copy that is removed when this process ends (tools/stage_input.py)
+    _stage=contextlib.ExitStack(); atexit.register(_stage.close); src_in,_=_stage.enter_context(SI.staged(a.input,log=log))
+    def local_run(): return run(src_in,out,a.preview,translations=a.translation,sentence_captions=a.sentence_captions)
+    try: J=BK.route(src_in,out,a.preview,want_device,a.backend,local_run,log=log,translations=a.translation,sentence_captions=a.sentence_captions,waqf=a.waqf,force_unverified=a.force_unverified)
     except BK.ModalUnavailable as e: print('error: modal_unavailable: %s (forced Modal request; run without --backend modal to use this machine)'%e,file=sys.stderr); fail('modal_unavailable',str(e)); sys.exit(BK.EXIT_MODAL)
     except MG.AudioTooLong as e: print('error: '+str(e),file=sys.stderr); fail('audio_too_long',str(e)); sys.exit(3)
     except AE.AudioInputError as e:          # an input that is not (usable) audio: a readable error JSON where the result would be, a one-line message, exit code 4
