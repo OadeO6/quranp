@@ -24,6 +24,7 @@ MIN_PAUSE=0.12          # s: shortest dip we call a pause (breath / re-articulat
 DEPTH_DB=14.0           # dip below local reference that counts as 'silent'
 FLOOR_MARGIN=5.0       # dB above local floor that is still silent
 import os
+WIDE_FRAMES=3000; WIDE_DEPTH_DB=25.0          # +-15 s reference, dB below it that is silence
 ADAPTIVE=bool(int(os.environ.get('VF_ADAPTIVE','1'))); ADAPT_FRAC=0.7; ADAPT_MIN=6.0; ADAPT_MIN_DYN=7.0   # relative-depth pauses (dyn = local ref - floor)
 def _roll(x,w,q):
     """the q-th percentile of the window of +-w/2 frames around every (w//10)-th frame, interpolated in between.  The windows that lie inside the recording go through ONE np.percentile call (the same values as one call
@@ -51,6 +52,11 @@ class VoiceFlow:
         else:
             near_floor=(level<self.floor+FLOOR_MARGIN)&(dyn>12)
             self.silent=((self.depth>=depth_db)&(dyn>10))|near_floor
+        # A LONG SILENCE has no 'local reference': in the middle of a pause of three seconds or more the 90th percentile of +-1.5 s is the pause's own level, nothing dips below it and the middle of the pause was a 'sound unit'
+        # (pause_section_5 of the Round 27 set: 4.6 s at -63 dB, speech at -30 dB; the structure fill laid four words over the unit it found there).  The reference of +-15 s still holds the speech around the pause:
+        # a stretch more than WIDE_DEPTH_DB below it is silent, whatever the narrow window says (a recording whose own range is smaller than that has no such stretch)
+        refw=_roll(level,WIDE_FRAMES,90)
+        self.silent|=((refw-level)>=WIDE_DEPTH_DB)&((refw-self.floor)>=WIDE_DEPTH_DB)
         # close tiny voiced blips (<40 ms) inside silence and tiny silent blips (<60 ms) inside sound
         self.silent=self._clean(self.silent,blip_voiced=4,blip_silent=6)
         self.pauses=self._runs(self.silent,min_pause)

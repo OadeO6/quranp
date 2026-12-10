@@ -68,7 +68,7 @@ def align(lpw,gs,lam=LAM,start_pen=0.0,end_pen=0.0):
         if len(fr): pres.append((gs[j],int(fr[0]),int(fr[-1])))
     return dict(score=float(best),present=pres)
 INDEPENDENT={'rep','quote','alike','open','skip','L','RD','RA','W','U','R','O','S'}          # words whose evidence is not the main model's letters (a repeat copied by example, a quoted verse, the structure, Whisper): a cluster that holds one is not this pass's to judge
-REALIGN=dict(pad=0.4,context=2,max_cluster=30,max_gap=3.0,max_words=160,span=14,min_letters=2,per_letter=0.045,anchor_move=0.4,max_window_s=45.0)
+REALIGN=dict(pad=0.4,context=2,max_cluster=30,max_foreign=8,exc_verses=3,exc_gap=6.0,max_gap=3.0,max_words=160,span=14,min_letters=2,per_letter=0.045,anchor_move=0.4,max_window_s=45.0)
 def _clusters(real,G):
     """index ranges [lo, hi] of the decoded words (time order) around every place where the labels jump or step back inside one surah, `context` words on each side as anchors; overlapping ranges merged"""
     seeds=[]
@@ -77,22 +77,39 @@ def _clusters(real,G):
         if WORDS[a['g']][0]!=WORDS[b['g']][0] or b['start']-a['end']>G['max_gap'] or b['g']==a['g']+1: continue
         if b['g']<=a['g'] and i+2<len(real) and real[i+2]['g']==b['g']+1: continue          # a step back that goes on word after word is the reciter's REPEAT of a phrase (the degraded log-probabilities of a hall often do not hear the second copy, and a monotone reading then 'beats' it: a true repeat deleted at +146 nats); an ORPHAN - one word whose successor does not follow - is a twin-word confusion
         seeds.append((i,i+1))
+    # an EXCURSION: one to three words of ANOTHER surah standing between words of one surah ('hiya hatta' of 97:5 inside 98:1 between its words 9 and 11): the decoder laid the sound of the continuing verse over words that
+    # sound like it elsewhere.  The seed is the word before it and the word after it; the reading that keeps the verse going is one the sound can confirm or refuse.
+    for i in range(1,len(real)-1):
+        for n in range(1,G['max_foreign']+1):
+            j=i+n
+            if j>=len(real): break
+            sa=WORDS[real[i-1]['g']][0]; sb=WORDS[real[j]['g']][0]
+            if sa!=sb or any(WORDS[real[k]['g']][0]==sa for k in range(i,j)) or len({WORDS[real[k]['g']][0] for k in range(i,j)})!=1: continue
+            if all(real[k+1]['start']-real[k]['end']<=G['exc_gap'] for k in range(i-1,j)): seeds.append((i-1,j)); break          # (an excursion sits in sound the decoder could not read: its words are further apart than words of a verse that goes on)
+    seeds.sort()
     out=[]
     for i,j in seeds:
         lo=max(0,i-G['context']); hi=min(len(real)-1,j+G['context'])
         if out and lo<=out[-1][1]+1: out[-1][1]=max(out[-1][1],hi)
         else: out.append([lo,hi])
-    return [c for c in out if c[1]-c[0]+1<=G['max_cluster'] and len({WORDS[w['g']][0] for w in real[c[0]:c[1]+1]})==1 and all(real[k+1]['start']-real[k]['end']<=G['max_gap']+1.0 for k in range(c[0],c[1]))]
+    def gaps_ok(c):
+        cl=real[c[0]:c[1]+1]; lim=G['max_gap']+1.0 if len({WORDS[w['g']][0] for w in cl})==1 else G['exc_gap']+1.0
+        return all(cl[k+1]['start']-cl[k]['end']<=lim for k in range(len(cl)-1))
+    return [c for c in out if c[1]-c[0]+1<=G['max_cluster'] and _one_surah(real[c[0]:c[1]+1]) and gaps_ok(c)]
+def _one_surah(cl,max_foreign=8):
+    """the cluster belongs to one surah: its first and last words (the anchors) are of it, and the only words of another surah are an excursion of at most `max_foreign` words"""
+    s=WORDS[cl[0]['g']][0]
+    return WORDS[cl[-1]['g']][0]==s and sum(1 for w in cl if WORDS[w['g']][0]!=s)<=max_foreign
 def pass_realign(an,lp,words,diag,src=None,G=None,readers=None):
     """-> the words, the clusters that the skip-aware reading explains better replaced (diag p='RA').  `readers(a,b,gs,gone)` -> True when every clip reader writes the words at positions `gone` of gs (the guard of pass Z)."""
     G=G or REALIGN; out=sorted([dict(w) for w in words],key=lambda w:w['start']); real=[w for w in out if WORDS[w['g']][0]>0]; drop=set(); add=[]
     for lo,hi in _clusters(real,G):
         cl=real[lo:hi+1]; gl=[w['g'] for w in cl]; s_=WORDS[gl[0]][0]
         if any(w.get('src','q') in INDEPENDENT for w in cl): continue
-        v0=min(WORDS[g][1] for g in gl); v1=max(WORDS[g][1] for g in gl)
-        if v1-v0>2: continue
+        same=[g for g in gl if WORDS[g][0]==s_]; v0=min(WORDS[g][1] for g in same); v1=max(WORDS[g][1] for g in same)          # (the words of an excursion into another surah say nothing about which verses the sound belongs to)
+        if v1-v0>(G['exc_verses'] if len(same)<len(gl) else 2): continue          # (a cluster with an excursion into another surah may span a verse more: the verses the excursion hides)
         g0=VERSE_START[(s_,v0)]; g1=VERSE_START[(s_,v1)]+len(Q[str(s_)]['verses'][v1-1]['words'])-1
-        g0=max(g0,min(gl)-G['span']); g1=min(g1,max(gl)+G['span']); text=list(range(g0,g1+1))
+        g0=max(g0,min(same)-G['span']); g1=min(g1,max(same)+G['span']); text=list(range(g0,g1+1))
         if len(text)>G['max_words']: continue
         t0=max(0.0,cl[0]['start']-G['pad']); t1=min(len(lp)*FR,cl[-1]['end']+G['pad'])
         if t1-t0>G['max_window_s']: continue

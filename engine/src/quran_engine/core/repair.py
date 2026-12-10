@@ -1029,6 +1029,36 @@ def pass_G(an,lp,words,diag,k,G=None,dry=False):
         if not added: break
     return rows if dry else out
 # ---------------------------------------------------------------- pass H: head / tail words lost by the decode, by RELATIVE evidence (edgecomp.py)
+def _rank_rivals(cands,lp,pad=0.1):
+    """The order in which pass H takes its candidates.  Candidates that want the SAME sound are RIVALS (the tail of one chain and the head of the next chain over the hole between them: after a basmala the tail 1:2:1-3 and the
+    head 100:1:1-2 claimed 158.3 - 160.4 s of 'wal-'adiyati dabha'); `dll` cannot rank them - it is a change per added letter measured on each candidate's own window and chain - and took the wrong one (dll 2.1 against -0.0,
+    while the whole sound fits the head 95 nats better).  Rivals are ranked by what the SAME sound says: the CTC alignment score of each one's words over the window both cover.  Candidates without a rival keep the order of
+    their dll."""
+    import realign as RA
+    ok=[c for c in cands if c.get('ok',True)]; spans=[]
+    for c in ok:
+        ad=[x for x in c['spot'] if x[0] in c['add']]; spans.append((ad[0][1],ad[-1][2]) if ad else (0.0,0.0))
+    grp=list(range(len(ok)))
+    def find(i):
+        while grp[i]!=i: grp[i]=grp[grp[i]]; i=grp[i]
+        return i
+    for i in range(len(ok)):
+        for j in range(i+1,len(ok)):
+            if spans[i][0]<spans[j][1] and spans[j][0]<spans[i][1]: grp[find(i)]=find(j)
+    groups={}
+    for i in range(len(ok)): groups.setdefault(find(i),[]).append(i)
+    key={}
+    for idx in groups.values():
+        top=max(ok[i]['dll'] for i in idx)
+        if len(idx)==1: key[id(ok[idx[0]])]=(-top,0.0); continue
+        a=max(0.0,min(spans[i][0] for i in idx)-pad); b=max(spans[i][1] for i in idx)+pad
+        w=lp[int(a/FR):int(b/FR)+1]
+        for i in idx:
+            try: sc=float(RA.align(w,list(ok[i]['add']),lam=1e6)['score'])
+            except Exception: sc=-1e9
+            key[id(ok[i])]=(-top,-sc)
+    rest=[c for c in cands if id(c) not in key]
+    return sorted(ok,key=lambda c:key[id(c)])+sorted(rest,key=lambda c:-c['dll'])
 def pass_H(an,lp,words,diag,k,dry=False,wav=None):
     """A chain of decoded words lost its first / last Quran word(s) when the CTC likelihood of the chain WITH the extra word(s) is not lower per added letter (dll), the relative
     z rises (dz), the chain itself is well supported, the extra letters get voiced sound of their own and the word is not already decoded next to the chain (edgecomp.py).
@@ -1080,7 +1110,7 @@ def pass_H(an,lp,words,diag,k,dry=False,wav=None):
         for r in EC.candidates(lp,out,units,dry=True,utext=ut):
             if r['dll']>-3.5 or 22<r['chain'][0]<23: print('H row',r['side'],r['k'],[WORDS[g][:3] for g in r['add']],r['chain'],'zb',r['zb'],'dz',r['dz'],'dll',r['dll'],'vf',r['vfrac'],r['why'],'win',r['win'],'ze',r['ze'],'spot',[(a_,b_) for g_,a_,b_ in r['added']],flush=True)
     used=[]
-    for c in sorted(cands,key=lambda c:-c['dll']):
+    for c in _rank_rivals(cands,lp):
         ad=[x for x in c['spot'] if x[0] in c['add']]; t0,t1=ad[0][1],ad[-1][2]
         _dbg=_os.environ.get('QURAN_EDGE_DEBUG')=='1'
         if _dbg: print('H cand',c['side'],[WORDS[g][:3] for g in c['add']],c['chain'],'ok',c['ok'],c['dll'],c['dz'],flush=True)
@@ -1090,7 +1120,8 @@ def pass_H(an,lp,words,diag,k,dry=False,wav=None):
         if any(w is None for w in inch):
             if _dbg: print('  skip: base words not found',c['base'],[ (WORDS[w['g']][:3],round(w['start'],2)) for w in real if w['g'] in c['base']])
             continue
-        rest=[w for w in real if all(w is not x for x in inch)]
+        gh=EC.ghosts(real)          # a one-frame decoder spike is no neighbour: it may not shorten the room of the words that are added (pass T removes it later)
+        rest=[w for w in real if all(w is not x for x in inch) and id(w) not in gh]
         nxt=min([w['start'] for w in rest if w['start']>=inch[-1]['start']-0.05]+[1e9]); prv=max([w['end'] for w in rest if w['end']<=inch[0]['end']+0.05]+[0.0])
         new_t={g:(a,max(b,a+0.06)) for g,a,b in c['spot']}
         # keep the order with the neighbours: the last edge word may not run into the next word, the first not into the previous one
@@ -2383,6 +2414,20 @@ def relabel_chains(words,gap=None):
     return n
 # ---------------------------------------------------------------- entry point
 FRAGMENTS=dict(max_words=5,near=20.0,edge=1.5,join=3.0,dll=-4.0,z_group=3.0,ctx=3,reach=4.0,pad=0.1,look=8)
+def pass_lone_fatiha(an,lp,words,diag,k,wav,reach=6.0,follow=1.5):
+    """THE FIRST WORD OF AL-FATIHA'S SECOND VERSE AFTER A BASMALA THAT NOTHING CONTINUES.  After a basmala the decoder reads the text on (1:1 -> 1:2: 'al-hamdu') - and a letter opener that follows a basmala sounds like it: 'Ha-Mim' (41:1) was
+    captioned as 1:2:1 'al-hamdu' for 4.8 s (v3_letters_1 / v4_letters_1: a wrong verse, with the translation of the Fatiha, and the real verse lost).  A recitation of the Fatiha says 'al-hamdu li-llahi rabbi l-alamin': when the
+    word is alone (1:2:2 does not follow within `follow` s) and a basmala-like run of 1:1 stands right before it, it stays only when every clip reader writes it.  Pass C then reads the letters (a verse that opens with them) that the sound holds."""
+    out=sorted(words,key=lambda w:w['start']); real=[w for w in out if WORDS[w['g']][0]>0]; drop=set()
+    for i,w in enumerate(real):
+        if WORDS[w['g']][:3]!=(1,2,1): continue
+        nx=real[i+1] if i+1<len(real) else None
+        if nx is not None and nx['g']==w['g']+1 and nx['start']-w['end']<=follow: continue
+        if not any(WORDS[x['g']][:2]==(1,1) and 0<=w['start']-x['end']<=reach for x in real[max(0,i-5):i]): continue
+        if w.get('src','q') in WHISPER_SRC: continue
+        if wav and _readings_hold(k,wav,w['start'],w['end'],[w['g']],{0}): continue
+        drop.add(id(w)); diag.append(dict(p='lone-fatiha',unit=(round(w['start'],2),round(w['end'],2)),added=[],removed=[WORDS[w['g']][:3]],whisper=''))
+    return [w for w in out if id(w) not in drop] if drop else out
 def pass_fragments(an,lp,words,diag,G=None):
     """AN ISOLATED FRAGMENT OF A VERSE MUST PROVE EVERY WORD.  A recitation says whole verses or goes on from where it was; a few words of one verse standing alone - no caption of that surah (that verse or the one
     before / after) within `near` s - are a QUOTE or a PHRASE that sounds like the verse ('bi-rahmatika ya arhama r-rahimin' of a prayer was laid over 7:151 'rahmatika wa anta arhamu r-rahimin' three times by
@@ -2447,7 +2492,7 @@ def drop_inside_formula(words,diag):
         else: out.append(w)
     if gone: diag.append(dict(p='F2',unit=(round(gone[0]['start'],2),round(gone[-1]['end'],2)),added=[],removed=[WORDS[w['g']][:3] for w in gone],whisper=''))
     return out
-NEVER_SAID=dict(per_letter=0.045,min_words=2,dll=-5.0,ctx=4,reach=4.0,stray_reach=3.0,stray_margin=1.0,stray_expected=-3.0,fringe_pl=0.10,fringe_reach=0.6,fringe_rounds=12,note_bonus=2.0)
+NEVER_SAID=dict(note_words=3,per_letter=0.045,min_words=2,dll=-5.0,ctx=4,reach=4.0,stray_reach=3.0,stray_margin=1.0,stray_expected=-3.0,fringe_pl=0.10,fringe_reach=0.6,fringe_rounds=12,note_bonus=2.0)
 Z_READ_HOLDS=0.5          # share of the removed words' letters a clip reading must write BEYOND its neighbours for them to count as said.  Round 25b, every removal of the verification: 0 % for never-said runs, at most 23 % for any other, 100 % for the phrase the main model was deaf to (2981cb0b: three of its four words lost although three other models write them)
 def _readings_hold(k,wav,a,b,gs,gone):
     """True when EVERY available clip reader (the second model, Whisper) writes MORE than the other words of gs explain, and that surplus holds at least Z_READ_HOLDS of the letters of the words at the positions `gone`.
@@ -2552,7 +2597,13 @@ def pass_Z(an,lp,words,diag,G=None,src=None):
         import tail as TL_; fe_=an.get('feats') or {}; notes=TL_.steady_notes(fe_['f0'],fe_['per']) if fe_.get('f0') is not None and fe_.get('per') is not None else []
         def in_note(w):          # a word that BEGINS inside a steady note that was already running (the held vowel of the word before it) is no separate word.  (A word whose own long vowel IS the note starts the note itself - 101:2 'al-qari3a' - and the held tail of the acoustic model's letters rule is no proof: a sung word after a held vowel looks the same.)
             return any(n0<=w['start']-0.2 and w['end']<=n1+0.1 for n0,n1 in notes)
+        vf_=an.get('vf'); pz=[(q['t0'],q['t1']) for q in (vf_.pauses if vf_ is not None else []) if q['dur']>=G.get('pause_min',0.45)]
+        def in_pause(w):          # a word that lies INSIDE a silence of half a second or more: the sound holds no voice there for it (31:18:11-12 at 7.79-8.29 s, in the 0.7 s pause where the reciter jumped over three words)
+            return any(a-0.05<=w['start'] and w['end']<=b+0.05 for a,b in pz)
         near=lambda w: any(a-G['fringe_reach']<=w['end'] and w['start']<=b+G['fringe_reach'] for a,b in gone_t)
+        # (Tried and NOT adopted, Round 27: the same test for the LAST word of a chain that is squeezed and stands right before a pause, for the 0.12 s stub that the decoder lays after the last word of a verse the reciter cut (5:67:21).
+        # Run over the census it removed two TRUE words of one noisy recording (101:2:1 'ma' 0.13 s, 101:6:1 0.27 s: leave-one-out -5.9 / -8.1, no reader writes a word in that noise): a fast 'ma' next to a pause costs as much as a
+        # stub, and the likelihood cannot tell a masked word from an absent one.)
         def loo(i,w):
             nl_=len(PB.word_letters(w['g']))
             before=[x for x in real[max(0,i-G['ctx']):i] if x['end']>w['start']-G['reach']]; after=[x for x in real[i+1:i+1+G['ctx']] if x['start']<w['end']+G['reach']]
@@ -2561,13 +2612,26 @@ def pass_Z(an,lp,words,diag,G=None,src=None):
             lpw=lp[max(0,int((a-0.15)/FR)):min(len(lp),int((b+0.15)/FR)+1)]; base=tok(before+after)
             if len(base)<3 or len(lpw)<len(base)+nl_: return None
             return float(CL.delta_ll(lpw,base,tok(before+[w]+after))),before,after
+        # A HELD NOTE HOLDS ONE WORD.  A steady note (flat pitch, one voiced stretch of a second or more) is the long vowel of ONE word: the decoder, which must put the words of the text somewhere, spreads the next words of the verse
+        # over its tail (31:21:6-10 at 0.5 s each over the held 'amanu' before a pause: pause_section_1 of the Round 27 set).  Of 766 steady notes of 226 recordings, 705 hold no whole decoded word, 60 hold one, 1 holds two,
+        # NONE holds three: when three or more whole words lie in one note, the first is the note's own word and the others were never said - unless Whisper heard them or every clip reader writes them.
+        # (Tried and NOT adopted, Round 27: the same for a stretch of two seconds or more that is periodic in every frame whatever its glides - five whole words in it - which would also hide 31:21:6-10 over a falling held 'amanu'.  The 226 recordings of the census hold no such stretch with five words, but on the 18 minute sung recitation of Fatir it removed eight true words of 35:32 that the melody spreads over one voiced phrase: a sung true word cannot be told from a held one by the pitch.)
+        for n0,n1 in notes:
+            inside=[w for w in real if w['start']>=n0-0.05 and w['end']<=n1+0.1 and id(w) not in said and id(w) not in drop and all(w is not x for x in dropf)]
+            if len(inside)<G.get('note_words',3): continue
+            rest=[w for w in inside[1:] if w.get('src','q') not in WHISPER_SRC and not w.get('span_ok')]
+            if not rest: continue
+            if src is not None and _readings_hold(src[0],src[1],inside[0]['start'],inside[-1]['end'],[w['g'] for w in inside],set(range(1,len(inside)))): continue
+            for w in rest: dropf.append(w)
+            real=[w for w in real if all(w is not x for x in rest)]
+            diag.append(dict(p='Z',unit=(round(rest[0]['start'],2),round(rest[-1]['end'],2)),added=[],removed=[WORDS[w['g']][:3] for w in rest],whisper='',dll=[],kept=1,why='held-run'))
         for _round in range(G.get('fringe_rounds',8)+1):
             cand=[]
             for i,w in enumerate(real):
                 if id(w) in said or w.get('src','q') in WHISPER_SRC or w.get('span_ok'): continue
                 nl_=len(PB.word_letters(w['g'])); squeezed=(w['end']-w['start'])<FR_*nl_
-                held=in_note(w)
-                if not ((squeezed and near(w)) or held): continue          # (the likelihood is measured only for a word that has a reason)
+                held=in_note(w) or in_pause(w)
+                if not ((squeezed and near(w)) or held): continue          # (the likelihood is measured only for a word that has a reason: squeezed next to a removal, inside a held vowel, inside a pause)
                 if id(w) not in score:
                     score[id(w)]=loo(i,w)
                 r=score[id(w)]
@@ -2876,16 +2940,81 @@ def drop_unannounced_surah(lp,words,diag):
         drop.update(id(v) for v in run)
         diag.append(dict(p='surah-open',unit=(round(w['start'],2),round(run[-1]['end'],2)),added=[],removed=[WORDS[v['g']][:3] for v in run],whisper=''))
     return [w for w in out if id(w) not in drop]
+def _readers_contain(k,wav,a,b,gs,min_block=3,share=0.7):
+    """True when EVERY available clip reader (the second model, Whisper) writes the words gs as a stretch of its text: blocks of at least `min_block` letters in order that together cover `share` of their letters.  (`_readings_hold` counts
+    any block of two letters anywhere in the reading: a ten second reading of noise that sounds like the words, 'wa-la l-amwat inna llaha yusmi' for 'wa-ttaqu llaha inna llaha', holds half the letters of five other words that way.)"""
+    import difflib,fuzzy as FZ,ctcdec as C,probe as PB,ear2 as E2,analyze_video as AV
+    inv={i:c for c,i in C.VOCAB.items()}; want=[]
+    for g in gs: want+=[int(x) for x in FZ.letters_of_text([''.join(inv[int(t)] for t in PB.word_letters(g))])]
+    a_,b_=max(0.0,a-0.3),b+0.3
+    def holds(txt):
+        h=[int(x) for x in FZ.letters_of_text(txt.split())]
+        return sum(m.size for m in difflib.SequenceMatcher(None,want,h,autojunk=False).get_matching_blocks() if m.size>=min_block)>=share*len(want)
+    try:
+        if E2.available() and not holds(E2.engine_spelling(AV.second_read(AV.read_window(wav,a_,b_,mono=True)[0],16000))): return False
+        return holds(whisper_text(k,wav,a_,b_))
+    except Exception: return False
+FOREIGN=dict(max_words=6,reach_s=8.0,gap_s=3.0)
+def pass_foreign(an,lp,words,diag,src=None,G=None):
+    """A WORD OF ANOTHER SURAH IN A RECITATION OF ONE SURAH.  A recitation is, far more often than not, a passage of ONE surah (the context prior: surah_prior_verses) and a caption of another surah inside it is the
+    decoder's reading of noise that sounds like the words of the surah ('wa-ttaqu llaha inna llaha ...' of 5:7 for ten seconds of 35:22 in an 18 minute noisy recording of Fatir, shown with its translation).  Of the 607
+    generated and real recordings with a known truth that are one surah, every caption of another surah was wrong (the other surahs there: 97:5 inside 98:1, 35:45 at the start of 36).  A run of such words (at most
+    `max_words`, a FRAGMENT of a verse - a whole verse is a passage that was recited, the Fatiha before the surah of a prayer -, stands between words of the recitation's surah or at an edge of the recording, no gap of more than `gap_s` s inside it) that no independent evidence holds (a quotation found by its letters, Whisper's own
+    words, a repeat by example) and that EVERY clip reader does not write is removed: the sound is then unexplained, and the result says so.  Words of a recitation without a dominant surah are never touched."""
+    G=G or FOREIGN; d=an.get('prior_surah')
+    if not d: return words
+    out=sorted(words,key=lambda w:w['start']); real=[w for w in out if WORDS[w['g']][0]>0]; drop=set(); i=0
+    while i<len(real):
+        if WORDS[real[i]['g']][0]==d: i+=1; continue
+        j=i
+        while j+1<len(real) and WORDS[real[j+1]['g']][0]!=d and real[j+1]['start']-real[j]['end']<=G['gap_s']: j+=1
+        run=real[i:j+1]; i=j+1
+        before=real[real.index(run[0])-1] if real.index(run[0])>0 else None; after=real[real.index(run[-1])+1] if real.index(run[-1])+1<len(real) else None
+        if len(run)>G['max_words'] or any(w.get('src','q') in _FOREIGN_KEEP for w in run): continue
+        vs={}
+        for w in run: vs.setdefault(WORDS[w['g']][:2],set()).add(WORDS[w['g']][2])
+        if any(len(ws)==len(Q[str(v[0])]['verses'][v[1]-1]['words']) for v,ws in vs.items()): continue          # a whole verse of another surah is a passage that was recited (the Fatiha before the surah of a prayer), not the reading of noise: only FRAGMENTS of a verse are audited
+        near_b=before is not None and run[0]['start']-before['end']<=G['reach_s']; near_a=after is not None and after['start']-run[-1]['end']<=G['reach_s']
+        if not (near_b or near_a): continue          # the run stands beside the recitation of the surah on at least one side (the other side may be a stretch the decoder could not read)
+        if src is not None and _readers_contain(src[0],src[1],run[0]['start'],run[-1]['end'],[w['g'] for w in run]): continue          # every clip reader writes them as a stretch of its text: said (a quotation)
+        drop.update(id(w) for w in run)
+        diag.append(dict(p='foreign',unit=(round(run[0]['start'],2),round(run[-1]['end'],2)),added=[],removed=[WORDS[w['g']][:3] for w in run],whisper='',surah=d))
+    return [w for w in out if id(w) not in drop] if drop else out
+_FOREIGN_KEEP={'quote','alike','open','rep','skip','RD'}          # words whose label is the evidence (a quotation found by its letters, a repeat, the structure).  Words that Whisper added are NOT exempt: its reading of noise nominates look-alike verses ('wa-ttaqu llaha inna llaha' for 'wa-la l-amwat inna llaha'), and a quotation that is really recited is written by every clip reader, which the guard below asks
+def drop_under_openers(words,diag,short=0.15,inside=0.6,long_=0.4):
+    """A WORD OF A TENTH OF A SECOND CANNOT STAND INSIDE ANOTHER WORD.  A decoded word of ANOTHER verse that lasts under `short` s and lies `inside` or more within the span of a word of at least `long_` s is the decoder's reading of the
+    same sound (41:2:4 'ar-rahim', 0.1 s, the echo of the basmala's last word, stood in the first tenth of a second of 44:1 'Ha-Mim' in a clean recording: a caption of another verse for 0.1 s).  The longer word is the sound's own.
+    Words whose label is the evidence (quotations, repeats, the structure) are never dropped."""
+    out=sorted(words,key=lambda w:w['start']); drop=set()
+    for o in out:
+        if WORDS[o['g']][0]<=0 or o['end']-o['start']<long_ or id(o) in drop: continue
+        for w in out:
+            if w is o or id(w) in drop or WORDS[w['g']][0]<=0 or WORDS[w['g']][:2]==WORDS[o['g']][:2] or w.get('src','q') in _FOREIGN_KEEP: continue
+            d=w['end']-w['start']
+            if d>=short or d<=0: continue
+            ov=min(w['end'],o['end'])-max(w['start'],o['start'])
+            if ov>=inside*d: drop.add(id(w)); diag.append(dict(p='inside-word',unit=(round(w['start'],2),round(w['end'],2)),added=[],removed=[WORDS[w['g']][:3]],whisper=''))
+    # AND A LETTER OPENER THAT THE SOUND CONFIRMS OWNS ITS SOUND.  The opening of a surah that pass C / Y placed ('Ha-Mim', src C1 / open: the letters' own probe, the readers) covers the sound of its letters; a word of another verse that the
+    # decode or pass B laid over the same sound ('ar-rahim' 41:2:4 for 2.4 s: pass B's 'free sound is a repeat of the word before it' after the basmala) is the same sound read as the twin word.
+    for o in out:
+        if o.get('src') not in ('C1','open') or WORDS[o['g']][0]<=0: continue
+        for w in out:
+            if w is o or id(w) in drop or WORDS[w['g']][0]<=0 or WORDS[w['g']][:2]==WORDS[o['g']][:2] or w.get('src','q') not in ('q','B','M','D'): continue
+            d=w['end']-w['start']; ov=min(w['end'],o['end'])-max(w['start'],o['start'])
+            if d>0 and ov>=0.6*d: drop.add(id(w)); diag.append(dict(p='inside-word',unit=(round(w['start'],2),round(w['end'],2)),added=[],removed=[WORDS[w['g']][:3]],whisper='',opener=list(WORDS[o['g']][:3])))
+    return [w for w in out if id(w) not in drop] if drop else out
 def _tail(an,words,diag,TR,T,lp=None,late=None,src=None):
     words=clamp_pauses(words,an['vf']); T('clamp',words)        # invariant must also hold for words added by the passes (interpolated/probed)
     if lp is not None:
         words=pass_Z(an,lp,words,diag,src=src); T('Z',words)
         import realign as _RA          # the sound's own reading of a join: which words of the verse are there, in order, when whole words may be skipped (tools/realign.py)
         words=_safe_pass('RA',lambda: _RA.pass_realign(an,lp,[dict(w) for w in words],diag,src=src,readers=(lambda a,b,gs,gone: _readings_hold(src[0],src[1],a,b,gs,gone)) if src else None),words,diag); T('RA',words)
+        words=_safe_pass('foreign',lambda: pass_foreign(an,lp,[dict(w) for w in words],diag,src=src),words,diag); T('foreign',words)          # a caption of another surah inside a one-surah recitation: the decoder's reading of noise
         words=_safe_pass('SW',lambda: pass_swallowed(an,lp,[dict(w) for w in words],diag),words,diag); T('SW',words)          # first of the completion passes: words the sound holds although a neighbour was laid over them
         if late is not None: words=_safe_pass('Ls',lambda: late(words),words,diag); T('Ls',words)          # the words the text and the sound's room demand although no ear hears them: AFTER the last pass that removes words (pass Z can dissolve the chain a fill would stand on: 1:1:1 in front of a basmala word that Z then left alone) and after the twin phrases are settled
         words=_safe_pass('skip',lambda: pass_skip(an,words,diag),words,diag); T('skip',words)          # last: the words a reciter left out inside a flow are shown (and reported), no pass removes them again
         if src is not None: words=_safe_pass('readers',lambda: pass_readers(an,words,diag,src[0],src[1]),words,diag); T('readers',words)          # what only the other readers hear
+        words=_safe_pass('inside-word',lambda: drop_under_openers(words,diag),words,diag); T('inside-word',words)
         words=_safe_pass('surah-open',lambda: drop_unannounced_surah(an.get('lpraw',lp),words,diag),words,diag); T('surah-open',words)          # (a text rule, after every pass that adds)
     if TR is not None: an['trace']=TR
     spans=regroup(words)
@@ -2917,6 +3046,7 @@ def repair(an,k,passes=None,wav=None,finish=True):
     import twins as _TW; _TW.relabel(sorted(words,key=lambda w:w['start']))          # a verse that occurs twice is labelled by its neighbours BEFORE the passes use its context (pass C looks for the letter opening of the verse it sees: 39:1 has none, the same text as 45:2 has 'Ha-Mim'); the output stage does the same
     relabel_orphans(words)
     relabel_chains(words)
+    import narrative as _NA          # the sound of a phrase can stand in several places of the text: the story of the recitation (go on from the word before, finish a verse, start it at its first word) decides which (tools/narrative.py).  It runs AFTER the passes that read the sound (below): a label the story changes at the decode stage changes what pass C expects (the opener of the verse it sees) and the passes that decide by the sound (D, B) never get to speak - (placed at the decode stage, it cost muqattaat_dev_02 its basmala and 3:1:1)
     TR=[] if os.environ.get('QURAN_TRACE') else None                      # opt-in: word list after every pass (stability analysis: where does a perturbed run first diverge?)
     def T(name,w):
         if TR is not None: TR.append((name,sorted((x['g'],round(x['start'],2),round(x['end'],2),x.get('src','q')) for x in w)))
@@ -2930,6 +3060,7 @@ def repair(an,k,passes=None,wav=None,finish=True):
         words=pass_O(an,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('O',words)
         words=pass_R(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('R',words)
         if _os.environ.get('QURAN_PASS_G','1')=='1': words=pass_G(an,lp,words,diag,k); T('G',words)      # sung stretches by relative evidence
+    words=pass_lone_fatiha(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('LF',words)          # before pass C reads the opener of the verse it sees
     if P['E']: words=pass_E(an,lp,words,diag,k=k,wav=wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('E',words)
     if P['C']: words=pass_C(an,lp,words,diag,k,wav or f'/home/ubuntu/quran_exp/engine1-fork/data/audio/{k}.wav'); T('C',words)
     if P['A']: words=pass_A(an,words,diag); T('A',words)
@@ -2943,6 +3074,7 @@ def repair(an,k,passes=None,wav=None,finish=True):
     if _os.environ.get('QURAN_PASS_M','1')=='1': words=pass_M(an,lp,words,diag); T('M',words)      # one word or two: every adjacent same-word pair needs the acoustic model's likelihood of TWO occurrences
     if _os.environ.get('QURAN_PASS_T','1')=='1': words=pass_T(an,lp,words,diag,k); T('T',words)      # stubs get their own sound
     words=pass_N(an,lp,words,diag); T('N',words)      # two words of different verses never share one sound
+    words=_NA.pass_place(an,words,diag,lp=an.get('lpraw',lp)); T('NP',words)          # the words the evidence passes added (Whisper heard 44:3:4-8) are the neighbours that tell where a look-alike phrase stands
     an['_pre']=dict(words=[dict(w) for w in words],diag=diag,TR=TR)          # the input of finish_repair
     if finish: words=_last_passes(an,lp,words,diag,k,wav,P,T)
     return _tail(an,words,diag,TR,T,lp=lp if finish else None,late=_late_fill(an,lp,k,wav,P,diag) if finish else None,src=(k,wav) if wav else None)

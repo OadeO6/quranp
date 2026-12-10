@@ -587,6 +587,7 @@ def decode_pass(k,lp,wav,feats,extra=None,pv=None):
         an1=analyze2(k,lp=lp,wav=wav,feats=feats,only_verses=pv)
         if an1['spans']: an0=arbitrate_prior(an0,an1,lp,pv,ear); an0['verses']=sorted(set(an0['verses'])|set(pv))
         an0=spot_prior(an0,lp,pv,ear); an0['ear']=ear; an0['ear3']=ear3
+    an0['prior_surah']=(pv[0][0] if pv else None)          # the surah the recitation is (pass_foreign asks for it)
     return an0,pv
 def analyze_full(k,lp,wav,feats=None,second_pass=True,extra=None):
     """production entry: decode + repair, then (if sound remains unexplained) nominate verses with Whisper and decode once more.  The second decode REPLACES the first, so it carries the first one's context prior: without

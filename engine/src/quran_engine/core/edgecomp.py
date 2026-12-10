@@ -23,6 +23,10 @@ P=dict(back=2.5,fwd=2.5,chain_gap=1.5,base_words=5,max_head=3,max_tail=4,zb_min=
        e1_dll=-3.0,e1_zapp=3.0,e2_dll=-1.0,e2_dz=1.5,e3_dll=-5.0,e3_zapp=1.5,e3_wr=0.7,
        # E4 = the independent model as a SCORER (tools/wscore.py): Whisper's teacher-forced log P(word | audio, context) must rank the word 1st among LENGTH-MATCHED random words and clear a margin / floor (thresholds: tools/edge_calib_w.py)
        e4_dll=-15.0,e4_margin=2.0,e4_floor=-12.0,e4_floor2=-16.0,e4_filler=3.0,e4_G=float(__import__('os').environ.get('QURAN_E4_G','4.0')),e4_G_hi=12.0)    # the sound under every accepted word must be voiced, long enough per letter, not squeezed, not a duplicate
+GHOST_S=0.06; GHOST_NEAR=0.3          # a decoded word shorter than this (3 frames) with no neighbour of the text within GHOST_NEAR seconds
+def ghosts(A):
+    """ids of the GHOSTS among the words A (sorted by start): a decoded word shorter than GHOST_S with no word of the text next to it in time"""
+    return {id(w) for i,w in enumerate(A) if w['end']-w['start']<GHOST_S and not any(abs(v['g']-w['g'])==1 and (v['start']-w['end']<=GHOST_NEAR and w['start']-v['end']<=GHOST_NEAR) for v in A[max(0,i-2):i+3] if v is not w)}
 def chains(words,gap=None):
     gap=P['chain_gap'] if gap is None else gap; C=[]; cur=[]
     for w in words:
@@ -79,9 +83,14 @@ def whisper_ratio(utext,chain_edge_words,add,side):
     if len(left)<2: return 0.0
     mm=sum(b.size for b in difflib.SequenceMatcher(None,wl,left,autojunk=False).get_matching_blocks()); return mm/max(1,min(len(wl),len(left)+1))
 NB_GAP_S=3.0
+NB_GAP_VERSE_S=6.0          # the words that open the next verse and are decoded right where the next verse begins are THAT verse's: a reverberant tail of 3.1 s between the verses made them 'new' words (23:63:1-2 added twice, 1.6 s before the real ones)
 def candidates(lp,words,units,dry=False,utext=None,escore=None):
     """words: decoded words (dicts g,start,end,src), real words only. Returns the list of evaluated candidates (best k per chain edge), each with 'ok' and the reason when rejected."""
-    A=sorted(words,key=lambda w:w['start']); W=[w for w in A if WORDS[w['g']][0]>0]; C=chains(W); out=[]; T=len(lp)*FR      # A: all words (formula words limit the window too)
+    A=sorted(words,key=lambda w:w['start']); out=[]; T=len(lp)*FR      # A: all words (formula words limit the window too)
+    # A GHOST (a decoder spike of one or two frames, 1:1:2 at 160.38-160.40 s in the middle of the hole between a basmala and 100:2) is no neighbour: it ends no chain's window - the room for the missing words is the room between
+    # the real words (pass T removes the ghost later; until then it cut the hole short and the head words of 100:2, 'wal-'adiyat dabha', had no room: the basmala's tail 1:2:1-3 took the sound)
+    gh=ghosts(A); A=[w for w in A if id(w) not in gh]
+    W=[w for w in A if WORDS[w['g']][0]>0]; C=chains(W)
     for ch in C:
         t0,t1=ch[0]['start'],ch[-1]['end']; ids={id(w) for w in ch}
         others=[w for w in A if id(w) not in ids]
@@ -103,7 +112,7 @@ def candidates(lp,words,units,dry=False,utext=None,escore=None):
                 dup=any(w['g'] in add and any(u[0]<=(w['start']+w['end'])/2<=u[1] for u in ue) for w in others if abs(((w['start']+w['end'])/2)-edge_t)<8.0)
                 # the word that is decoded RIGHT AFTER the chain's tail (or right before its head) is the word this extension would add: nothing is missing, the occurrence is there (only a gap, a pause, lies between)
                 nb=[w for w in others if w['start']>=t1-0.05][:1] if side=='tail' else [w for w in others if w['end']<=t0+0.05][-1:]
-                if nb and nb[0]['g'] in add and abs((nb[0]['start'] if side=='tail' else nb[0]['end'])-edge_t)<=NB_GAP_S: dup=True       # only a word that follows the chain CLOSELY is its continuation: the same word 6 s earlier is the recitation this chain restarts (a repeat after a long pause)
+                if nb and nb[0]['g'] in add and abs((nb[0]['start'] if side=='tail' else nb[0]['end'])-edge_t)<=(NB_GAP_VERSE_S if any(WORDS[x][2]==1 for x in add) else NB_GAP_S): dup=True       # only a word that follows the chain CLOSELY is its continuation: the same word 6 s earlier is the recitation this chain restarts (a repeat after a long pause)
                 sp0,sp1=r['added'][0][1],r['added'][-1][2]; dur=sp1-sp0
                 abut=(sp1>b-P['margin']) if side=='tail' else (sp0<a+P['margin'] and a>0.0)
                 why=[]
