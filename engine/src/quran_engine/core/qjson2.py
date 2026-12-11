@@ -212,6 +212,47 @@ QUOTE_HOLE_S=6.0          # a hole of up to this long INSIDE a chain (the next c
 QUOTE_FLANK_S=12.0        # the sound looked at on each side of a block
 QUOTE_SPEECH_S=6.0        # voiced seconds that no caption explains within QUOTE_FLANK_S on EACH side of the block: it stands inside speech (a talk, a supplication, a takbir).  Generous on purpose: a flag that wrongly marks a RECITATION
 #                           (next to a hole the engine could not fill) is worse than a quotation left unmarked, so a hole of a few seconds is not speech
+INFERRED_SRC=frozenset({'L','skip','rep','open','Y','P','K','V','FV','RD'})          # words the STRUCTURE put there (a hole of a verse, a skipped word, a repeat copied by its sound, a surah's opening, ...), not a listener
+CONF_RULE=dict(z=2.0,short=0.8,alike=1,rate=10.0)          # CALIBRATED (Round 28, docs/ISSUES.md): on held-out recordings it marks 64 % of the wrong captions and 1.1 % of the right ones (101 real videos: 1.1 % marked)
+#   z     : the caption's letters stand less than this many sd above random Quran text of the same length in its sound
+#   short : a caption shorter than this (s) whose words stand, letter for letter, at `alike` or more other places of the text (the decoder's look-alike stubs)
+#   rate  : letters per second above this: faster than any recitation
+def _caption_evidence(an,out,segs):
+    """per verse caption: what the engine's own evidence says about it.  z = how far the caption's letters stand above random Quran text of the same length in its sound (probe.probe, the first ear);
+    inferred = share of words that the structure put there; iso = seconds to the nearest other caption; rate = letters per second; alike = other places of the text with the same letters"""
+    lp=an.get('lpc')
+    if lp is None: return []
+    import probe as PB,narrative as NA
+    lp=np.asarray(lp,dtype=np.float32); L,idx,_,_=NA._tables(); rows=[]
+    for n,(d,sg) in enumerate(zip(out,segs)):
+        if d.get('type')!='verse': continue
+        ws=[w for w in sg['ws'] if WORDS[w['g']][0]>0]
+        if not ws: continue
+        gs=[w['g'] for w in ws]; t0,t1=ws[0]['start'],ws[-1]['end']
+        z=float(PB.probe(lp,t0,t1,gs,pad=0.1)['z'])
+        nl=len(PB.letters_of(gs))
+        prev=out[n-1]['end'] if n>0 else None; nxt=out[n+1]['start'] if n+1<len(out) else None
+        iso=min([x for x in ((d['start']-prev) if prev is not None else None,(nxt-d['end']) if nxt is not None else None) if x is not None],default=99.0)
+        lets=[L.get(g) for g in gs]; alike=0
+        if all(x is not None for x in lets):
+            for q in idx.get(lets[0],()):
+                if q!=gs[0] and q+len(gs)<=len(WORDS) and all(L.get(q+j)==lets[j] for j in range(len(gs))): alike+=1
+        rows.append(dict(i=n,z=round(z,2),n=len(gs),letters=nl,inferred=round(sum(1 for w in ws if w.get('src','q') in INFERRED_SRC)/len(ws),2),
+                         iso=round(iso,2),rate=round(nl/max(0.2,t1-t0),2),alike=min(alike,9),dur=round(t1-t0,2)))
+    return rows
+def _confidence(an,out,segs):
+    """`confidence: "low"` + `doubt` [codes] on the verse captions whose own evidence is weak (Round 28): weak_sound, short_lookalike, too_fast (CONF_RULE).  The consumer may hide or mark them.  Absent = no doubt.
+    A letter opener ('Ya Sin', 'Alif Lam Mim') is pronounced as letter NAMES, so its written letters are not what the sound spells: it is never weak_sound / too_fast (pass C verifies the openers).  Returns the evidence rows"""
+    rows=_caption_evidence(an,out,segs)
+    import repair as RP
+    for r in rows:
+        sg=segs[r['i']]; opener=any(w['g'] in RP.LETTER_WORDS for w in sg['ws']); why=[]
+        if r['z']<CONF_RULE['z'] and not opener: why.append('weak_sound')
+        if r['dur']<CONF_RULE['short'] and r['alike']>=CONF_RULE['alike']: why.append('short_lookalike')
+        if r['rate']>CONF_RULE['rate'] and not opener: why.append('too_fast')
+        if why: out[r['i']]['confidence']='low'; out[r['i']]['doubt']=why
+    return rows
+REVIEW_CODES=frozenset({'no_recitation_found','mostly_unexplained','sound_not_captioned','words_missing','verse_open_start','verse_open_end','words_inferred','audio_shorter_than_declared','third_ear_skipped_low_memory'})          # the warnings that say a caption may be missing or wrong (informational ones - quoted_in_speech, stereo_out_of_phase, no_sound, words_skipped - do not ask for a review)
 def _text_jump(a,b):
     """does caption b NOT follow caption a in the text of the Qur'an?  A recitation goes on (the next verse, or a few verses further when the reciter skips); a prayer that quotes jumps to another surah or back"""
     (s0,a0,_),(s1,a1,_)=WORDS[a['words_g'][-1]],WORDS[b['words_g'][0]]
@@ -443,7 +484,10 @@ def build(k,an,ranges,duration=None,video_name=None,translations=None,sentences=
         segments=len(out),surahs=surahs,verses=verses,repeated_segments=sum(1 for d in out if d.get('repeat')),
         has_basmala=any(d['type']=='basmala' for d in out),has_istiadha=any(d['type']=='istiadha' for d in out))
     summary.update(_audit_sound(an,out)); summary['warnings']=summary.get('warnings',[])+_audit_continuity(an,out)+_audit_inferred(an,out)+_audit_skipped(an,out)+_audit_quotations(an,out)
+    an['conf_rows']=_confidence(an,out,segs)
     if an.get('ear3_skipped'): summary['warnings'].append(dict(code='third_ear_skipped_low_memory',message='the optional third acoustic model was not loaded for lack of free memory: on a noisy recording a few words may be missing that a run with more memory would show'))
+    rs=sorted({w['code'] for w in summary['warnings'] if w['code'] in REVIEW_CODES}|({'low_confidence'} if any(d.get('confidence')=='low' for d in out) else set()))
+    summary['review_needed']=bool(rs); summary['review_reasons']=rs          # (Round 28) one look tells a consumer whether a person should check this result before it is published
     J=dict(schema='quran-translation-timeline/1',input=dict(file=video_name or k,duration=r2(dur)),translation=TRN.get(tids[0]).meta(),summary=summary,segments=out)
     if len(tids)>1: J['translations']=[TRN.get(t_).meta() for t_ in tids]
     if sentences: J['translation_mode']='sentence'          # absent = one piece per caption (the default)

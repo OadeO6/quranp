@@ -2,6 +2,7 @@
   1. narrative: a breath of 0.72 s inside a phrase does not cut it in two (13:7:1-3 | 13:7:4 and 13:27:8 after a 3-word skip: the four words are 13:27:1-4); a 3-word skip inside one verse costs less than a jump into another verse
   2. a formula that is the next words of the verse (27:30:5-8 = the basmala, 16:98:5-8 = the end of the isti'adha) is dropped, the verse's words stand; a real formula after another verse stays
   3. repeat by example: next-verse words are not copied onto an instance that is followed by a restart; the template's own UNFINISHED next-verse words are its verse's last word held (96:6 x3 then 96:8)
+  5. confidence (calibrated rule) and the review summary: a weak / short look-alike / too fast caption is `low` with its codes, a letter opener is never weak_sound, the review lists the warnings that ask for a check
   4. quotations inside speech (the owner's decision on the taraweeh supplications): a short stretch of verse captions with voiced sound that no caption explains on BOTH sides is flagged `quoted`, nothing else changes
 usage: python tests/test_round28.py"""
 import sys,os,warnings; warnings.filterwarnings('ignore')
@@ -67,6 +68,20 @@ check('repeat: a next verse that is FINISHED (96:7:1-3) is kept: the reciter wen
 cur3=[dict(w) for w in inst+[W(96,7,2,38.30,38.64,'L')]]; r3=CP.held_ends(cur3,[cur3[:5]],[])
 check('repeat: next-verse words that do not start at its first word are not touched',len(r3)==len(cur3))
 check('repeat: the restart window is part of the gate (2 s)',CP.P_GATE.get('restart_s')==2.0)
+# ---- 5. confidence and review
+import qjson2 as QJ
+segs=[dict(ws=[W(96,12,1,73.6,74.0)]),dict(ws=[W(36,1,1,0.0,2.7)]),dict(ws=[W(2,255,1,10.0,14.0),W(2,255,2,14.1,15.0)]),dict(ws=[W(2,2,1,5.0,5.4)])]
+out=[dict(id=i+1,type='verse') for i in range(4)]
+fake=[dict(i=0,z=0.5,dur=0.4,alike=3,rate=6.0),dict(i=1,z=1.4,dur=2.7,alike=0,rate=12.0),dict(i=2,z=9.0,dur=5.0,alike=0,rate=4.0),dict(i=3,z=8.0,dur=0.4,alike=0,rate=11.0)]
+_ce=QJ._caption_evidence; QJ._caption_evidence=lambda an,o,s: fake
+try: QJ._confidence({},out,segs)
+finally: QJ._caption_evidence=_ce
+check('confidence: a weak, short look-alike caption is low with both codes',out[0].get('confidence')=='low' and out[0]['doubt']==['weak_sound','short_lookalike'],out[0])
+check('confidence: a letter opener (Ya Sin, spelled by letter names) is never weak_sound / too_fast',out[1].get('confidence') is None,out[1])
+check('confidence: a well supported caption carries nothing',out[2].get('confidence') is None and 'doubt' not in out[2])
+check('confidence: faster than any recitation is too_fast',out[3].get('doubt')==['too_fast'],out[3])
+check('confidence: the rule constants are the calibrated ones',QJ.CONF_RULE==dict(z=2.0,short=0.8,alike=1,rate=10.0))
+check('review: informational codes do not ask for a review, the others do',{'quoted_in_speech','stereo_out_of_phase','no_sound','words_skipped'}.isdisjoint(QJ.REVIEW_CODES) and {'words_missing','mostly_unexplained','verse_open_start'}<=QJ.REVIEW_CODES)
 # ---- 4. quotations inside speech
 import qjson2 as QJ
 class VF:

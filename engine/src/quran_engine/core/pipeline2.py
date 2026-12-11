@@ -54,6 +54,7 @@ def run_wav(wav,name='audio',model_path=None,lam=1.0,bias=1.0,second_pass=True,l
     seq=BD.seq_of(an); mp=model_path or ROOT+'/data/break_model_v2.pkl'
     p=seg2.predict2(an,seq,mp) if len(seq) else np.zeros(0); ph=seg2.segment2(an,seq,p,lam=lam,bias=bias) if len(seq) else []
     J=QJ.build(kid,an,ph,video_name=name,translations=translations,sentences=sentence_captions); t3=time.time()
+    an.pop('lpc',None)
     if stages is not None: stages.update(acoustic=t1-t0,analysis=t2-t1,segmentation_json=t3-t2,audio_seconds=an['dur'])
     if verbose: log(f"acoustic {t1-t0:.1f}s | decode+repair {t2-t1:.1f}s | segmentation+json {t3-t2:.1f}s | audio {an['dur']:.1f}s | recitation {J['summary']['recitation_percent']}%")
     return J,an
