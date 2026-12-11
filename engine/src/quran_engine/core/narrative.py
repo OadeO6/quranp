@@ -18,11 +18,15 @@ ABANDON=2.0         # a verse left unfinished before a break
 MIDSTART=2.0        # a verse entered after a break at a word other than its first
 FRAG=1.0            # one word standing alone
 ADOPT=1.5           # what the cheaper story must gain before a run is moved
-RUN_GAP_S=0.5       # a pause this long between two words ends a run (the cheaper story may move the part after a pause)
+RUN_GAP_S=1.0       # words that follow each other in the text INSIDE one verse within this many seconds are ONE run (a breath inside a phrase: 13:7 'wa-yaqulu alladhina kafaru | law-la unzila' has 0.72 s between its 3rd and 4th word; cut there,
+#                     the one-word piece was never moved and kept the label of the look-alike verse); a longer pause ends a run (the cheaper story may move the part after it)
+VERSE_GAP_S=0.5     # ... and ACROSS a verse boundary within this many seconds (the end of one verse and the start of the next are placed on their own when the reciter pauses longer)
 MAX_ALT=8           # more look-alike places than this: the phrase is too common to place by its sound (only places that connect to a neighbour count)
 SHORT=2             # runs of this many words or fewer are only moved to a place that connects them to a neighbour
 SKIPW=1.5           # a word of the verse left out between two runs (the reciter went on, or the decoder missed the word)
 SKIPMAX=2           # ... at most this many
+SKIPFAR=6           # a longer skip inside one verse (the reciter jumps over a few words and goes on: 13:27 words 5-7) still costs less than leaving the verse and entering another in its middle; each word beyond SKIPMAX costs SKIPFARW
+SKIPFARW=1.0
 ACOU=4.0            # nats a place that differs in weak letters may lose against the decoded one on the run's own sound
 ACOU_PAD=0.4        # seconds around the run that the sound is asked over (a weak letter the decode left out sits just before it)
 MAXC=12             # places per run
@@ -56,6 +60,7 @@ def seam(e,s):
     """the price of going from the word e (the last of one run) to the word s (the first of the next)"""
     if WORDS[s][0]==WORDS[e][0] and s==e+1: return 0.0
     if WORDS[s][:2]==WORDS[e][:2] and 0<s-e-1<=SKIPMAX: return SKIPW*(s-e-1)          # a word or two of the verse left out
+    if WORDS[s][:2]==WORDS[e][:2] and SKIPMAX<s-e-1<=SKIPFAR: return SKIPW*SKIPMAX+SKIPFARW*(s-e-1-SKIPMAX)          # a few more
     return JUMP+(0.0 if is_vend(e) else ABANDON)+(0.0 if is_vstart(s) else MIDSTART)
 def runs_of(words):
     """-> [[word dicts]] of consecutive text, in time order (real words only; a formula word ends a run)"""
@@ -64,7 +69,7 @@ def runs_of(words):
         if WORDS[w['g']][0]<=0:
             if cur: out.append(cur); cur=[]
             continue
-        if cur and w['g']==cur[-1]['g']+1 and WORDS[w['g']][0]==WORDS[cur[-1]['g']][0] and w['start']-cur[-1]['end']<=RUN_GAP_S: cur.append(w)
+        if cur and w['g']==cur[-1]['g']+1 and WORDS[w['g']][0]==WORDS[cur[-1]['g']][0] and w['start']-cur[-1]['end']<=(RUN_GAP_S if WORDS[w['g']][:2]==WORDS[cur[-1]['g']][:2] else VERSE_GAP_S): cur.append(w)
         else:
             if cur: out.append(cur)
             cur=[w]
@@ -87,9 +92,9 @@ def alternatives(run,prev_ends,next_starts,dominant=None,score=None,exact_only=F
             if base[0] is None: base[0]=score(run,g0)
             if score(run,p)>=base[0]-ACOU: seen.add(p); alts.append(p)
     for e in prev_ends:
-        for j in range(0,SKIPMAX+1): add(e+1+j)                 # goes on from the run before it (a word or two left out)
+        for j in range(0,SKIPFAR+1): add(e+1+j)                 # goes on from the run before it (a few words left out)
     for q in next_starts:
-        for j in range(0,SKIPMAX+1): add(q-k-j)                 # leads into the run after it
+        for j in range(0,SKIPFAR+1): add(q-k-j)                 # leads into the run after it
     if k>SHORT:
         for ix,key in ((idx,lets[0]),(ridx,rels[0])):
             cand=[p for p in ix.get(key,()) if p!=g0 and (same(p,True) or (score is not None and not exact_only and same(p,False)))]

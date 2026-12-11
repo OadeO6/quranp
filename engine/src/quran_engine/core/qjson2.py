@@ -204,6 +204,61 @@ def _listed(an,out,key,code,msg):
                             surah=f[0],ayah=f[1],words=[list(WORDS[g][:3]) for g,_,_ in run[:20]],from_s=r2(run[0][1]),to_s=r2(run[-1][2])))
         run=[x] if x is not None else []
     return res
+QUOTE_MAX_S=45.0          # ONE chain of verses (consecutive in the text) between speech is a quotation only when it is this short; a longer one is a recitation
+QUOTE_BLOCK_S=180.0       # several chains strung together (a prayer that quotes 2:201, 3:192-194, 2:286 ...) between speech: a quotation block up to this long
+QUOTE_JOIN_S=1.5          # captions this close, with less than QUOTE_JOIN_FREE_S of uncaptioned voiced sound between them, are one block
+QUOTE_JOIN_FREE_S=0.8
+QUOTE_HOLE_S=6.0          # a hole of up to this long INSIDE a chain (the next caption goes on in the text: the same verse or the next one) does not split a block: the engine folded a repeat or missed a few words, the prayer / recitation goes on
+QUOTE_FLANK_S=12.0        # the sound looked at on each side of a block
+QUOTE_SPEECH_S=6.0        # voiced seconds that no caption explains within QUOTE_FLANK_S on EACH side of the block: it stands inside speech (a talk, a supplication, a takbir).  Generous on purpose: a flag that wrongly marks a RECITATION
+#                           (next to a hole the engine could not fill) is worse than a quotation left unmarked, so a hole of a few seconds is not speech
+def _text_jump(a,b):
+    """does caption b NOT follow caption a in the text of the Qur'an?  A recitation goes on (the next verse, or a few verses further when the reciter skips); a prayer that quotes jumps to another surah or back"""
+    (s0,a0,_),(s1,a1,_)=WORDS[a['words_g'][-1]],WORDS[b['words_g'][0]]
+    return s1!=s0 or a1<a0
+def _audit_quotations(an,out):
+    """QURAN QUOTED INSIDE SPEECH (Round 28; the owner's decision on the taraweeh supplications: verses that are strictly Quranic quotations stay captioned, but the consumer can tell them from a recitation and hide them).
+    A BLOCK of verse captions (captions no more than QUOTE_JOIN_S apart with hardly any uncaptioned sound between them) that has at least QUOTE_SPEECH_S s of voiced sound that no caption explains within QUOTE_FLANK_S s on BOTH sides
+    stands inside speech.  It is marked when it is a quotation by its SHAPE: either ONE chain of text-consecutive verses of at most QUOTE_MAX_S s, or several chains (the text jumps to another surah or back between them) of at most
+    QUOTE_BLOCK_S s in all.  A long continuous recitation between two talks is a recitation and is never marked.  The segments get `quoted: true` and one summary warning `quoted_in_speech` lists the blocks.  Nothing is added, removed
+    or moved; a block with speech on one side only (a recitation that ends with a prayer) is not marked.  The test is about the context and the order of the text, not about words: no list of supplications."""
+    vf=an.get('vf')
+    if vf is None: return []
+    verse=sorted([d for d in out if d.get('type')=='verse' and d.get('words')],key=lambda d:d['words'][0][0])
+    if not verse: return []
+    units=vf.units(0.25); caps=sorted((d['words'][0][0],d['words'][-1][1]) for d in out if d.get('words')); dur=an.get('dur',0.0)
+    def free(t0,t1):          # voiced seconds in [t0,t1] that no caption covers
+        v=0.0
+        for a,b in units:
+            a2,b2=max(a,t0),min(b,t1)
+            if b2>a2: v+=max(0.0,(b2-a2)-sum(max(0.0,min(b2,y)-max(a2,x)) for x,y in caps))
+        return v
+    for d in verse:
+        g0=VERSE_START[(d['surah'],d['ayah'])]+d['word_range'][0]-1; g1=VERSE_START[(d['surah'],d['ayah'])]+d['word_range'][1]-1
+        if d.get('continues'):
+            last=d['continues'][-1] if isinstance(d['continues'],list) and d['continues'] and isinstance(d['continues'][-1],dict) else None
+            if last: g1=VERSE_START[(last['surah'],last['ayah'])]+last['word_range'][1]-1
+        d['words_g']=(g0,g1)
+    blocks=[[verse[0]]]
+    for d in verse[1:]:
+        t0,t1=blocks[-1][-1]['words'][-1][1],d['words'][0][0]
+        if (t1-t0<=QUOTE_JOIN_S and free(t0,t1)<QUOTE_JOIN_FREE_S) or (t1-t0<=QUOTE_HOLE_S and not _text_jump(blocks[-1][-1],d)): blocks[-1].append(d)
+        else: blocks.append([d])
+    rows=[]
+    for bl in blocks:
+        a,b=bl[0]['words'][0][0],bl[-1]['words'][-1][1]
+        if b-a>QUOTE_BLOCK_S: continue
+        jumps=sum(1 for x,y in zip(bl,bl[1:]) if _text_jump(x,y))
+        if b-a>QUOTE_MAX_S and jumps==0: continue          # one long chain: a recitation
+        before=free(max(0.0,a-QUOTE_FLANK_S),a); after=free(b,min(dur,b+QUOTE_FLANK_S)) if dur else free(b,b+QUOTE_FLANK_S)
+        if before>=QUOTE_SPEECH_S and after>=QUOTE_SPEECH_S: rows.append((a,b,bl))
+    for d in verse: d.pop('words_g',None)
+    if not rows: return []
+    for _,_,bl in rows:
+        for d in bl: d['quoted']=True
+    n=sum(len(bl) for _,_,bl in rows)
+    return [dict(code='quoted_in_speech',message=f'{n} caption(s) in {len(rows)} block(s) are Quran quoted inside speech or a supplication (voiced sound that no caption explains lies on both sides): they carry `quoted: true`, a consumer that shows continuous recitation only may hide them',
+        ranges=[[r2(a),r2(b)] for a,b,_ in rows])]
 def _audit_inferred(an,out):
     """WORDS THAT NO ACOUSTIC MODEL HEARD.  Pass L puts back a word that the text and the sound's room demand (a hole between two captioned words of one verse, the rest of a verse that stops, the start of a verse that opens late)
     even when the ears say nothing there (a cough, a pop, reverb): the structure is the evidence.  Each run of such words that is still on screen is a warning `words_inferred` {surah, ayah, words, from_s, to_s}: the words are
@@ -387,7 +442,7 @@ def build(k,an,ranges,duration=None,video_name=None,translations=None,sentences=
     summary=dict(duration=r2(dur),recitation_seconds=r2(tot),recitation_percent=r2(100*tot/dur) if dur else 0,
         segments=len(out),surahs=surahs,verses=verses,repeated_segments=sum(1 for d in out if d.get('repeat')),
         has_basmala=any(d['type']=='basmala' for d in out),has_istiadha=any(d['type']=='istiadha' for d in out))
-    summary.update(_audit_sound(an,out)); summary['warnings']=summary.get('warnings',[])+_audit_continuity(an,out)+_audit_inferred(an,out)+_audit_skipped(an,out)
+    summary.update(_audit_sound(an,out)); summary['warnings']=summary.get('warnings',[])+_audit_continuity(an,out)+_audit_inferred(an,out)+_audit_skipped(an,out)+_audit_quotations(an,out)
     if an.get('ear3_skipped'): summary['warnings'].append(dict(code='third_ear_skipped_low_memory',message='the optional third acoustic model was not loaded for lack of free memory: on a noisy recording a few words may be missing that a run with more memory would show'))
     J=dict(schema='quran-translation-timeline/1',input=dict(file=video_name or k,duration=r2(dur)),translation=TRN.get(tids[0]).meta(),summary=summary,segments=out)
     if len(tids)>1: J['translations']=[TRN.get(t_).meta() for t_ in tids]

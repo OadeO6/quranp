@@ -3004,6 +3004,40 @@ def drop_under_openers(words,diag,short=0.15,inside=0.6,long_=0.4):
             d=w['end']-w['start']; ov=min(w['end'],o['end'])-max(w['start'],o['start'])
             if d>0 and ov>=0.6*d: drop.add(id(w)); diag.append(dict(p='inside-word',unit=(round(w['start'],2),round(w['end'],2)),added=[],removed=[WORDS[w['g']][:3]],whisper='',opener=list(WORDS[o['g']][:3])))
     return [w for w in out if id(w) not in drop] if drop else out
+_N_REAL=next(g for g in range(len(WORDS)) if WORDS[g][0]<=0)          # the formula words are the last entries of WORDS
+FV_GAP=1.5          # a formula inside a verse starts within this many seconds of the verse's last word before it
+def pass_formula_in_verse(words,diag):
+    """A FORMULA THAT IS THE NEXT WORDS OF THE VERSE (Round 28).  Two verses contain the words of a formula: 27:30 ends 'wa-innahu BISMI LLAHI R-RAHMANI R-RAHIM' (the basmala) and 16:98 says 'fa-sta'idh BILLAHI MIN ASH-SHAYTANI R-RAJIM'
+    (the end of the isti'adha).  The formula detector masks the sound as a formula and the passes that complete a verse lay the verse's own words over the same sound, so the captions interleave 'basmala' and 'verse' pieces
+    (27:30 words 5-8 cut by two 'In the name of Allah ...' captions under 1:1).  The text decides, as everywhere in the story of a recitation: a formula that starts right after the last word of a verse (<= FV_GAP s) whose NEXT words
+    are, letter for letter, the formula's words is those words of the verse - going on from the word before costs nothing, a verse left in its middle for a formula that then continues the verse is a story no reciter tells.
+    The formula goes; the verse's words stand where they are (a word nothing laid yet is laid on the formula's own time)."""
+    import fuzzy as FZ
+    forms=sorted([w for w in words if WORDS[w['g']][0]<=0],key=lambda w:w['start'])
+    if not forms: return words
+    real=sorted([w for w in words if WORDS[w['g']][0]>0],key=lambda w:w['start'])
+    U=lambda g: Q[str(WORDS[g][0])]['verses'][WORDS[g][1]-1]['words'][WORDS[g][2]-1]['u']
+    L=lambda t: [int(x) for x in FZ.letters_of_text([t])]
+    groups=[]
+    for f in forms:
+        if groups and WORDS[f['g']][0]==WORDS[groups[-1][-1]['g']][0] and f['g']==groups[-1][-1]['g']+1: groups[-1].append(f)
+        else: groups.append([f])
+    gone=set(); add=[]
+    for gr in groups:
+        name='istiadha' if WORDS[gr[0]['g']][0]==-1 else 'basmala'; i0=WORDS[gr[0]['g']][2]-1; n=len(gr)
+        before=[w for w in real if w['end']<=gr[0]['start']+0.35]
+        if not before: continue
+        p=before[-1]
+        if gr[0]['start']-p['end']>FV_GAP: continue
+        c0=p['g']+1
+        if c0+n>_N_REAL or any(WORDS[c0+j][0]<=0 or WORDS[c0+j][:2]!=WORDS[p['g']][:2] for j in range(n)): continue
+        if not all(L(U(c0+j))==L(FORMULA_TEXT[name][i0+j]) for j in range(n)): continue
+        for j,f in enumerate(gr):
+            gone.add(id(f)); g=c0+j
+            if not any(w['g']==g and min(w['end'],f['end'])-max(w['start'],f['start'])>=0.5*min(w['end']-w['start'],f['end']-f['start']) for w in real): add.append(dict(g=g,start=f['start'],end=f['end'],src='FV'))
+        diag.append(dict(p='FV',unit=[round(gr[0]['start'],2),round(gr[-1]['end'],2)],added=[('verse words',[tuple(WORDS[c0+j][:3]) for j in range(n)])],removed=[(name,n)],whisper='',z=0.0))
+    if not gone: return words
+    return sorted([w for w in words if id(w) not in gone]+add,key=lambda w:w['start'])
 def _tail(an,words,diag,TR,T,lp=None,late=None,src=None):
     words=clamp_pauses(words,an['vf']); T('clamp',words)        # invariant must also hold for words added by the passes (interpolated/probed)
     if lp is not None:
@@ -3015,6 +3049,7 @@ def _tail(an,words,diag,TR,T,lp=None,late=None,src=None):
         if late is not None: words=_safe_pass('Ls',lambda: late(words),words,diag); T('Ls',words)          # the words the text and the sound's room demand although no ear hears them: AFTER the last pass that removes words (pass Z can dissolve the chain a fill would stand on: 1:1:1 in front of a basmala word that Z then left alone) and after the twin phrases are settled
         words=_safe_pass('skip',lambda: pass_skip(an,words,diag),words,diag); T('skip',words)          # last: the words a reciter left out inside a flow are shown (and reported), no pass removes them again
         if src is not None: words=_safe_pass('readers',lambda: pass_readers(an,words,diag,src[0],src[1]),words,diag); T('readers',words)          # what only the other readers hear
+        words=_safe_pass('FV',lambda: pass_formula_in_verse(words,diag),words,diag); T('FV',words)          # a formula whose words are the verse's next words (27:30:5-8, 16:98:5-8): the verse's
         words=_safe_pass('inside-word',lambda: drop_under_openers(words,diag),words,diag); T('inside-word',words)
         words=_safe_pass('surah-open',lambda: drop_unannounced_surah(an.get('lpraw',lp),words,diag),words,diag); T('surah-open',words)          # (a text rule, after every pass that adds)
     if TR is not None: an['trace']=TR

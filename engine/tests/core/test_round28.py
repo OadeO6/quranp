@@ -1,0 +1,93 @@
+"""tests/test_round28.py - the system-level fixes of Round 28 (the tester's note 12), on synthetic input, no model loaded.
+  1. narrative: a breath of 0.72 s inside a phrase does not cut it in two (13:7:1-3 | 13:7:4 and 13:27:8 after a 3-word skip: the four words are 13:27:1-4); a 3-word skip inside one verse costs less than a jump into another verse
+  2. a formula that is the next words of the verse (27:30:5-8 = the basmala, 16:98:5-8 = the end of the isti'adha) is dropped, the verse's words stand; a real formula after another verse stays
+  4. quotations inside speech (the owner's decision on the taraweeh supplications): a short stretch of verse captions with voiced sound that no caption explains on BOTH sides is flagged `quoted`, nothing else changes
+usage: python tests/test_round28.py"""
+import sys,os,warnings; warnings.filterwarnings('ignore')
+ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0,ROOT+'/tools'); sys.path.insert(0,ROOT)
+os.environ.setdefault('QURAN_FORCE_UNVERIFIED','1')
+import narrative as NA,repair as RP,complete as CP
+from qtext import VERSE_START,WORDS
+bad=[]
+def check(name,ok,info=''):
+    print(('PASS ' if ok else 'FAIL ')+name+(('  '+str(info)) if info and not ok else ''))
+    if not ok: bad.append(name)
+G=lambda s,a,w: VERSE_START[(s,a)]+w-1
+def W(s,a,w,t0,t1,src='q'): return dict(g=G(s,a,w),start=t0,end=t1,src=src)
+lab=lambda w: tuple(WORDS[w['g']][:3])
+# ---- 1. narrative
+tail=[W(13,27,k,288.0+0.8*(k-10),288.7+0.8*(k-10)) for k in range(10,16)]
+words=[W(13,7,1,269.48,270.84),W(13,7,2,271.0,272.88),W(13,7,3,273.2,274.08),W(13,7,4,274.8,275.88),W(13,27,8,280.08,280.78),W(13,27,9,280.9,282.06)]+tail
+out,moved=NA.place(words)
+check('narrative: the breath inside the phrase does not cut it: 13:7:1-4 is ONE run and is placed as 13:27:1-4 (3 words skipped, the verse goes on)',[lab(w) for w in out[:4]]==[(13,27,1),(13,27,2),(13,27,3),(13,27,4)] and len(NA.runs_of(words)[0])==4,[lab(w) for w in out[:5]])
+check('narrative: the words after the skip stay',[lab(w) for w in out[4:6]]==[(13,27,8),(13,27,9)])
+check('narrative: a skip of 3 words inside a verse costs less than a jump into another verse, 6 words still do, 7 do not',NA.seam(G(13,27,4),G(13,27,8))==4.0 and NA.seam(G(13,27,4),G(13,27,11))<NA.seam(G(13,7,4),G(13,27,8)) and NA.seam(G(13,27,4),G(13,27,12))==NA.seam(G(13,7,4),G(13,27,8)),(NA.seam(G(13,27,4),G(13,27,8)),NA.seam(G(13,27,4),G(13,27,11)),NA.seam(G(13,27,4),G(13,27,12)),NA.seam(G(13,7,4),G(13,27,8))))
+o2,m2=NA.place(words[:6])
+check('narrative: with nothing after the skip the cheaper story is still the one that goes on inside one verse (a 2-word run can only move a word or two, so the 4-word run moves)',[lab(w) for w in o2[:6]]==[(13,27,1),(13,27,2),(13,27,3),(13,27,4),(13,27,8),(13,27,9)],[lab(w) for w in o2])
+fr=[W(13,7,1,10.0,10.8),W(13,7,2,10.9,11.6),W(13,7,3,11.7,12.5),W(13,7,4,19.0,19.6)]
+check('narrative: a pause longer than RUN_GAP_S still ends a run',[len(r) for r in NA.runs_of(fr)]==[3,1])
+# ---- 2. formula inside a verse
+def fw(name,i,t0,t1): return dict(g={'basmala':77434,'istiadha':77429}[name]+i,start=t0,end=t1,src='basmala')
+ws=[W(27,30,1,25.06,26.06),W(27,30,2,26.36,26.96),W(27,30,3,27.06,28.20),W(27,30,4,28.32,29.48)]+[fw('basmala',i,29.8+1.1*i,30.7+1.1*i) for i in range(4)]+[W(27,31,1,35.64,36.18)]
+d=[]; r=RP.pass_formula_in_verse([dict(w) for w in ws],d)
+check('formula in verse: the basmala after 27:30:4 becomes 27:30:5-8 on its own time',[lab(w) for w in r]==[(27,30,k) for k in range(1,9)]+[(27,31,1)] and abs(r[4]['start']-29.8)<1e-6 and d and d[0]['p']=='FV',[lab(w) for w in r])
+ws2=ws[:4]+[W(27,30,5,29.8,30.2,'L'),W(27,30,6,30.2,31.4,'L'),W(27,30,7,31.4,32.8,'L'),W(27,30,8,32.8,34.38,'L')]+ws[4:]
+r2=RP.pass_formula_in_verse([dict(w) for w in ws2],[])
+check('formula in verse: when the verse words are already laid, only the formula goes (no duplicates)',[lab(w) for w in r2]==[(27,30,k) for k in range(1,9)]+[(27,31,1)] and len(r2)==9,[lab(w) for w in r2])
+ws3=[W(36,1,1,5.0,6.0),W(36,1,2,6.1,7.0)]+[fw('basmala',i,8.0+1.0*i,8.9+1.0*i) for i in range(4)]+[W(36,2,1,13.0,13.6)]
+r3=RP.pass_formula_in_verse([dict(w) for w in ws3],[])
+check('formula in verse: a basmala after another verse (whose next words are not the basmala) stays',len(r3)==len(ws3) and sum(1 for w in r3 if WORDS[w['g']][0]==0)==4)
+ws4=[W(27,30,1,25.06,26.06),W(27,30,2,26.36,26.96),W(27,30,3,27.06,28.20),W(27,30,4,28.32,29.48)]+[fw('basmala',i,45.0+1.1*i,45.9+1.1*i) for i in range(4)]
+check('formula in verse: a basmala far (> 1.5 s) after 27:30:4 is a real basmala and stays',sum(1 for w in RP.pass_formula_in_verse([dict(w) for w in ws4],[]) if WORDS[w['g']][0]==0)==4)
+ist=[W(16,98,1,1.0,1.6),W(16,98,2,1.7,2.4),W(16,98,3,2.5,3.2),W(16,98,4,3.3,4.3)]+[fw('istiadha',i,4.5+0.9*(i-1),5.3+0.9*(i-1)) for i in range(1,5)]
+r5=RP.pass_formula_in_verse([dict(w) for w in ist],[])
+check('formula in verse: the end of the isti\'adha after 16:98:4 is 16:98:5-8',[lab(w) for w in r5]==[(16,98,k) for k in range(1,9)],[lab(w) for w in r5])
+# ---- 4. quotations inside speech
+import qjson2 as QJ
+class VF:
+    def __init__(s,units): s.u=units
+    def units(s,m): return s.u
+def seg(t0,t1,su=2,ay=201,w=(4,14),typ='verse'): return dict(type=typ,surah=su,ayah=ay,word_range=list(w),words=[[t0,t0+0.5],[t1-0.5,t1]])
+def run(units,segs,dur=400.0):
+    out=[dict(d) for d in segs]; w=QJ._audit_quotations(dict(vf=VF(units),dur=dur),out); return out,w
+o,w=run([(0,9.5),(10,16),(16.5,30)],[seg(10,16)])
+check('quotation: ONE short chain with speech on both sides is flagged, with one warning that lists it',o[0].get('quoted') is True and len(w)==1 and w[0]['code']=='quoted_in_speech' and w[0]['ranges']==[[10.0,16.0]],(o,w))
+o,w=run([(0,3.5),(10,16),(16.5,30)],[seg(10,16)])
+check('quotation: a hole of 3.5 s of voiced sound beside a chain is NOT speech (a recitation next to a hole the engine could not fill is never marked)',not o[0].get('quoted') and w==[])
+o,w=run([(10,16),(16.5,30)],[seg(10,16)])
+check('quotation: speech on ONE side only (a recitation that ends with a prayer) is not flagged',not o[0].get('quoted') and w==[])
+chain=[seg(10+10*i,19.8+10*i,su=3,ay=190+i,w=(1,10)) for i in range(7)]          # 70 s of consecutive verses of one surah between two talks
+o,w=run([(0,9.5),(10,80),(80.5,100)],chain)
+check('quotation: a long continuous recitation (70 s, verse after verse) between two talks is a recitation, never flagged',not any(d.get('quoted') for d in o) and w==[])
+prayer=[seg(10,21,2,201,(4,14)),seg(21.4,32,3,192,(1,7)),seg(32.3,45,3,193,(1,16)),seg(45.4,62,3,194,(1,14)),seg(62.4,100,2,286,(13,49))]          # the shape of the taraweeh closing prayer: 90 s, the text jumps to another surah and back
+o,w=run([(0,9.5),(10,100),(100.5,120)],prayer)
+check('quotation: several chains strung together (the text jumps to another surah and back) between speech: a quotation block of 90 s is flagged',all(d.get('quoted') for d in o) and len(w)==1 and w[0]['ranges']==[[10.0,100.0]],(o,w))
+o,w=run([(0,9.5),(10,100),(100.5,120)],prayer[:1]+prayer[3:4]+prayer[2:3])
+check('quotation: a skip FORWARD inside one surah is no jump (3:194 before 3:193 is, and is flagged only because the text goes back)',all(d.get('quoted') for d in o))
+fw=[seg(10,21,3,190,(1,10)),seg(21.4,32,3,192,(1,7)),seg(32.3,45,3,194,(1,16))]
+o,w=run([(0,9.5),(10,100),(100.5,120)],fw*0+[seg(10,40,3,190,(1,10)),seg(40.4,70,3,192,(1,7)),seg(70.4,100,3,194,(1,16))])
+check('quotation: verses skipped inside one surah (190, 192, 194) are one recitation: a 90 s block without a jump back is not flagged',not any(d.get('quoted') for d in o) and w==[])
+long_block=[seg(10+60*i,69+60*i,2,201+i%2*85,(1,9)) for i in range(5)]
+o,w=run([(0,9.5),(10,310),(310.5,330)],long_block)
+check('quotation: a block longer than 180 s is never flagged, jumps or not',not any(d.get('quoted') for d in o))
+o,w=run([(0,9.5),(10,13),(13.8,17),(17.5,30)],[seg(10,13,2,201,(4,6)),seg(13.8,17,2,201,(7,9))])
+check('quotation: two captions 0.8 s apart with no sound between are ONE block',all(d.get('quoted') for d in o) and len(w[0]['ranges'])==1,(o,w))
+o,w=run([(0,9.5),(10,13),(13.2,20),(20.2,23),(23.5,40)],[seg(10,13,2,201,(4,6)),seg(20.2,23,2,201,(7,9))])
+check('quotation: 7 s of voiced sound that no caption explains between two captions (more than a hole inside a chain) makes two blocks',all(d.get('quoted') for d in o) and len(w[0]['ranges'])==2,(o,w))
+o,w=run([(0,9.5),(10,16),(16.5,30)],[seg(10,16,typ='basmala')])
+check('quotation: a basmala caption is not a quotation',not o[0].get('quoted') and w==[])
+check('quotation: no voice-flow layer, no flag',QJ._audit_quotations(dict(dur=10.0),[seg(1,2)])==[])
+o,w=run([(0,9.5),(10,16),(16.5,30)],[seg(10,16)]); b=seg(10,16)
+check('quotation: nothing but the flag is added to a segment (the helper keys are removed)',{k:v for k,v in o[0].items() if k!='quoted'}==b,o[0])
+# a hole INSIDE a chain (the repeat folded into one caption: 3.6 s between 2:286:44-45 and 2:286:44-49) does not split the block; it is judged as one
+holey=[seg(10,21,2,201,(4,14)),seg(21.4,32,3,192,(1,7)),seg(32.4,66,2,286,(13,45)),seg(69.6,78,2,286,(44,49))]
+o,w=run([(0,9.5),(10,78),(78.5,100)],holey)
+check('quotation: a 3.6 s hole between two captions that go on in the text does not split the block: the whole block is flagged',all(d.get('quoted') for d in o) and len(w[0]['ranges'])==1 and w[0]['ranges'][0]==[10.0,78.0],(o,w))
+holey_rec=[seg(10,40,3,190,(1,10)),seg(43.6,70,3,190,(11,20)),seg(73.6,100,3,191,(1,12))]          # a RECITATION (the text goes on) with two holes of 3.6 s, 90 s, between talks
+o,w=run([(0,9.5),(10,100),(100.5,120)],holey_rec)
+check('quotation: a long recitation with holes in it is ONE long chain between two talks: never flagged',not any(d.get('quoted') for d in o) and w==[])
+o,w=run([(0,9.5),(10,16),(21,27),(27.5,40)],[seg(10,16,2,201,(4,8)),seg(21,27,2,201,(9,14))])
+check('quotation: a hole of 5 s between captions that continue each other joins them (one 17 s block between speech)',all(d.get('quoted') for d in o) and len(w[0]['ranges'])==1,(o,w))
+o,w=run([(0,9.5),(10,45)],[seg(10,16,2,201,(4,8)),seg(22.5,28.5,3,5,(1,6))],dur=60.0)
+check('quotation: a hole before a JUMP to another surah is no hole inside a chain: two blocks',len(w)==1 and len(w[0]['ranges'])==2 and all(d.get('quoted') for d in o),(o,w))
+print('\n%d check(s) failed: %s'%(len(bad),bad) if bad else '\nall passed'); sys.exit(1 if bad else 0)
