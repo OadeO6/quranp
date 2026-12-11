@@ -28,20 +28,31 @@ fr=[W(13,7,1,10.0,10.8),W(13,7,2,10.9,11.6),W(13,7,3,11.7,12.5),W(13,7,4,19.0,19
 check('narrative: a pause longer than RUN_GAP_S still ends a run',[len(r) for r in NA.runs_of(fr)]==[3,1])
 # ---- 2. formula inside a verse
 def fw(name,i,t0,t1): return dict(g={'basmala':77434,'istiadha':77429}[name]+i,start=t0,end=t1,src='basmala')
-ws=[W(27,30,1,25.06,26.06),W(27,30,2,26.36,26.96),W(27,30,3,27.06,28.20),W(27,30,4,28.32,29.48)]+[fw('basmala',i,29.8+1.1*i,30.7+1.1*i) for i in range(4)]+[W(27,31,1,35.64,36.18)]
+head=[W(27,30,1,25.06,26.06),W(27,30,2,26.36,26.96),W(27,30,3,27.06,28.20),W(27,30,4,28.32,29.48)]
+ws=head+[fw('basmala',i,29.8+1.1*i,30.7+1.1*i) for i in range(4)]+[W(27,31,1,35.64,36.18)]
 d=[]; r=RP.pass_formula_in_verse([dict(w) for w in ws],d)
 check('formula in verse: the basmala after 27:30:4 becomes 27:30:5-8 on its own time',[lab(w) for w in r]==[(27,30,k) for k in range(1,9)]+[(27,31,1)] and abs(r[4]['start']-29.8)<1e-6 and d and d[0]['p']=='FV',[lab(w) for w in r])
-ws2=ws[:4]+[W(27,30,5,29.8,30.2,'L'),W(27,30,6,30.2,31.4,'L'),W(27,30,7,31.4,32.8,'L'),W(27,30,8,32.8,34.38,'L')]+ws[4:]
+ws2=head+[W(27,30,5,29.8,30.2,'L'),W(27,30,6,30.2,31.4,'L'),W(27,30,7,31.4,32.8,'L'),W(27,30,8,32.8,34.38,'L')]+[fw('basmala',i,29.8+1.1*i,30.7+1.1*i) for i in range(4)]+[W(27,31,1,35.64,36.18)]
 r2=RP.pass_formula_in_verse([dict(w) for w in ws2],[])
-check('formula in verse: when the verse words are already laid, only the formula goes (no duplicates)',[lab(w) for w in r2]==[(27,30,k) for k in range(1,9)]+[(27,31,1)] and len(r2)==9,[lab(w) for w in r2])
+check('formula in verse: when the verse words are already laid, only the formula goes (no duplicates)',[lab(w) for w in r2]==[(27,30,k) for k in range(1,9)]+[(27,31,1)],[lab(w) for w in r2])
+ws2b=head+[W(27,30,5,30.3,31.4)]+[fw('basmala',0,31.0,31.6),fw('basmala',1,31.7,32.4)]+[W(27,30,7,32.9,33.5),fw('basmala',3,34.0,35.0)]+[W(27,31,1,40.0,40.6)]
+r2b=RP.pass_formula_in_verse([dict(w) for w in ws2b],[])
+check('formula in verse (reverb: the verse word 5 AND the formula words 1-2 stand, word 6 and 8 are missing): the formula goes, 27:30:1-8 each once',sorted(lab(w) for w in r2b if WORDS[w['g']][0]==27)[:8]==[(27,30,k) for k in range(1,9)] and not any(WORDS[w['g']][0]<=0 for w in r2b) and sum(1 for w in r2b if lab(w)==(27,30,5))==1,[lab(w) for w in r2b])
 ws3=[W(36,1,1,5.0,6.0),W(36,1,2,6.1,7.0)]+[fw('basmala',i,8.0+1.0*i,8.9+1.0*i) for i in range(4)]+[W(36,2,1,13.0,13.6)]
 r3=RP.pass_formula_in_verse([dict(w) for w in ws3],[])
-check('formula in verse: a basmala after another verse (whose next words are not the basmala) stays',len(r3)==len(ws3) and sum(1 for w in r3 if WORDS[w['g']][0]==0)==4)
-ws4=[W(27,30,1,25.06,26.06),W(27,30,2,26.36,26.96),W(27,30,3,27.06,28.20),W(27,30,4,28.32,29.48)]+[fw('basmala',i,45.0+1.1*i,45.9+1.1*i) for i in range(4)]
-check('formula in verse: a basmala far (> 1.5 s) after 27:30:4 is a real basmala and stays',sum(1 for w in RP.pass_formula_in_verse([dict(w) for w in ws4],[]) if WORDS[w['g']][0]==0)==4)
+check('formula in verse: a basmala after another verse (no head of 27:30 before it) stays',len(r3)==len(ws3) and sum(1 for w in r3 if WORDS[w['g']][0]==0)==4)
+ws4=head+[fw('basmala',i,45.0+1.1*i,45.9+1.1*i) for i in range(4)]
+check('formula in verse: a basmala far (> 8 s) after 27:30:4 is a real basmala and stays',sum(1 for w in RP.pass_formula_in_verse([dict(w) for w in ws4],[]) if WORDS[w['g']][0]==0)==4)
+check('formula in verse: ONE word of the head is no head (a clipped start), the basmala stays',sum(1 for w in RP.pass_formula_in_verse([dict(w) for w in [head[3]]+ws[4:8]],[]) if WORDS[w['g']][0]==0)==4)
 ist=[W(16,98,1,1.0,1.6),W(16,98,2,1.7,2.4),W(16,98,3,2.5,3.2),W(16,98,4,3.3,4.3)]+[fw('istiadha',i,4.5+0.9*(i-1),5.3+0.9*(i-1)) for i in range(1,5)]
 r5=RP.pass_formula_in_verse([dict(w) for w in ist],[])
 check('formula in verse: the end of the isti\'adha after 16:98:4 is 16:98:5-8',[lab(w) for w in r5]==[(16,98,k) for k in range(1,9)],[lab(w) for w in r5])
+ist2=[W(16,98,1,1.0,1.6),W(16,98,2,1.7,2.4),W(16,98,3,2.5,3.2),W(16,98,4,3.3,4.3)]+[fw('istiadha',i,4.5+0.7*i,5.1+0.7*i) for i in range(0,5)]
+r6=RP.pass_formula_in_verse([dict(w) for w in ist2],[])
+check('formula in verse: a full isti\'adha (a\'udhu ...) after 16:98:4: its words 2-5 are the verse, its first word stays',sum(1 for w in r6 if WORDS[w['g']][0]==-1)==1 and [lab(w) for w in r6 if WORDS[w['g']][0]==16]==[(16,98,k) for k in range(1,9)],[lab(w) for w in r6])
+ist3=[W(16,98,1,49.76,50.32),W(16,98,2,50.52,51.16),W(16,98,3,51.28,52.32),W(16,98,4,52.48,55.28)]+[fw('istiadha',0,52.48,53.38),fw('istiadha',1,53.44,54.24),fw('istiadha',2,54.36,54.64),fw('istiadha',3,54.68,55.82),W(16,98,8,55.88,58.78)]
+r7=RP.pass_formula_in_verse([dict(w) for w in ist3],[])
+check('formula in verse: verse word 4 stretched over the whole formula: 16:98:1-8, word 4 ends where word 5 begins, the lone a\'udhu on it goes',[lab(w) for w in sorted(r7,key=lambda w:w['start'])]==[(16,98,k) for k in range(1,9)] and not any(WORDS[w['g']][0]<=0 for w in r7) and abs([w for w in r7 if lab(w)==(16,98,4)][0]['end']-53.44)<1e-6,[(lab(w),w['start'],w['end']) for w in r7])
 # ---- 4. quotations inside speech
 import qjson2 as QJ
 class VF:

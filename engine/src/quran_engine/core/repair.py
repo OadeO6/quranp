@@ -3004,38 +3004,34 @@ def drop_under_openers(words,diag,short=0.15,inside=0.6,long_=0.4):
             d=w['end']-w['start']; ov=min(w['end'],o['end'])-max(w['start'],o['start'])
             if d>0 and ov>=0.6*d: drop.add(id(w)); diag.append(dict(p='inside-word',unit=(round(w['start'],2),round(w['end'],2)),added=[],removed=[WORDS[w['g']][:3]],whisper='',opener=list(WORDS[o['g']][:3])))
     return [w for w in out if id(w) not in drop] if drop else out
-_N_REAL=next(g for g in range(len(WORDS)) if WORDS[g][0]<=0)          # the formula words are the last entries of WORDS
-FV_GAP=1.5          # a formula inside a verse starts within this many seconds of the verse's last word before it
+FV_PLACES={(27,30):('basmala',0,5),(16,98):('istiadha',1,5)}          # verse -> (formula, index of the formula word that is the verse's word w0, w0): the only two places of the text whose words spell a formula
+FV_WINDOW=8.0          # the formula words that lie within this many seconds after the verse's head words are the verse's
 def pass_formula_in_verse(words,diag):
-    """A FORMULA THAT IS THE NEXT WORDS OF THE VERSE (Round 28).  Two verses contain the words of a formula: 27:30 ends 'wa-innahu BISMI LLAHI R-RAHMANI R-RAHIM' (the basmala) and 16:98 says 'fa-sta'idh BILLAHI MIN ASH-SHAYTANI R-RAJIM'
-    (the end of the isti'adha).  The formula detector masks the sound as a formula and the passes that complete a verse lay the verse's own words over the same sound, so the captions interleave 'basmala' and 'verse' pieces
-    (27:30 words 5-8 cut by two 'In the name of Allah ...' captions under 1:1).  The text decides, as everywhere in the story of a recitation: a formula that starts right after the last word of a verse (<= FV_GAP s) whose NEXT words
-    are, letter for letter, the formula's words is those words of the verse - going on from the word before costs nothing, a verse left in its middle for a formula that then continues the verse is a story no reciter tells.
-    The formula goes; the verse's words stand where they are (a word nothing laid yet is laid on the formula's own time)."""
-    import fuzzy as FZ
-    forms=sorted([w for w in words if WORDS[w['g']][0]<=0],key=lambda w:w['start'])
+    """A FORMULA THAT IS THE NEXT WORDS OF THE VERSE (Round 28).  Two verses contain the words of a formula: 27:30 ends 'wa-innahu BISMI LLAHI R-RAHMANI R-RAHIM' (the basmala: its words 5-8) and 16:98 'fa-sta'idh BILLAHI MIN
+    ASH-SHAYTANI R-RAJIM' (the end of the isti'adha: its words 5-8 are the formula's words 2-5).  The formula detector masks the sound as a formula and the passes that complete a verse lay the verse's own words over the same
+    sound, so the captions interleave 'basmala' and 'verse' pieces (27:30 cut by 'In the name of Allah ...' captions under 1:1), and in a reverberant room the formula's words and the verse's own word 5 stand twice.  The text
+    decides: when at least two of the verse's first four words are there, the formula words that lie within FV_WINDOW s after them ARE the verse's words 5-8 (formula word k = verse word 5+k, letter for letter): the formula
+    words go, and a verse word that nothing holds yet is laid on its formula word's time.  A real basmala before a surah (no head of 27:30 before it) is never touched."""
+    forms=[w for w in words if WORDS[w['g']][0]<=0]
     if not forms: return words
-    real=sorted([w for w in words if WORDS[w['g']][0]>0],key=lambda w:w['start'])
-    U=lambda g: Q[str(WORDS[g][0])]['verses'][WORDS[g][1]-1]['words'][WORDS[g][2]-1]['u']
-    L=lambda t: [int(x) for x in FZ.letters_of_text([t])]
-    groups=[]
-    for f in forms:
-        if groups and WORDS[f['g']][0]==WORDS[groups[-1][-1]['g']][0] and f['g']==groups[-1][-1]['g']+1: groups[-1].append(f)
-        else: groups.append([f])
-    gone=set(); add=[]
-    for gr in groups:
-        name='istiadha' if WORDS[gr[0]['g']][0]==-1 else 'basmala'; i0=WORDS[gr[0]['g']][2]-1; n=len(gr)
-        before=[w for w in real if w['end']<=gr[0]['start']+0.35]
-        if not before: continue
-        p=before[-1]
-        if gr[0]['start']-p['end']>FV_GAP: continue
-        c0=p['g']+1
-        if c0+n>_N_REAL or any(WORDS[c0+j][0]<=0 or WORDS[c0+j][:2]!=WORDS[p['g']][:2] for j in range(n)): continue
-        if not all(L(U(c0+j))==L(FORMULA_TEXT[name][i0+j]) for j in range(n)): continue
-        for j,f in enumerate(gr):
-            gone.add(id(f)); g=c0+j
-            if not any(w['g']==g and min(w['end'],f['end'])-max(w['start'],f['start'])>=0.5*min(w['end']-w['start'],f['end']-f['start']) for w in real): add.append(dict(g=g,start=f['start'],end=f['end'],src='FV'))
-        diag.append(dict(p='FV',unit=[round(gr[0]['start'],2),round(gr[-1]['end'],2)],added=[('verse words',[tuple(WORDS[c0+j][:3]) for j in range(n)])],removed=[(name,n)],whisper='',z=0.0))
+    real=[w for w in words if WORDS[w['g']][0]>0]; gone=set(); add=[]
+    for (s,a),(name,i0,w0) in FV_PLACES.items():
+        head=[w for w in real if WORDS[w['g']][0]==s and WORDS[w['g']][1]==a and WORDS[w['g']][2]<w0]
+        if len(head)<2: continue
+        last=max(head,key=lambda w:w['start']); nfw=len(FORMULA_TEXT[name])-i0; vg=VERSE_START[(s,a)]+w0-1; hit=[]          # (the START of the last head word: the detector's words may begin while that word is still stretched over their sound)
+        mine=[f for f in sorted(forms,key=lambda f:f['start']) if (WORDS[f['g']][0]==0)==(name=='basmala')]
+        for f in mine:
+            k=WORDS[f['g']][2]-1-i0
+            if not (0<=k<nfw and last['start']+0.2<=f['start']<=last['end']+FV_WINDOW): continue
+            gone.add(id(f)); hit.append(f)
+            if not any(w['g']==vg+k and f['start']-1.0<=w['start']<=f['end']+1.0 for w in real+add): add.append(dict(g=vg+k,start=f['start'],end=f['end'],src='FV'))
+        if hit:
+            for f in mine:          # a formula word before the verse's part (the isti'adha's 'a'udhu') that lies ON a head word is that word heard twice
+                if WORDS[f['g']][2]-1<i0 and any(min(w['end'],f['end'])-max(w['start'],f['start'])>=0.5*(f['end']-f['start']) for w in head): gone.add(id(f))
+            first=min(f['start'] for f in hit)
+            for w in head:          # a head word stretched over the verse words ends where they begin
+                if w['start']<first<w['end']: real.remove(w); gone.add(id(w)); n=dict(w,end=first); add.append(n); real.append(n)
+        if hit: diag.append(dict(p='FV',unit=[round(hit[0]['start'],2),round(hit[-1]['end'],2)],added=[('verse words',[tuple(WORDS[vg+k][:3]) for k in range(nfw)])],removed=[(name,len(hit))],whisper='',z=0.0))
     if not gone: return words
     return sorted([w for w in words if id(w) not in gone]+add,key=lambda w:w['start'])
 def _tail(an,words,diag,TR,T,lp=None,late=None,src=None):
