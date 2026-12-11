@@ -3004,6 +3004,56 @@ def drop_under_openers(words,diag,short=0.15,inside=0.6,long_=0.4):
             d=w['end']-w['start']; ov=min(w['end'],o['end'])-max(w['start'],o['start'])
             if d>0 and ov>=0.6*d: drop.add(id(w)); diag.append(dict(p='inside-word',unit=(round(w['start'],2),round(w['end'],2)),added=[],removed=[WORDS[w['g']][:3]],whisper='',opener=list(WORDS[o['g']][:3])))
     return [w for w in out if id(w) not in drop] if drop else out
+QW_Z=2.0          # a word of a quotation block whose own letters stand less than this many sd above random Quran text in its sound is not heard (census quotation blocks: 1 of 238 said words is below it, none of the 21 wrong ones)
+QW_OVERLAP_S=0.1  # words the passes place may overlap their neighbour by a few frames (pass G's 5:109:10 starts inside 5:109:9): still the next word
+QW_MIN=3          # a piece of a verse with fewer heard words than this left in a quotation block, and not a whole verse, is ordinary Arabic that shares words with the Qur'an
+def pass_quoted_words(an,lp,words,diag):
+    """EVERY WORD OF A QUOTATION IS HEARD (Round 29).  A quotation block (tools/quotes.py: verse text standing inside speech - a talk, a supplication) is no continuous recitation, so the passes that complete a verse by its
+    structure or by a reader's whole-phrase guess have no ground there.  The taraweeh's closing prayer showed it: the imam prays 'Allahumma kun li-ikhwanina ... fi l-masjidi l-aqsa' and a reader laid 17:1:6-11 ('min
+    al-masjidi l-harami ila l-masjidi l-aqsa', the Night Journey) on it - words 6-9 have z -0.3 / 0.9 / 1.5 / -0.8 in the sound, the said words 5.8 / 5.4; pass G laid 5:109:9-15 in 3 s over his own words (z <= 1 but two).
+    In a block: a run of 2 or more words whose letters the sound does not spell (z < QW_Z) goes.  The rest form PIECES of text (the next word of the text within QUOTE_HOLE_S s, across the engine's chains: a prayer
+    pauses inside a verse); a piece with fewer than QW_MIN heard words that is not a whole verse goes with its words - a phrase like 'al-masjid al-aqsa' in a prayer is ordinary Arabic.  A single weak word inside or at
+    the edge of a piece that stays, stays (the first word of a real quotation, 7:178:1 'man', z 1.92).  Nothing outside quotation blocks is touched."""
+    import quotes as QU,probe as PB
+    vf=an.get('vf')
+    if vf is None or lp is None: return words
+    real=sorted([w for w in words if WORDS[w['g']][0]>0],key=lambda w:w['start'])
+    if not real: return words
+    chains=[[real[0]]]
+    for w in real[1:]:
+        p=chains[-1][-1]
+        if w['g']==p['g']+1 and WORDS[w['g']][0]==WORDS[p['g']][0] and w['start']-p['end']<=QU.QUOTE_JOIN_S: chains[-1].append(w)
+        else: chains.append([w])
+    items=[dict(t0=c[0]['start'],t1=c[-1]['end'],g0=c[0]['g'],g1=c[-1]['g']) for c in chains]
+    bl=QU.blocks(items,vf.units(0.25),an.get('dur',0.0),covered=[(w['start'],w['end']) for w in words])
+    if not bl: return words
+    gone=set(); rows=[]
+    for _,_,ix in bl:
+        heard={}; keep=[]
+        for i in ix:
+            c=chains[i]
+            for w in c: heard[id(w)]=len(PB.word_letters(w['g']))<2 or float(PB.probe(lp,w['start'],w['end'],[w['g']],pad=0.05)['z'])>=QW_Z
+            j=0
+            while j<len(c):
+                k=j
+                while k<len(c) and not heard[id(c[k])]: k+=1
+                if k-j>=2:
+                    for w in c[j:k]: gone.add(id(w)); rows.append(('unheard',WORDS[w['g']][:3]))
+                keep+= [w for w in c[j:k] if k-j<2]
+                if k<len(c): keep.append(c[k])
+                j=k+1
+        pieces=[]
+        for w in sorted(keep,key=lambda w:(w['start'],w['g'])):
+            host=[pc for pc in pieces if pc[-1]['g']+1==w['g'] and WORDS[w['g']][0]==WORDS[pc[-1]['g']][0] and -QW_OVERLAP_S<=w['start']-pc[-1]['end']<=QU.QUOTE_HOLE_S]
+            if host: max(host,key=lambda pc:pc[-1]['end']).append(w)          # the piece that ended last goes on (two copies of a word: the nearer one)
+            else: pieces.append([w])
+        for pc in pieces:
+            s_,a_,w0=WORDS[pc[0]['g']]; whole=w0==1 and len(pc)==len(Q[str(s_)]['verses'][a_-1]['words']) and all(heard[id(w)] for w in pc)
+            if sum(1 for w in pc if heard[id(w)])<QW_MIN and not whole:
+                for w in pc: gone.add(id(w)); rows.append(('fragment',WORDS[w['g']][:3]))
+    if not gone: return words
+    diag.append(dict(p='QW',unit=[round(bl[0][0],2),round(bl[-1][1],2)],added=[],removed=[r[1] for r in rows],whisper='',z=0.0,why=[r[0] for r in rows]))
+    return [w for w in words if id(w) not in gone]
 FV_PLACES={(27,30):('basmala',0,5),(16,98):('istiadha',1,5)}          # verse -> (formula, index of the formula word that is the verse's word w0, w0): the only two places of the text whose words spell a formula
 FV_WINDOW=8.0          # the formula words that lie within this many seconds after the verse's head words are the verse's
 def pass_formula_in_verse(words,diag):
@@ -3045,6 +3095,7 @@ def _tail(an,words,diag,TR,T,lp=None,late=None,src=None):
         if late is not None: words=_safe_pass('Ls',lambda: late(words),words,diag); T('Ls',words)          # the words the text and the sound's room demand although no ear hears them: AFTER the last pass that removes words (pass Z can dissolve the chain a fill would stand on: 1:1:1 in front of a basmala word that Z then left alone) and after the twin phrases are settled
         words=_safe_pass('skip',lambda: pass_skip(an,words,diag),words,diag); T('skip',words)          # last: the words a reciter left out inside a flow are shown (and reported), no pass removes them again
         if src is not None: words=_safe_pass('readers',lambda: pass_readers(an,words,diag,src[0],src[1]),words,diag); T('readers',words)          # what only the other readers hear
+        words=_safe_pass('QW',lambda: pass_quoted_words(an,lp,words,diag),words,diag); T('QW',words)          # a quotation inside speech: every word must be heard (tools/quotes.py)
         words=_safe_pass('FV',lambda: pass_formula_in_verse(words,diag),words,diag); T('FV',words)          # a formula whose words are the verse's next words (27:30:5-8, 16:98:5-8): the verse's
         words=_safe_pass('inside-word',lambda: drop_under_openers(words,diag),words,diag); T('inside-word',words)
         words=_safe_pass('surah-open',lambda: drop_unannounced_surah(an.get('lpraw',lp),words,diag),words,diag); T('surah-open',words)          # (a text rule, after every pass that adds)

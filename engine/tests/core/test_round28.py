@@ -3,6 +3,7 @@
   2. a formula that is the next words of the verse (27:30:5-8 = the basmala, 16:98:5-8 = the end of the isti'adha) is dropped, the verse's words stand; a real formula after another verse stays
   3. repeat by example: next-verse words are not copied onto an instance that is followed by a restart; the template's own UNFINISHED next-verse words are its verse's last word held (96:6 x3 then 96:8)
   5. confidence (calibrated rule) and the review summary: a weak / short look-alike / too fast caption is `low` with its codes, a letter opener is never weak_sound, the review lists the warnings that ask for a check
+  6. a quotation block that opens a surah (the Fatiha of every rak'ah between two takbirs) is a recitation; inside a quotation block every word must be heard (17:1:6-9 laid over 'fi l-masjidi l-aqsa' go, and the 2 words left, 'al-masjid al-aqsa', are no quotation)
   4. quotations inside speech (the owner's decision on the taraweeh supplications): a short stretch of verse captions with voiced sound that no caption explains on BOTH sides is flagged `quoted`, nothing else changes
 usage: python tests/test_round28.py"""
 import sys,os,warnings; warnings.filterwarnings('ignore')
@@ -112,8 +113,12 @@ o,w=run([(0,9.5),(10,310),(310.5,330)],long_block)
 check('quotation: a block longer than 180 s is never flagged, jumps or not',not any(d.get('quoted') for d in o))
 o,w=run([(0,9.5),(10,13),(13.8,17),(17.5,30)],[seg(10,13,2,201,(4,6)),seg(13.8,17,2,201,(7,9))])
 check('quotation: two captions 0.8 s apart with no sound between are ONE block',all(d.get('quoted') for d in o) and len(w[0]['ranges'])==1,(o,w))
-o,w=run([(0,9.5),(10,13),(13.2,20),(20.2,23),(23.5,40)],[seg(10,13,2,201,(4,6)),seg(20.2,23,2,201,(7,9))])
+o,w=run([(0,9.5),(10,13),(13.2,20),(20.2,23),(23.5,40)],[seg(10,13,2,201,(4,6)),seg(20.2,23,3,8,(1,4))])
 check('quotation: 7 s of voiced sound that no caption explains between two captions (more than a hole inside a chain) makes two blocks',all(d.get('quoted') for d in o) and len(w[0]['ranges'])==2,(o,w))
+o,w=run([(0,9.5),(10,13),(13.2,20),(20.2,23),(23.5,40)],[seg(10,13,2,201,(4,6)),seg(20.2,23,2,201,(7,9))])
+check('quotation: ... also when the second goes on in the text (2:201:4-6, 7 s, 2:201:7-9): the text runs on ONE side of each block only',all(d.get('quoted') for d in o) and len(w[0]['ranges'])==2,(o,w))
+o,w=run([(0,9.5),(10,10.4),(10.5,30),(30.5,35),(35.5,60)],[seg(10,10.4,34,4,(8,8)),seg(30.5,35,34,5,(1,11))])
+check('quotation: a phantom word of the verse before (34:4:8) does not turn the quotation of 34:5 into a recitation',any(d.get('quoted') and d['ayah']==5 for d in o),(o,w))
 o,w=run([(0,9.5),(10,16),(16.5,30)],[seg(10,16,typ='basmala')])
 check('quotation: a basmala caption is not a quotation',not o[0].get('quoted') and w==[])
 check('quotation: no voice-flow layer, no flag',QJ._audit_quotations(dict(dur=10.0),[seg(1,2)])==[])
@@ -130,4 +135,56 @@ o,w=run([(0,9.5),(10,16),(21,27),(27.5,40)],[seg(10,16,2,201,(4,8)),seg(21,27,2,
 check('quotation: a hole of 5 s between captions that continue each other joins them (one 17 s block between speech)',all(d.get('quoted') for d in o) and len(w[0]['ranges'])==1,(o,w))
 o,w=run([(0,9.5),(10,45)],[seg(10,16,2,201,(4,8)),seg(22.5,28.5,3,5,(1,6))],dur=60.0)
 check('quotation: a hole before a JUMP to another surah is no hole inside a chain: two blocks',len(w)==1 and len(w[0]['ranges'])==2 and all(d.get('quoted') for d in o),(o,w))
+# ---- 6. the Fatiha between takbirs; every word of a quotation is heard
+import numpy as np, probe as PB, ctcdec as C
+o,w=run([(0,9.5),(10,40),(40.5,60)],[seg(10,13,1,2,(1,4)),seg(13.4,16,1,3,(1,2)),seg(16.4,40,1,7,(1,9))])
+check('quotation: a chain that OPENS a surah (the Fatiha from 1:2, between takbirs) is a recitation, never marked',not any(d.get('quoted') for d in o) and w==[],(o,w))
+o,w=run([(0,9.5),(10,40),(40.5,60)],[seg(10,25,36,12,(1,8)),seg(25.4,40,36,13,(1,6))])
+check('quotation: ... a short chain from the middle of a surah between speech still is one',all(d.get('quoted') for d in o))
+FR=0.02; V=len(C.VOCAB)
+def synth(spec,total):
+    n=int(total/FR); lp=np.full((n,V),np.log(1e-8),np.float32); lp[:,0]=np.log(0.98)
+    for a,b,g in spec:
+        Ls=[int(x) for x in PB.word_letters(g)]
+        for i,t_ in enumerate(Ls):
+            f=int((a+(b-a)*(i+0.5)/len(Ls))/FR); lp[f,:]=np.log(1e-8); lp[f,t_]=np.log(0.97)
+    return lp
+class VF2:
+    def __init__(s,u): s.u=u
+    def units(s,m): return s.u
+# a prayer: speech 0-20 s, 'al-masjid al-aqsa' said at 21-22.4 s, speech 23-40 s; the reader laid 17:1:6-11 over 20.0-22.4 s
+lay=[W(17,1,6,20.0,20.3),W(17,1,7,20.3,20.6),W(17,1,8,20.6,20.9),W(17,1,9,20.9,21.0),W(17,1,10,21.0,21.7),W(17,1,11,21.7,22.4)]
+lp=synth([(21.0,21.7,G(17,1,10)),(21.7,22.4,G(17,1,11))],45.0)
+an={'vf':VF2([(0,19.8),(20.0,22.4),(23.0,40.0)]),'dur':45.0}; d=[]
+r=RP.pass_quoted_words(an,lp,[dict(w) for w in lay],d)
+check('quoted words: 17:1:6-9 (not in the sound) go, and the 2 heard words left are no quotation: nothing of 17:1 stays',r==[] and d and d[0]['p']=='QW',[lab(w) for w in r])
+# a real quotation: 2:201:4-14 all said, inside speech
+qs=[(20.0+0.8*i,20.7+0.8*i,G(2,201,4+i)) for i in range(11)]
+lp2=synth(qs,45.0); an2={'vf':VF2([(0,19.8),(20.0,29.0),(29.5,45.0)]),'dur':45.0}
+r2=RP.pass_quoted_words(an2,lp2,[W(2,201,4+i,a,b) for i,(a,b,g) in enumerate(qs)],[])
+check('quoted words: a real quotation whose words are all heard is untouched',len(r2)==11)
+# the same unheard words in a RECITATION (no speech around): untouched (the pass acts only on quotation blocks)
+an3={'vf':VF2([(10.0,22.4)]),'dur':45.0}          # all the voiced sound is the recitation
+r3=RP.pass_quoted_words(an3,lp,[W(17,1,1,10,11),W(17,1,2,11,12),W(17,1,3,12,13),W(17,1,4,13,14),W(17,1,5,14,20)]+[dict(w) for w in lay],[])
+check('quoted words: outside a quotation block nothing is touched',len(r3)==11)
+# a real quotation whose FIRST word is weak in the sound (7:178:1 'man') keeps it; a verse paused inside (2:128:12-13 | 1.6 s | 14-17) is one piece
+qs=[(20.0+0.8*i,20.7+0.8*i,G(7,178,1+i)) for i in range(10)]
+lp4=synth(qs[1:],45.0); an4={'vf':VF2([(0,19.8),(20.0,28.0),(28.5,45.0)]),'dur':45.0}
+r4=RP.pass_quoted_words(an4,lp4,[W(7,178,1+i,a,b) for i,(a,b,g) in enumerate(qs)],[])
+check('quoted words: a single weak word at the start of a heard quotation stays (exact beginnings)',len(r4)==10,[lab(w) for w in r4])
+qs=[(20.0,20.4,G(2,128,12)),(20.5,21.2,G(2,128,13))]+[(22.8+0.8*i,23.5+0.8*i,G(2,128,14+i)) for i in range(4)]
+lp5=synth(qs,45.0); an5={'vf':VF2([(0,19.8),(20.0,26.0),(26.5,45.0)]),'dur':45.0}
+r5=RP.pass_quoted_words(an5,lp5,[W(2,128,12+i,a,b) for i,(a,b,g) in enumerate(qs)],[])
+check('quoted words: two heard words that go on in the text after a 1.6 s pause are part of the quotation',len(r5)==6,[lab(w) for w in r5])
+# two copies of 'la 'ilma lana' (a phantom at 20 s whose first word is not in the sound, the said one at 23 s) and the end of the verse said at 25.5 s: the end goes on from the NEAR copy, the far one is a fragment
+qs=[(20.0,20.3,G(5,109,9)),(20.3,20.6,G(5,109,10)),(20.6,21.0,G(5,109,11)),(23.0,23.4,G(5,109,9)),(23.5,24.0,G(5,109,10)),(24.1,24.5,G(5,109,11))]+[(25.5+0.7*i,26.1+0.7*i,G(5,109,12+i)) for i in range(4)]
+lp6=synth(qs[1:],45.0); an6={'vf':VF2([(0,19.8),(20.0,28.4),(29.0,45.0)]),'dur':45.0}
+r6=RP.pass_quoted_words(an6,lp6,[W(5,109,9 if i in (0,3) else (10 if i in (1,4) else (11 if i in (2,5) else 12+i-6)),a,b) for i,(a,b,g) in enumerate(qs)],[])
+check('quoted words: the rest of a verse continues the NEAREST copy of its words; the far copy is a fragment and goes',sorted(round(w['start'],1) for w in r6)==[23.0,23.5,24.1,25.5,26.2,26.9,27.6],[(lab(w),w['start']) for w in r6])
+# the far copy's words overlap by a few frames (pass G): still one piece, still a fragment
+r7=RP.pass_quoted_words(an6,lp6,[W(5,109,9 if i in (0,3) else (10 if i in (1,4) else (11 if i in (2,5) else 12+i-6)),a-(0.004 if i==1 else 0),b) for i,(a,b,g) in enumerate(qs)],[])
+check('quoted words: words that overlap by a few frames still follow each other (the far copy goes whole)',sorted(round(w['start'],1) for w in r7)==[23.0,23.5,24.1,25.5,26.2,26.9,27.6],[(lab(w),w['start']) for w in r7])
+# a noisy recitation 41:30 | unexplained voice | 41:31 | unexplained voice | 41:32: the text runs through, no quotation
+o,w=run([(0,9.5),(10,40),(40.5,70),(70.5,80)],[seg(1,9.5,41,30,(1,10)),seg(20,38,41,31,(1,16)),seg(70.5,80,41,32,(1,4))])
+check('quotation: a chain between two holes whose neighbours go on in the text (41:30 -> 41:31 -> 41:32) is a recitation',not any(d.get('quoted') for d in o) and w==[],(o,w))
 print('\n%d check(s) failed: %s'%(len(bad),bad) if bad else '\nall passed'); sys.exit(1 if bad else 0)
