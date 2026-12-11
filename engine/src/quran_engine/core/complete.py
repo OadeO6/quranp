@@ -11,7 +11,7 @@ import dtwmatch as DM,slots as SL
 # template against a unit with other words costs 0.19 - 0.36 (median 0.36); a short template (< 2.5 s) discriminates far worse than a long one, so the cost bar, the tempo band and the z against the recording's own null get
 # stricter as the template gets shorter; two false matches found on real recordings (a held vowel read as Fatiha at cost 0.277; a rhyming verse end at 0.23) fixed the 0.24 bar for long templates and rel_null 0.5.
 P_TIERS=((2.5,dict(max_cost=0.15,tempo=(0.8,1.25),z_null=8.0)),(5.0,dict(max_cost=0.20,tempo=(0.7,1.45),z_null=5.0)),(1e9,dict(max_cost=0.24,tempo=(0.6,1.7),z_null=4.0)))
-P_GATE=dict(max_templates=60,max_cells=8e6,cell_budget=3e8,tmpl_z=0.0,arb_margin=1.0,veto=0.3,pad_rel=0.5,top_k=6,merge_gap=1.0,chain_gap=1.0,phrase_gap=0.3,min_tmpl=1.2,max_tmpl=45.0,min_words=2,region_min=1.0,stretch_extra=1.0,pad=1.0,rel_null=0.5,tempo=(0.6,1.7),voiced=0.6,
+P_GATE=dict(restart_s=2.0,max_templates=60,max_cells=8e6,cell_budget=3e8,tmpl_z=0.0,arb_margin=1.0,veto=0.3,pad_rel=0.5,top_k=6,merge_gap=1.0,chain_gap=1.0,phrase_gap=0.3,min_tmpl=1.2,max_tmpl=45.0,min_words=2,region_min=1.0,stretch_extra=1.0,pad=1.0,rel_null=0.5,tempo=(0.6,1.7),voiced=0.6,
             net=0.4,gap_voiced=0.8,max_rounds=6,overlap_drop=0.3,min_rest=0.15,n_null=8,sd_floor=0.03,agree_cost=0.12,agree_reach=30.0,agree_share=0.75,agree_per_min=20)
 def nlet(g):
     import probe as PB
@@ -115,11 +115,30 @@ def _pick_templates(tm,t0,t1,G):
         d=max(a-t1,t0-b,0.0); near.setdefault((tw[0]['g'],tw[-1]['g'],len(tw)),[]).append((d,tw))
     out=[x for v in near.values() for x in sorted(v,key=lambda y:y[0])[:2]]
     return [tw for _,tw in sorted(out,key=lambda y:y[0])[:G['max_templates']]]
+def held_ends(cur,templates_,rows):
+    """the next-verse words at the end of a template whose copies were refused (every other instance is followed by a restart of the verse): when they do not finish that next verse they are the template verse's last word
+    held - they go and the last word of the verse keeps their time.  A next verse that the template finishes is kept (a reciter who goes on after the last repeat)"""
+    gone=set(); ext={}
+    for tw in templates_:
+        V=tuple(WORDS[tw[0]['g']][:2]); last=max((w for w in cur if any(w is x for x in tw) and tuple(WORDS[w['g']][:2])==V),key=lambda w:w['start'],default=None)
+        if last is None: continue
+        tail=sorted([w for w in cur if WORDS[w['g']][0]==V[0] and WORDS[w['g']][1]==V[1]+1 and last['end']-0.05<=w['start']<=last['end']+3.0],key=lambda w:w['start'])
+        if not tail or WORDS[tail[0]['g']][2]!=1: continue
+        nv=len(Q[str(V[0])]['verses'][V[1]]['words']) if V[1]<len(Q[str(V[0])]['verses']) else 0
+        if max(WORDS[w['g']][2] for w in tail)>=nv: continue          # the next verse is finished: the reciter went on
+        for w in tail: gone.add(id(w))
+        ext[id(last)]=max(w['end'] for w in tail)
+        rows.append(dict(kind='held-end',region=(round(tail[0]['start'],2),round(tail[-1]['end'],2)),template=(round(tw[0]['start'],2),round(tw[-1]['end'],2)),words=[tuple(WORDS[w['g']][:3]) for w in tail],match=(tail[0]['start'],tail[-1]['end']),cost=0.0,null=(0.0,0.0),z=0.0))
+    out=[]
+    for w in cur:
+        if id(w) in gone: continue
+        out.append(dict(w,end=round(ext[id(w)],3)) if id(w) in ext else w)
+    return out
 def repeat_by_example(words,units,F,dur,cover=(),G=None,ears=None):
     """words: list of dict(g,start,end[,src]).  Returns (new word list, rows).  A stretch that is unexplained / stretched / a voiced gap inside the text order is matched against the decoded phrases elsewhere
     in the recording; the best template that is far below the null (the same template against windows that hold other sound) says the stretch is its repeat: the template's words are laid over the stretch by the
     DTW path, and the words that stood there (the stretched word the decoder gave the repeat's sound to) give way.  Work is bounded by a budget of DP cells for the whole recording."""
-    G=G or P_GATE; cur=[dict(w) for w in words]; rows=[]; cells=[0.0]; Fget=F if callable(F) else (lambda: F); Fm=[None]          # F: the log-mel frames of the recording, or a function that makes them (only a recording with a suspect stretch and a template needs them)
+    G=G or P_GATE; cur=[dict(w) for w in words]; rows=[]; refused=[]; cells=[0.0]; Fget=F if callable(F) else (lambda: F); Fm=[None]          # F: the log-mel frames of the recording, or a function that makes them (only a recording with a suspect stretch and a template needs them)
     def cost(a,b,r0,r1): return ((b-a)/0.02)*((r1-r0)/0.02)
     for _round in range(G['max_rounds']):
         sus=suspects(cur,units,cover,dur,G)
@@ -172,6 +191,15 @@ def repeat_by_example(words,units,F,dur,cover=(),G=None,ears=None):
               # words that are already there (the same word at the same time) stay as they are; the rest of the template is the gain
               same=lambda w,n: w['g']==n['g'] and min(w['end'],n['end'])-max(w['start'],n['start'])>=0.5*min(w['end']-w['start'],n['end']-n['start'])
               have=[next((w for w in cur if same(w,n)),None) for n in new]; fresh=[n for n,h in zip(new,have) if h is None]
+              # (Round 28) a template that runs on into the NEXT verse lays those words only where the reciter goes on: an instance that is followed by a restart of the template's verse (96:6 said three times in PA reverb:
+              # 'layatgha' held, then 96:6:1 again) did not say two words of the next verse and go back - that sound is the held end of the verse, and the template's own unfinished next-verse words are the same sound
+              V=tuple(WORDS[tw[0]['g']][:2]); nxt=[n for n in fresh if WORDS[n['g']][0]==V[0] and WORDS[n['g']][1]==V[1]+1]
+              if nxt:
+                  after=sorted([w for w in cur if WORDS[w['g']][0]>0 and m['end']-0.3<=w['start']<=m['end']+G['restart_s']],key=lambda w:w['start'])
+                  if after and tuple(WORDS[after[0]['g']][:2])==V and WORDS[after[0]['g']][2]<=2:
+                      ids={id(n) for n in nxt}; fresh=[n for n in fresh if id(n) not in ids]; new=[n for n in new if id(n) not in ids]
+                      if not any(tw is x for x in refused): refused.append(tw)
+                      if not fresh: continue
               if len(fresh)<max(1,G['net']*len(new)): continue
               stay={id(h) for h in have if h is not None}
               tg={w['g'] for w in tw}
@@ -206,6 +234,8 @@ def repeat_by_example(words,units,F,dur,cover=(),G=None,ears=None):
               rows.append(dict(kind=kind,region=(round(t0,2),round(t1,2)),template=(round(a,2),round(b,2)),words=[WORDS[w['g']][:3] for w in tw][:1]+['..']+[WORDS[tw[-1]['g']][:3]],match=(m['start'],m['end']),cost=m['cost'],null=(round(mu,3),round(sd,3)),z=round(zn,1),fresh=len(fresh),dropped=dropped))
               break
         if not added: break
+    if refused:
+        cur=held_ends(cur,refused,rows)
     return cur,rows
 
 

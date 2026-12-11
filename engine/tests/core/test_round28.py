@@ -1,6 +1,7 @@
 """tests/test_round28.py - the system-level fixes of Round 28 (the tester's note 12), on synthetic input, no model loaded.
   1. narrative: a breath of 0.72 s inside a phrase does not cut it in two (13:7:1-3 | 13:7:4 and 13:27:8 after a 3-word skip: the four words are 13:27:1-4); a 3-word skip inside one verse costs less than a jump into another verse
   2. a formula that is the next words of the verse (27:30:5-8 = the basmala, 16:98:5-8 = the end of the isti'adha) is dropped, the verse's words stand; a real formula after another verse stays
+  3. repeat by example: next-verse words are not copied onto an instance that is followed by a restart; the template's own UNFINISHED next-verse words are its verse's last word held (96:6 x3 then 96:8)
   4. quotations inside speech (the owner's decision on the taraweeh supplications): a short stretch of verse captions with voiced sound that no caption explains on BOTH sides is flagged `quoted`, nothing else changes
 usage: python tests/test_round28.py"""
 import sys,os,warnings; warnings.filterwarnings('ignore')
@@ -53,6 +54,19 @@ check('formula in verse: a full isti\'adha (a\'udhu ...) after 16:98:4: its word
 ist3=[W(16,98,1,49.76,50.32),W(16,98,2,50.52,51.16),W(16,98,3,51.28,52.32),W(16,98,4,52.48,55.28)]+[fw('istiadha',0,52.48,53.38),fw('istiadha',1,53.44,54.24),fw('istiadha',2,54.36,54.64),fw('istiadha',3,54.68,55.82),W(16,98,8,55.88,58.78)]
 r7=RP.pass_formula_in_verse([dict(w) for w in ist3],[])
 check('formula in verse: verse word 4 stretched over the whole formula: 16:98:1-8, word 4 ends where word 5 begins, the lone a\'udhu on it goes',[lab(w) for w in sorted(r7,key=lambda w:w['start'])]==[(16,98,k) for k in range(1,9)] and not any(WORDS[w['g']][0]<=0 for w in r7) and abs([w for w in r7 if lab(w)==(16,98,4)][0]['end']-53.44)<1e-6,[(lab(w),w['start'],w['end']) for w in r7])
+# ---- 3. repeat by example: held ends (the consequence of a refused copy)
+import complete as CP
+inst=[W(96,6,1,32.05,32.56),W(96,6,2,34.3,35.34),W(96,6,3,35.42,37.22),W(96,6,4,37.22,37.42)]
+tail=[W(96,7,1,38.16,38.30,'L'),W(96,7,2,38.30,38.64,'L')]
+cur=[dict(w) for w in inst+tail+[W(96,8,1,39.72,41.2)]]; tw=[cur[0],cur[1],cur[2],cur[3],cur[4],cur[5]]; rows=[]
+r=CP.held_ends(cur,[tw],rows)
+check('repeat: an unfinished next verse (96:7:1-2 of 3) after a refused template is the held end of 96:6:4: it goes, 96:6:4 keeps its time',[lab(w) for w in r]==[(96,6,1),(96,6,2),(96,6,3),(96,6,4),(96,8,1)] and abs(r[3]['end']-38.64)<1e-6 and rows and rows[0]['kind']=='held-end',[(lab(w),w['end']) for w in r])
+cur2=[dict(w) for w in inst+tail+[W(96,7,3,38.7,39.5)]+[W(96,8,1,39.72,41.2)]]; tw2=cur2[:6]
+r2=CP.held_ends(cur2,[tw2],[])
+check('repeat: a next verse that is FINISHED (96:7:1-3) is kept: the reciter went on',[lab(w) for w in r2]==[lab(w) for w in cur2])
+cur3=[dict(w) for w in inst+[W(96,7,2,38.30,38.64,'L')]]; r3=CP.held_ends(cur3,[cur3[:5]],[])
+check('repeat: next-verse words that do not start at its first word are not touched',len(r3)==len(cur3))
+check('repeat: the restart window is part of the gate (2 s)',CP.P_GATE.get('restart_s')==2.0)
 # ---- 4. quotations inside speech
 import qjson2 as QJ
 class VF:
