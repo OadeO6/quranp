@@ -5,9 +5,11 @@ from datetime import timedelta
 
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from psycopg import AsyncConnection
+from psycopg.pq import TransactionStatus
 from psycopg.rows import class_row
 
 from jobline_client.api_models import NewJob
+from jobline_client.message import body_of
 
 OUTBOX_SCHEMA = """
 CREATE TABLE job_outbox (
@@ -32,12 +34,19 @@ async def enqueue(connection: AsyncConnection[object], job: NewJob) -> None:
 
     If the transaction is rolled back, the job was never asked for. The trace of the present span
     is saved with the job, so the work done for it belongs to the same trace.
+
+    A job that Jobline would never take raises `InvalidJobError` now. Saved, it would wait in the
+    outbox for ever, and nobody would hear of it.
     """
+    body = body_of(job)
+    if connection.autocommit and connection.info.transaction_status is TransactionStatus.IDLE:
+        message = "enqueue belongs in the transaction of the change it is for, and none is open"
+        raise RuntimeError(message)
     carrier: dict[str, str] = {}
     _W3C.inject(carrier)
     await connection.execute(
         "INSERT INTO job_outbox (body, traceparent) VALUES (%s, %s)",
-        (job.model_dump_json(by_alias=True, exclude_none=True), carrier.get("traceparent")),
+        (body, carrier.get("traceparent")),
     )
 
 

@@ -1,7 +1,9 @@
 """A real Jobline for tests: the program itself, which can be killed and started again."""
 
+import atexit
 import functools
 import os
+import shutil
 import subprocess
 import tempfile
 import time
@@ -20,14 +22,20 @@ _SERVER_SOURCE = Path(__file__).parents[4] / "server"
 
 @functools.cache
 def build() -> Path:
-    """Build the server from the source beside this library, once for each test run."""
-    program = Path(tempfile.mkdtemp(prefix="jobline-")) / "jobline"
+    """Return the server's program: the one JOBLINE_PROGRAM names, or one built from the source.
+
+    The source is only beside this library in Jobline's own repository.
+    """
+    if named := os.environ.get("JOBLINE_PROGRAM"):
+        return Path(named)
+    folder = Path(tempfile.mkdtemp(prefix="jobline-"))
+    atexit.register(shutil.rmtree, folder, ignore_errors=True)
     subprocess.run(  # noqa: S603  # fixed arguments
-        ["go", "build", "-o", str(program), "./cmd/jobline"],  # noqa: S607
+        ["go", "build", "-o", str(folder / "jobline"), "./cmd/jobline"],  # noqa: S607
         cwd=_SERVER_SOURCE,
         check=True,
     )
-    return program
+    return folder / "jobline"
 
 
 @dataclass
@@ -38,12 +46,23 @@ class JoblineServer:
     config: Path
     events_url: str
     port: int
+    env: dict[str, str] = field(default_factory=dict)
+    """More of its environment, such as where its traces go."""
     process: subprocess.Popen[bytes] | None = field(default=None, init=False)
 
     @property
     def url(self) -> str:
         """Where it answers."""
         return f"http://127.0.0.1:{self.port}"
+
+    @property
+    def _log(self) -> Path:
+        return self.config.with_suffix(".log")
+
+    @property
+    def log(self) -> str:
+        """Everything it has logged, in all its lives."""
+        return self._log.read_text() if self._log.exists() else ""
 
     def prepare(self) -> None:
         """Bring the database up to date and add the keys for tests."""
@@ -53,9 +72,10 @@ class JoblineServer:
 
     def start(self) -> None:
         """Start the process, without waiting for it."""
-        self.process = subprocess.Popen(  # noqa: S603  # our own program
-            [build(), "serve"], env=self._environment(), stdout=subprocess.DEVNULL
-        )
+        with self._log.open("ab") as log:
+            self.process = subprocess.Popen(  # noqa: S603  # our own program
+                [build(), "serve"], env=self._environment(), stdout=log
+            )
 
     def kill(self) -> None:
         """Kill it without a warning."""
@@ -86,13 +106,16 @@ class JoblineServer:
         subprocess.run([build(), *arguments], env=self._environment(), check=True)  # noqa: S603
 
     def _environment(self) -> dict[str, str]:
-        return os.environ | {
-            "JOBLINE_DATABASE_URL": self.database_url,
-            "JOBLINE_CONFIG": str(self.config),
-            "JOBLINE_LISTEN": f"127.0.0.1:{self.port}",
-            "JOBLINE_EVENTS_URL": self.events_url,
-            "JOBLINE_EVENTS_SECRET": EVENTS_SECRET,
-            "JOBLINE_LOG_LEVEL": "warn",
-            "CLIENT_KEY": CLIENT_KEY,
-            "WORKER_KEY": WORKER_KEY,
-        }
+        return (
+            dict(os.environ)
+            | {
+                "JOBLINE_DATABASE_URL": self.database_url,
+                "JOBLINE_CONFIG": str(self.config),
+                "JOBLINE_LISTEN": f"127.0.0.1:{self.port}",
+                "JOBLINE_EVENTS_URL": self.events_url,
+                "JOBLINE_EVENTS_SECRET": EVENTS_SECRET,
+                "CLIENT_KEY": CLIENT_KEY,
+                "WORKER_KEY": WORKER_KEY,
+            }
+            | self.env
+        )

@@ -1,12 +1,12 @@
 """What a handler is given, and what it can say."""
 
+import math
+import threading
+from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from jobline_worker.api_models import GivenJob, Mark
-
-_MARKS_IN_A_REPORT = 200
-"""After a long time without an answer there may be more; they go with the next reports."""
 
 
 @dataclass(frozen=True)
@@ -41,34 +41,61 @@ class JobFailedError(Exception):
         """False when another try can't help, such as with a broken input."""
 
 
-@dataclass
 class Progress:
     """Where a handler says how far it is.
 
     For a kind with time limits on its marks, a job that makes none for too long counts as stuck.
     """
 
-    _notify: Callable[[], None]
-    _marks: list[Mark] = field(default_factory=list)
-    _count: int = 0
+    def __init__(self, notify: Callable[[], None]) -> None:
+        self._notify = notify
+        self._lock = threading.Lock()
+        self._unsent: deque[tuple[Mark, int]] = deque()
+        """The marks no report has delivered yet, with their sizes in bytes."""
+        self._count = 0
 
     def mark(self, doing: str, done: float, total: float, *, seconds: float | None = None) -> None:
-        """Say what is being done and how much of it; `seconds` is what the part before took."""
-        self._count += 1
-        self._marks.append(
-            Mark(number=self._count, doing=doing, done=done, total=total, seconds=seconds)
-        )
+        """Say what is being done and how much of it; `seconds` is what the part before took.
+
+        May be called from any thread. A mark that Jobline wouldn't take raises a `ValueError` here,
+        where the mistake is, and not later, where it would trouble other jobs.
+        """
+        if "\0" in doing or not all(math.isfinite(n) for n in (done, total, seconds or 0)):
+            message = f"not a mark: {doing!r}, {done} of {total}, {seconds} seconds"
+            raise ValueError(message)
+        with self._lock:
+            number = self._count + 1
+            mark = Mark(number=number, doing=doing, done=done, total=total, seconds=seconds)
+            self._unsent.append((mark, len(mark.model_dump_json(exclude_none=True).encode()) + 1))
+            self._count = number
         self._notify()
 
-    def unsent(self) -> list[Mark]:
-        """List the oldest marks that no report has delivered yet, as many as fit in one."""
-        return self._marks[:_MARKS_IN_A_REPORT]
+    def unsent(self, room: int) -> list[Mark]:
+        """List the oldest marks no report has delivered yet: what fits in `room` bytes, or one."""
+        marks: list[Mark] = []
+        with self._lock:
+            for mark, size in self._unsent:
+                room -= size
+                if marks and room < 0:
+                    break
+                marks.append(mark)
+        return marks
 
     def delivered(self, marks: list[Mark]) -> None:
-        """Forget marks that have arrived."""
-        self._marks = [mark for mark in self._marks if mark not in marks]
+        """Forget marks that have arrived, and all before them."""
+        if not marks:
+            return
+        with self._lock:
+            while self._unsent and self._unsent[0][0].number <= marks[-1].number:
+                self._unsent.popleft()
+
+    @property
+    def has_unsent(self) -> bool:
+        """Whether there is something to report."""
+        return bool(self._unsent)
 
 
-type Handler = Callable[[Job, Progress], Awaitable[Mapping[str, object] | None]]
+type Result = Mapping[str, object] | None
+type Handler = Callable[[Job, Progress], Awaitable[Result]]
 """Runs one job and returns its result, a small JSON object. Large results are stored first and
 named in it. When the job is asked to stop, the handler is cancelled, as asyncio does it."""

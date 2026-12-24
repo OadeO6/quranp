@@ -18,6 +18,7 @@ ends, on the attempts named or on all:
 
 import argparse
 import asyncio
+import json
 import logging
 import os
 import signal
@@ -27,12 +28,13 @@ from typing import Literal
 import httpx
 from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from pydantic import BaseModel, ConfigDict
 
 from jobline_worker import Job, JobFailedError, Progress, Protocol, Worker
-from jobline_worker.api_models import Finish, Report, Verdicts
+from jobline_worker.api_models import Finish
 
 
 class Pretend(BaseModel):
@@ -66,10 +68,17 @@ class PretendProtocol(Protocol):
         await self._raw.aclose()
         await super().close()
 
-    async def report(self, message: Report) -> Verdicts:
-        """Report, unless the worker has fallen silent."""
+    async def _post(
+        self,
+        call: str,
+        message: BaseModel,
+        *,
+        timeout: float | None = None,  # noqa: ASYNC109  # as the original has it
+        traceparent: str | None = None,
+    ) -> httpx.Response:
+        # Every call is a sign of life, so a silent worker makes none.
         await self._silent.wait()
-        return await super().report(message)
+        return await super()._post(call, message, timeout=timeout, traceparent=traceparent)
 
     async def finish(self, message: Finish, *, traceparent: str | None = None) -> None:
         """Finish, once or twice."""
@@ -139,6 +148,25 @@ class PretendHandler:
                 await self._protocol.talk_nonsense(job)
 
 
+class JsonLines(logging.Formatter):
+    """One JSON object for each line, with the trace it belongs to."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        """Write a line."""
+        line = {
+            "time": self.formatTime(record),
+            "level": record.levelname.lower(),
+            "logger": record.name,
+            "msg": record.getMessage(),
+        }
+        context = trace.get_current_span().get_span_context()
+        if context.is_valid:
+            line["trace_id"] = trace.format_trace_id(context.trace_id)
+        if record.exc_info:
+            line["exception"] = self.formatException(record.exc_info)
+        return json.dumps(line)
+
+
 async def work(url: str, key: str, pools: list[str], slots: int) -> None:
     """Run a pretend worker until the program is told to stop."""
     protocol = PretendProtocol(url, key)
@@ -158,9 +186,11 @@ def main() -> None:
     parser.add_argument("--pool", action="append", required=True, help="a pool it serves")
     parser.add_argument("--slots", type=int, default=4, help="how many jobs it runs at once")
     options = parser.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    handler = logging.StreamHandler()
+    handler.setFormatter(JsonLines())
+    logging.basicConfig(level=logging.INFO, handlers=[handler])
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    provider = TracerProvider()
+    provider = TracerProvider(resource=Resource.create({"service.name": "pretend-worker"}))
     if os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT"):
         provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
     trace.set_tracer_provider(provider)

@@ -19,6 +19,7 @@ from jobline_client.api_models import (
     Rerun,
     RerunMany,
 )
+from jobline_client.message import body_of
 
 
 class JoblineError(Exception):
@@ -41,9 +42,20 @@ class JoblineRefusedError(JoblineError):
 class JoblineClient:
     """The clients' side of Jobline. Every call may be repeated safely."""
 
-    def __init__(self, base_url: str, key: str, *, timeout: float = 10.0) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        key: str,
+        *,
+        timeout: float = 10.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        """`transport` lets a test answer in Jobline's place."""
         self._http = httpx.AsyncClient(
-            base_url=base_url, headers={"Authorization": f"Bearer {key}"}, timeout=timeout
+            base_url=base_url,
+            headers={"Authorization": f"Bearer {key}"},
+            timeout=timeout,
+            transport=transport,
         )
 
     async def __aenter__(self) -> Self:
@@ -63,12 +75,25 @@ class JoblineClient:
 
     async def enqueue(self, job: NewJob, *, traceparent: str | None = None) -> Job:
         """Ask for a job at once, without an outbox."""
-        headers = {"traceparent": traceparent} if traceparent else {}
-        return await self._post("/v1/jobs", job, Job, headers=headers)
+        return _read(Job, await self._enqueue(body_of(job), traceparent))
+
+    async def enqueue_saved(self, body: str, *, traceparent: str | None = None) -> str:
+        """Ask for a job that was saved as JSON, exactly as it is, and return its ID.
+
+        It needs to understand neither the job nor the answer, so a relay of an older version
+        delivers what a newer one saved.
+        """
+        return _read(_OnlyItsID, await self._enqueue(body, traceparent)).id
+
+    async def _enqueue(self, body: str, traceparent: str | None) -> httpx.Response:
+        headers = {"Content-Type": "application/json"}
+        if traceparent:
+            headers["traceparent"] = traceparent
+        return await self._call("POST", "/v1/jobs", content=body, headers=headers)
 
     async def get(self, job: str) -> Job:
         """Look at a job."""
-        return await self._call("GET", f"/v1/jobs/{quote(job, safe='')}", Job)
+        return _read(Job, await self._call("GET", f"/v1/jobs/{quote(job, safe='')}"))
 
     async def release(self, job: str, holder: str) -> Job:
         """Say that a holder no longer needs a job."""
@@ -105,7 +130,7 @@ class JoblineClient:
             "cursor": cursor,
         }
         params = {name: value for name, value in given.items() if value is not None}
-        return await self._call("GET", "/v1/failed", FailedPage, params=params)
+        return _read(FailedPage, await self._call("GET", "/v1/failed", params=params))
 
     async def ready(self) -> bool:
         """Whether an active Jobline answers."""
@@ -115,23 +140,20 @@ class JoblineClient:
             return False
         return answer.status_code == HTTPStatus.OK
 
-    async def _post[M: BaseModel](
-        self, path: str, message: BaseModel, into: type[M], *, headers: dict[str, str] | None = None
-    ) -> M:
+    async def _post[M: BaseModel](self, path: str, message: BaseModel, into: type[M]) -> M:
         content = message.model_dump_json(by_alias=True, exclude_none=True)
-        headers = {"Content-Type": "application/json", **(headers or {})}
-        return await self._call("POST", path, into, content=content, headers=headers)
+        headers = {"Content-Type": "application/json"}
+        return _read(into, await self._call("POST", path, content=content, headers=headers))
 
-    async def _call[M: BaseModel](
+    async def _call(
         self,
         method: str,
         path: str,
-        into: type[M],
         *,
         content: str | None = None,
         params: dict[str, str | int] | None = None,
         headers: dict[str, str] | None = None,
-    ) -> M:
+    ) -> httpx.Response:
         try:
             answer = await self._http.request(
                 method, path, content=content, params=params, headers=headers
@@ -140,8 +162,21 @@ class JoblineClient:
             message = f"{method} {path}: {type(error).__name__}: {error}"
             raise JoblineUnavailableError(message) from error
         if answer.is_success:
-            return into.model_validate_json(answer.content)
+            return answer
         raise _refusal(answer)
+
+
+class _OnlyItsID(BaseModel):
+    id: str
+
+
+def _read[M: BaseModel](into: type[M], answer: httpx.Response) -> M:
+    try:
+        return into.model_validate_json(answer.content)
+    except ValidationError as error:
+        # Whoever said this, it wasn't a Jobline we understand.
+        message = f"{answer.request.method} {answer.request.url.path}: an unreadable answer"
+        raise JoblineUnavailableError(message) from error
 
 
 def _refusal(answer: httpx.Response) -> JoblineError:

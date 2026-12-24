@@ -1,0 +1,107 @@
+"""How an attempt ended, in the words of the protocol.
+
+A handler can end in any way Python allows, and with any value. Whatever it is, something must come
+out here that Jobline takes: an attempt nobody reports the end of would hang until its time limit.
+"""
+
+import asyncio
+import json
+import logging
+import traceback
+from dataclasses import dataclass
+
+from jobline_worker.api_models import Failure, Finish, Outcome
+from jobline_worker.job import Job, JobFailedError, Result
+
+_LOG = logging.getLogger(__name__)
+
+_MAX_RESULT = 64 * 1024
+_MAX_MESSAGE = 10_000
+_MAX_REASON = 100
+
+
+@dataclass(frozen=True)
+class Ending:
+    """One end of an attempt."""
+
+    outcome: Outcome
+    result: dict[str, object] | None = None
+    failure: Failure | None = None
+    retry: bool | None = None
+
+    def message(self, session: str, job: Job) -> Finish:
+        """Say it to Jobline."""
+        return Finish(
+            session=session,
+            job=job.id,
+            attempt=job.attempt,
+            outcome=self.outcome,
+            result=self.result,
+            failure=self.failure,
+            retry=self.retry,
+        )
+
+    def simpler(self, refusal: str) -> "Ending | None":
+        """Return what to say instead when Jobline refused this; None when nothing is left to say.
+
+        The attempt is still open. Without another word it would run into its time limit, and then
+        all the work would be done again, for the same answer.
+        """
+        if self.outcome is Outcome.DONE:
+            return failed("result_refused", refusal, retry=False)
+        if self.failure and self.failure.message:
+            return failed("handler_error", "", retry=bool(self.retry))
+        return None
+
+
+STOPPED = Ending(Outcome.STOPPED)
+
+
+def failed(reason: object, message: object, *, retry: bool = True) -> Ending:
+    """Fit a failure to what the protocol takes."""
+    failure = Failure(
+        reason=_clean(reason)[:_MAX_REASON] or "unknown",
+        # The end of a long traceback says more than its beginning.
+        message=_clean(message)[-_MAX_MESSAGE:] or None,
+    )
+    return Ending(Outcome.FAILED, failure=failure, retry=retry)
+
+
+def ending_of(job: Job, work: asyncio.Task[Result], *, asked_to_stop: bool) -> Ending:
+    """Say how a handler ended."""
+    if work.cancelled():
+        if asked_to_stop:
+            return STOPPED
+        return failed("handler_error", "the handler was cancelled, and not by the worker")
+    error = work.exception()
+    if error is None:
+        try:
+            return _done(work.result())
+        except Exception as unfit:  # noqa: BLE001  # a result can be anything
+            error = unfit
+    if isinstance(error, JobFailedError):
+        return failed(error.reason, error.message, retry=bool(error.retry))
+    # Cleaned for the log too: what a handler puts into an error can be anything.
+    details = _clean("".join(traceback.format_exception(error)))
+    _LOG.error("the handler of %s failed on job %s:\n%s", job.kind, job.id, details)
+    if asked_to_stop:
+        return STOPPED  # it stumbled while it was cleaning up, which is no fault of the job
+    return failed("handler_error", details)
+
+
+def _done(result: Result) -> Ending:
+    body = json.dumps(
+        dict(result or {}), allow_nan=False, ensure_ascii=False, separators=(",", ":")
+    )
+    if len(body.encode()) > _MAX_RESULT:
+        raise JobFailedError(
+            "result_too_large", f"the result is over {_MAX_RESULT} bytes", retry=False
+        )
+    return Ending(Outcome.DONE, result=json.loads(body))
+
+
+def _clean(text: object) -> str:
+    try:
+        return str(text).encode("utf-8", "replace").decode().replace("\0", "")
+    except Exception:  # noqa: BLE001  # anything can happen in somebody's __str__
+        return f"a {type(text).__name__} that can't be shown"

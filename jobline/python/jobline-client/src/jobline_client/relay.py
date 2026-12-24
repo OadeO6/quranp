@@ -12,8 +12,7 @@ from psycopg import Error as DatabaseError
 from psycopg.rows import class_row
 from psycopg_pool import AsyncConnectionPool, PoolTimeout
 
-from jobline_client.api_models import NewJob
-from jobline_client.client import JoblineClient, JoblineError
+from jobline_client.client import JoblineClient, JoblineUnavailableError
 
 _LOG = logging.getLogger(__name__)
 _TRACER = trace.get_tracer("jobline_client")
@@ -61,7 +60,7 @@ class Relay:
             try:
                 delivered = await self.round()
             except (DatabaseError, PoolTimeout) as error:
-                _LOG.warning("the outbox can't be read, trying again: %s", error)
+                _LOG.warning("the outbox can't be used, trying again: %s", error)
                 await asyncio.sleep(1)
                 continue
             if delivered == 0:
@@ -70,8 +69,12 @@ class Relay:
     async def round(self) -> int:
         """Deliver the jobs that are due now, and say how many arrived."""
         rows = await self._take()
-        arrived = await asyncio.gather(*(self._deliver(row) for row in rows))
-        return sum(arrived)
+        # All of them come to their end, also when the database fails one of them.
+        ends = await asyncio.gather(*(self._deliver(row) for row in rows), return_exceptions=True)
+        for end in ends:
+            if isinstance(end, BaseException):
+                raise end
+        return ends.count(True)
 
     async def _take(self) -> list[_Row]:
         # The jobs are put off, not locked: no transaction stays open during a call.
@@ -103,28 +106,31 @@ class Relay:
             # Without a tracer of its own the relay still hands on the trace it was given.
             traceparent = carrier.get("traceparent", row.traceparent)
             try:
-                job = await self._client.enqueue(
-                    NewJob.model_validate_json(row.body), traceparent=traceparent
-                )
-            except JoblineError as error:
-                wait = self._wait_after(row.tries)
-                _LOG.warning(
-                    "job %s of the outbox didn't arrive, try %d, next in %.1f s: %s",
-                    row.id, row.tries, wait, error,
-                )  # fmt: skip
+                # As it was saved: this relay may be older than who saved it.
+                job = await self._client.enqueue_saved(row.body, traceparent=traceparent)
+            except Exception as error:  # noqa: BLE001  # one row must not stop the others
                 span.record_exception(error)
-                await self._put_off(row, wait, str(error))
+                await self._put_off(row, error)
                 return False
-            span.set_attribute("jobline.job", job.id)
+            span.set_attribute("jobline.job", job)
         async with self._pool.connection() as connection:
             await connection.execute("DELETE FROM job_outbox WHERE id = %s", (row.id,))
         return True
 
-    async def _put_off(self, row: _Row, wait: float, error: str) -> None:
+    async def _put_off(self, row: _Row, error: Exception) -> None:
+        wait = self._wait_after(row.tries)
+        # Being away passes. Anything else needs somebody to look at it.
+        level = logging.WARNING if isinstance(error, JoblineUnavailableError) else logging.ERROR
+        _LOG.log(
+            level,
+            "job %s of the outbox didn't arrive, try %d, next in %.1f s: %s",
+            row.id, row.tries, wait, error,
+        )  # fmt: skip
+        problem = f"{type(error).__name__}: {error}".replace("\0", "")[:1000]
         async with self._pool.connection() as connection:
             await connection.execute(
                 "UPDATE job_outbox SET next_try_at = now() + %s, last_error = %s WHERE id = %s",
-                (timedelta(seconds=wait), error[:1000], row.id),
+                (timedelta(seconds=wait), problem, row.id),
             )
 
     def _wait_after(self, tries: int) -> float:

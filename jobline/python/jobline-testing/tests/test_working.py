@@ -274,12 +274,14 @@ async def test_a_handler_that_wont_stop_doesnt_keep_the_worker(
             with contextlib.suppress(asyncio.CancelledError):
                 await release.wait()
 
-    async with asyncio.timeout(10):
-        async with working(jobline, stubborn, grace=0.2):
-            job = await client.enqueue(echo("a"))
-            await began.wait()
-    assert (await client.get(job.id)).state is JobState.WAITING
-    release.set()
+    try:
+        async with asyncio.timeout(10):
+            async with working(jobline, stubborn, grace=0.2):
+                job = await client.enqueue(echo("a"))
+                await began.wait()
+        assert (await client.get(job.id)).state is JobState.WAITING
+    finally:
+        release.set()  # or the event loop could never be closed
 
 
 async def test_the_worker_outlives_jobline(jobline: JoblineServer, client: JoblineClient) -> None:
@@ -311,11 +313,15 @@ async def test_no_more_jobs_at_once_than_slots(
     jobline: JoblineServer, client: JoblineClient
 ) -> None:
     now, most = 0, 0
+    full = asyncio.Event()
 
     async def count(_: Job, __: Progress) -> None:
         nonlocal now, most
         now += 1
         most = max(most, now)
+        if now == 3:
+            full.set()
+        await asyncio.wait_for(full.wait(), 10)  # the first ones, for each other
         await asyncio.sleep(0.05)
         now -= 1
 

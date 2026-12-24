@@ -6,9 +6,13 @@ import hashlib
 import hmac
 import json
 
+import httpx
 import pytest
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -17,6 +21,7 @@ from toy_project import Receiver, echo, eventually
 from jobline_client import (
     EventVerifier,
     InvalidEventError,
+    InvalidJobError,
     JoblineClient,
     JoblineRefusedError,
     JoblineUnavailableError,
@@ -134,6 +139,104 @@ async def test_a_refused_job_stays_and_says_why(
     assert len(rows) == 1
     assert rows[0][0] == 1
     assert "there is no kind nothing" in rows[0][1]
+
+
+async def test_no_row_and_no_answer_stops_the_relay(
+    project: AsyncConnectionPool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whatever is in the outbox, and whatever comes back, the other jobs go their way."""
+    monkeypatch.setattr("jobline_client.relay._AT_ONCE", 3)
+    delivered: list[dict[str, object]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        match body.get("key"):
+            case None:
+                return httpx.Response(400, json={"title": "x", "status": 400, "code": "invalid"})
+            case "a friendly page":
+                return httpx.Response(200, text="<html>Back soon</html>")
+            case "a dropped connection":
+                raise httpx.ReadError("gone")
+        delivered.append(body)
+        # What a newer Jobline might say: more fields, and states nobody here knows.
+        return httpx.Response(201, json={"id": "j_1", "state": "dreaming"})
+
+    rows = [
+        "not even JSON\\",
+        '{"kind": "echo"}',
+        '{"kind": "echo", "key": "a friendly page"}',
+        '{"kind": "echo", "key": "a dropped connection"}',
+        *(f'{{"kind": "echo", "key": "k{number}", "new_field": 1}}' for number in range(6)),
+    ]
+    async with project.connection() as connection, connection.cursor() as cursor:
+        await cursor.executemany(
+            "INSERT INTO job_outbox (body) VALUES (%s)", [(row,) for row in rows]
+        )
+    transport = httpx.MockTransport(answer)
+    async with JoblineClient("http://jobline", "key", transport=transport) as client:
+        relaying = asyncio.create_task(Relay(project, client).run())
+        await eventually("the good ones arrive", lambda: len(delivered) == 6)
+        await asyncio.sleep(0.2)
+        assert not relaying.done()
+        relaying.cancel()
+    # Each is delivered as it was saved, also what this version doesn't know.
+    assert sorted(str(body["key"]) for body in delivered) == [f"k{number}" for number in range(6)]
+    assert all(body["new_field"] == 1 for body in delivered)
+    async with project.connection() as connection:
+        left = await (
+            await connection.execute("SELECT body, last_error FROM job_outbox ORDER BY id")
+        ).fetchall()
+    assert [row[0] for row in left] == rows[:4]
+    assert all(row[1] for row in left)
+
+
+async def test_a_job_that_cant_be_delivered_undoes_the_transaction(
+    project: AsyncConnectionPool,
+) -> None:
+    with pytest.raises(InvalidJobError):
+        async with project.connection() as connection:
+            await connection.execute("INSERT INTO thing VALUES ('undone')")
+            await enqueue(connection, echo("a\0b"))
+    async with project.connection() as connection:
+        assert await (await connection.execute("SELECT * FROM thing")).fetchall() == []
+
+
+async def test_a_job_is_only_asked_for_inside_a_transaction(project_database: str) -> None:
+    async with await AsyncConnection.connect(project_database, autocommit=True) as connection:
+        with pytest.raises(RuntimeError, match="transaction"):
+            await enqueue(connection, echo("alone"))
+        async with connection.transaction():
+            await enqueue(connection, echo("together"))
+        assert (await outbox_state(connection)).waiting == 1
+
+
+async def test_the_relay_is_a_step_in_the_trace(
+    project: AsyncConnectionPool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spans = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(spans))
+    tracer = provider.get_tracer("test")
+    monkeypatch.setattr("jobline_client.relay._TRACER", tracer)
+    sent: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request.headers["traceparent"])
+        return httpx.Response(201, json={"id": "j_1"})
+
+    with tracer.start_as_current_span("a request"):
+        async with project.connection() as connection:
+            await enqueue(connection, echo("traced"))
+    transport = httpx.MockTransport(answer)
+    async with JoblineClient("http://jobline", "key", transport=transport) as client:
+        assert await Relay(project, client).round() == 1
+    asked, relayed = spans.get_finished_spans()
+    assert relayed.parent is not None
+    assert asked.context is not None
+    assert relayed.context is not None
+    assert relayed.parent.span_id == asked.context.span_id
+    step = trace.format_span_id(relayed.context.span_id)
+    assert [header.split("-")[2] for header in sent] == [step]
 
 
 async def test_the_trace_of_whoever_asks_goes_all_the_way(

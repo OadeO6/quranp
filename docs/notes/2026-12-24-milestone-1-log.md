@@ -57,6 +57,18 @@ Built together, because the client's and the worker's side change the same rows;
 
 **Review of part 4** (no blocker, 10 should fix, 3 minor, all fixed): a worker of several pools only got jobs of the first; a copy that lost the lock kept its open asks; turns could starve somebody who came back ([0083](../decisions.md#queues-and-placing)); one hanging event delayed all others; the kill test didn't lose answers and didn't cut the lock; the signature was only tested against itself.
 
+**Review 3, of all fixes to parts 2 to 4** (no blocker, 3 should fix, 5 minor, all fixed). Found by silencing one single database connection: a loop waited on it for ever while `/readyz` said all was well. Now every step of work with the database has a time limit. Also: a hand-out whose answer was lost could give more jobs than slots, and a worker of several pools was served unevenly.
+
+## Part 5: Jobline's Python libraries
+
+**Built:** `jobline-client` (`enqueue` inside one's own transaction, the relay, the API, the event check, SQLAlchemy), `jobline-worker` (a worker is one function), `jobline-testing` (a pretend worker that misbehaves on request, and a real Jobline for tests).
+
+**Verified:** against a real Jobline and Postgres; a kill test with askers, relays, workers and Jobline as processes; and a scripted Jobline in memory for what a real one rarely does. 20 planted faults: 19 are caught, and the last one changes nothing, because a second check covers it.
+
+**Review 1** (4 blockers, 11 should fix, 6 minor, all fixed). The blockers had one pattern: one bad value stopped everything. A progress mark with a NUL character ended the worker and all its jobs; a broken file name in a result left its job hanging; one odd row stopped the relay for good. The cause was that one task both talked to Jobline and ran the handler. The worker was **rebuilt**: every attempt has a task of ours that always speaks to its end, and one for the handler, the only thing a stop cancels.
+
+Found on the way by its new tests: a worker asked without a pause when Jobline answered at once with nothing.
+
 ## Things to know
 
 * **A remote exists that this session didn't create.** At 12:33:54 UTC the private GitHub repository `OadeO6/quranp` was created, and at 12:34:12 the first four commits were pushed to it from this machine. No command of this session or its reviewers did that. The brief leaves remotes and pushes to the owner, so nothing was changed or pushed since; the owner is asked whether it was meant.

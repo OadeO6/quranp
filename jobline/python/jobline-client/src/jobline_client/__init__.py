@@ -23,6 +23,7 @@ from jobline_client.client import (
     JoblineUnavailableError,
 )
 from jobline_client.events import EventVerifier, InvalidEventError
+from jobline_client.message import InvalidJobError
 from jobline_client.outbox import OUTBOX_SCHEMA, OutboxState, enqueue, outbox_state
 from jobline_client.relay import Relay
 
@@ -31,6 +32,7 @@ __all__ = [
     "EventVerifier",
     "FailedPage",
     "InvalidEventError",
+    "InvalidJobError",
     "Job",
     "JobChanged",
     "JobChangedEvent",

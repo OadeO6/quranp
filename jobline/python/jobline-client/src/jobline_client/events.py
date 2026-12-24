@@ -49,9 +49,7 @@ class EventVerifier:
         if abs((time.time() if now is None else now) - timestamp) > _TOLERANCE_SECONDS:
             message = "the message is too old, or from the future"
             raise InvalidEventError(message)
-        signed = f"{message_id}.{timestamp}.".encode() + body
-        digest = hmac.new(self._key, signed, hashlib.sha256).digest()
-        expected = "v1," + base64.b64encode(digest).decode()
+        expected = self._signature(message_id, timestamp, body)
         if not any(hmac.compare_digest(expected.encode(), given.encode()) for given in signatures):
             message = "the signature is wrong"
             raise InvalidEventError(message)
@@ -64,3 +62,17 @@ class EventVerifier:
             message = "the message carries another event than its headers say"
             raise InvalidEventError(message)
         return event
+
+    def sign(self, message_id: str, body: bytes, *, now: float | None = None) -> dict[str, str]:
+        """Return the headers Jobline would send, for testing a receiver."""
+        timestamp = int(time.time() if now is None else now)
+        return {
+            "webhook-id": message_id,
+            "webhook-timestamp": str(timestamp),
+            "webhook-signature": self._signature(message_id, timestamp, body),
+        }
+
+    def _signature(self, message_id: str, timestamp: int, body: bytes) -> str:
+        signed = f"{message_id}.{timestamp}.".encode() + body
+        digest = hmac.new(self._key, signed, hashlib.sha256).digest()
+        return "v1," + base64.b64encode(digest).decode()

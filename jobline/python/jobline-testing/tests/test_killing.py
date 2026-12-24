@@ -73,13 +73,15 @@ async def test_nothing_is_lost_and_nothing_counts_twice(
         jobline.kill()
         jobline.start()
 
-    victims: list[Callable[[], None]] = [kill_jobline, *(p.kill for p in relays + workers)]
+    # Dealt like cards, so that everybody has their turn.
+    everybody: list[Callable[[], None]] = [kill_jobline, *(p.kill for p in relays + workers)]
+    victims = [kill for _ in range(4) for kill in random.sample(everybody, k=len(everybody))]
     try:
         async with asyncio.timeout(60):
             asking = [asyncio.create_task(until_done(asker)) for asker in askers]
-            for _ in range(30):
+            for kill in victims:
                 await asyncio.sleep(random.uniform(0.1, 0.7))  # noqa: S311
-                random.choice(victims)()  # noqa: S311
+                kill()
             await asyncio.gather(*asking)
 
         with psycopg.connect(project_database) as connection:
