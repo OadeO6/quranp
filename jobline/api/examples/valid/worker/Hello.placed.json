@@ -1,7 +1,7 @@
 {
   "session": "s_4f9d2c7b1e8a4d60",
   "pools": [
-    "cpu"
+    "slow"
   ],
   "slots": 2,
   "max_size": 3600.5,

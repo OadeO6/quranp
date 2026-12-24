@@ -28,7 +28,7 @@ Nothing else runs on it ([job-system](../job-system.md#how-it-is-built-the-way-e
 |---|---|---|
 | `job_active` | job waiting or running; small | kind, **key** (unique), state, pool, fairness key, size, tries, next try at, expiry, input, place of the result, build wanted |
 | `job_history` | finished job; partitioned by time | the same, with its end state and reason |
-| `job_holder` | job and holder | who still needs the job |
+| `job_holder` | job and holder | since when it needs the job, and when it let go; kept, so that a late repeat of its enqueue is recognised |
 | `attempt` | try on a worker | job, worker, state, last sign of life, last mark, error, Modal call ID, cost, last known state of the code |
 | `event` | thing that happened; partitioned by time | job, attempt, number, kind, time, data |
 | `worker` | plugged-in worker | name, what it serves, build, places, last seen, allowed or not |
@@ -42,6 +42,6 @@ Row IDs on busy tables are growing numbers; public IDs are separate.
 
 A **processing job's key** is the audio hash, the options that change processing (`waqf`), and the minimum accepted processing version. **The same key gives the same job**, waiting, running or finished long ago, on CPU or GPU. The database allows only one, so two requests in the same instant can't start two. `force` makes a new job on purpose, with a key of its own.
 
-This is why reuse, joining a running job and repeating a call safely all work with one mechanism.
+This is why reuse and joining a running job work with one mechanism. Repeating a call safely needs the holder too ([0076](../decisions.md#the-job-system)).
 
 An **`extract` job's key** is the file hash plus the extractor version, so a file is never extracted twice.

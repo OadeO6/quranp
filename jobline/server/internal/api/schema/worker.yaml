@@ -8,9 +8,27 @@ info:
 
 
     An attempt belongs to its worker until it is over: finished, or declared lost because the worker
-    was silent, never started it, or didn't stop when asked. From then on every call about it is
-    answered `over` (or refused with `attempt_over`), whatever the worker did meanwhile, and only
-    then can the job be given out again.
+    was silent, never started it, or didn't stop when asked. Only then can the job be given out
+    again. From then on `started` and `report` answer `over` for it, and `finish` is refused with
+    `attempt_over`, whatever the worker did meanwhile. The one exception is a repeated `finish`: it
+    is answered like the first.
+
+
+    A session is over when it said `bye`, or when Jobline doesn't know it. Its calls are refused with
+    `session_over`; the worker then drops every attempt it has, makes a new session and says `hello`.
+    A session that was silent for too long has lost its attempts, but is not over: its next call
+    brings it back, and it can ask for work again.
+
+
+    What an attempt's end means for the job:
+
+
+    | the worker says | nobody asked it to stop | asked: stuck, or over its time limit | asked: nobody needs the job |
+    |---|---|---|---|
+    | `done` | done | done | cancelled |
+    | `failed` | tried again after a wait, or failed after the last try or without `retry` | counts as a failed try | cancelled |
+    | `stopped` | back to its place in the queue; doesn't count as a try | counts as a failed try | cancelled |
+    | nothing (declared lost) | back to its place in the queue; the first ones don't count as tries | counts as a failed try | cancelled |
 security:
   - key: []
 paths:
@@ -36,9 +54,13 @@ paths:
       operationId: ask
       summary: I have free slots
       description: >-
-        Held open until there is work or the wait is over; then the list is empty. An attempt that
-        was given to this session before, hasn't started and isn't in `holding` is in the answer
-        again, so nothing is stranded when an answer gets lost.
+        Held open until there is work or the wait is over; then the list is empty. A session has one
+        open ask: a new one ends the one before, which is answered with an empty list.
+
+
+        An attempt that was given to this session before, hasn't started and isn't in `holding` is in
+        the answer again, so nothing is stranded when an answer gets lost. The same attempt can
+        therefore arrive twice; it is run once.
       requestBody:
         required: true
         content:
@@ -55,7 +77,11 @@ paths:
   /v1/worker/started:
     post:
       operationId: started
-      summary: An attempt is running
+      summary: I am about to run an attempt
+      description: >-
+        The work begins only after the answer `go_on`. Without an answer, repeat the call: until it
+        is answered, the attempt may already belong to someone else. With `stop` or `over` the work
+        never begins; after `stop`, say `finish` with `stopped`.
       requestBody:
         required: true
         content:
@@ -75,7 +101,8 @@ paths:
       summary: I am alive, and this is how far my attempts are
       description: >-
         A sign of life for the session, to be sent every `report_every_s` seconds even without any
-        attempt, and at once with a new mark.
+        attempt, and at once with a new mark. It names every attempt the worker is running, with or
+        without new marks: the answer is how a worker hears that it should stop one.
       requestBody:
         required: true
         content:
@@ -83,7 +110,7 @@ paths:
             schema: { $ref: '#/components/schemas/Report' }
       responses:
         '200':
-          description: What to do with each attempt named in the report.
+          description: 'What to do with each attempt named in the report, in the same order.'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Verdicts' }
@@ -94,15 +121,16 @@ paths:
       operationId: finish
       summary: An attempt ended
       description: >-
-        Repeat it until it is answered. Refused with `attempt_over` when the attempt was over
-        already for another reason; the result then doesn't count.
+        Repeat it until it is answered. The first `finish` of an attempt counts; a later one is
+        answered the same and changes nothing. Refused with `attempt_over` when the attempt was
+        declared lost before; its result then doesn't count.
       requestBody:
         required: true
         content:
           application/json:
             schema: { $ref: '#/components/schemas/Finish' }
       responses:
-        '204': { description: Recorded, now or by an earlier call. }
+        '204': { description: 'Recorded, now or by an earlier call.' }
         default: { $ref: './common.yaml#/components/responses/Problem' }
 
   /v1/worker/bye:
@@ -110,8 +138,8 @@ paths:
       operationId: bye
       summary: I am going away
       description: >-
-        No more work for this session. Attempts it still has are lost at once, so a worker finishes
-        or stops them first.
+        No more work for this session. Attempts it still has are lost at once, so a worker first
+        finishes them, or stops them and says `finish` with `stopped`.
       requestBody:
         required: true
         content:
@@ -126,6 +154,8 @@ components:
     key: { $ref: './common.yaml#/components/securitySchemes/key' }
 
   schemas:
+    Problem: { $ref: './common.yaml#/components/schemas/Problem' }
+
     Session:
       type: string
       minLength: 16
@@ -223,7 +253,11 @@ components:
       required: [session, attempts]
       properties:
         session: { $ref: '#/components/schemas/Session' }
-        attempts: { type: array, items: { $ref: '#/components/schemas/AttemptReport' } }
+        attempts:
+          type: array
+          items: { $ref: '#/components/schemas/AttemptReport' }
+          description: 'Every attempt the worker is running, with or without new marks.'
+
 
     AttemptReport:
       type: object
@@ -269,17 +303,20 @@ components:
         outcome:
           type: string
           enum: [done, failed, stopped]
-          description: '`stopped`: it was asked to stop, and did.'
+          description: >-
+            `stopped`: ended early, because the worker was asked to stop it or is going away.
         result:
           type: object
           additionalProperties: true
           x-go-type: json.RawMessage
-          description: With `done`; at most 64 KiB. Anything large is stored first and named here.
+          description: 'With `done`; at most 64 KiB. Anything large is stored first and named here.'
         failure: { $ref: './common.yaml#/components/schemas/Failure' }
         retry:
           type: boolean
           default: true
-          description: With `failed`; false when another try can't help, such as a broken input.
+          description: 'With `failed`; false when another try can''t help, such as a broken input.'
+      if: { properties: { outcome: { const: failed } } }
+      then: { required: [failure] }
 
     Bye:
       type: object

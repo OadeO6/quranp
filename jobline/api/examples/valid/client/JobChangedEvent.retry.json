@@ -1,0 +1,26 @@
+{
+  "specversion": "1.0",
+  "id": "e_01",
+  "source": "jobline",
+  "type": "jobline.job_changed",
+  "subject": "j_1",
+  "time": "2026-12-24T10:00:09.250123Z",
+  "datacontenttype": "application/json",
+  "data": {
+    "job": "j_1",
+    "kind": "echo",
+    "key": "k1",
+    "holders": [
+      "h1"
+    ],
+    "sequence": 4,
+    "from": "running",
+    "to": "waiting",
+    "attempt": 1,
+    "next_try_at": "2026-12-24T10:00:09.250123Z",
+    "failure": {
+      "reason": "bad_input",
+      "message": "the page has no text"
+    }
+  }
+}

@@ -15,7 +15,7 @@ from pathlib import Path
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 JOBLINE = Path("jobline")
-HOST_PROJECT = re.compile(r"quran", re.IGNORECASE)
+HOST_PROJECT = re.compile(r"quran|recitation|\bwaqf\b|\bsurah\b|\bayah\b", re.IGNORECASE)
 
 # The ways a file writes a path that climbs: ../../x or just .., join("..", "..", "x"),
 # parents[2], and Path(__file__).parent.parent.

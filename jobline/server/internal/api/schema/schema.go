@@ -10,6 +10,8 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -81,6 +83,9 @@ func (s *Set) Check(contract Contract, name string, body []byte) error {
 	if err != nil {
 		return &InvalidError{Problems: []string{"the body is not JSON"}}
 	}
+	if found := unreadable(value, ""); len(found) > 0 {
+		return &InvalidError{Problems: found}
+	}
 	if err := compiled.Validate(value); err != nil {
 		if invalid, ok := errors.AsType[*jsonschema.ValidationError](err); ok {
 			return &InvalidError{Problems: problems(invalid)}
@@ -88,17 +93,6 @@ func (s *Set) Check(contract Contract, name string, body []byte) error {
 		return fmt.Errorf("check a message against %s of %s: %w", name, contract, err)
 	}
 	return nil
-}
-
-// Names lists the schemas of a contract.
-func (s *Set) Names(contract Contract) []string {
-	var names []string
-	for key := range s.schemas {
-		if name, ok := strings.CutPrefix(key, string(contract)+"/"); ok {
-			names = append(names, name)
-		}
-	}
-	return names
 }
 
 // InvalidError is a message that doesn't fit its schema.
@@ -135,6 +129,39 @@ func schemaNames(document any) ([]string, error) {
 		names = append(names, name)
 	}
 	return names, nil
+}
+
+// freeForm are the fields whose content is the project's own.
+var freeForm = []string{"input", "result"}
+
+// unreadable finds what a schema lets through and the server would then read
+// wrongly or couldn't save:
+//
+//   - a field name with capitals: Go matches names without regard to case, so
+//     such a field would overwrite the real one after the check;
+//   - a NUL character, which Postgres can't keep in a text.
+func unreadable(value any, place string) []string {
+	var found []string
+	switch value := value.(type) {
+	case map[string]any:
+		for name, inner := range value {
+			if name != strings.ToLower(name) {
+				found = append(found, place+"/"+name+": field names have no capitals")
+			}
+			if !slices.Contains(freeForm, name) {
+				found = append(found, unreadable(inner, place+"/"+name)...)
+			}
+		}
+	case []any:
+		for i, inner := range value {
+			found = append(found, unreadable(inner, place+"/"+strconv.Itoa(i))...)
+		}
+	case string:
+		if strings.ContainsRune(value, 0) {
+			found = append(found, place+": holds a NUL character")
+		}
+	}
+	return found
 }
 
 // problems flattens the validator's tree to its leaves, which are the causes.

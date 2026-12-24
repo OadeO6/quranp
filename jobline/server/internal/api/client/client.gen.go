@@ -19,39 +19,6 @@ import (
 	"github.com/oapi-codegen/runtime"
 )
 
-// Defines values for AttemptState.
-const (
-	AttemptStateCancelled AttemptState = "cancelled"
-	AttemptStateDone      AttemptState = "done"
-	AttemptStateFailed    AttemptState = "failed"
-	AttemptStateGiven     AttemptState = "given"
-	AttemptStateLost      AttemptState = "lost"
-	AttemptStateRunning   AttemptState = "running"
-	AttemptStateStuck     AttemptState = "stuck"
-)
-
-// Valid indicates whether the value is a known member of the AttemptState enum.
-func (e AttemptState) Valid() bool {
-	switch e {
-	case AttemptStateCancelled:
-		return true
-	case AttemptStateDone:
-		return true
-	case AttemptStateFailed:
-		return true
-	case AttemptStateGiven:
-		return true
-	case AttemptStateLost:
-		return true
-	case AttemptStateRunning:
-		return true
-	case AttemptStateStuck:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for JobChangedEventDatacontenttype.
 const (
 	Applicationjson JobChangedEventDatacontenttype = "application/json"
@@ -99,28 +66,28 @@ func (e JobChangedEventType) Valid() bool {
 
 // Defines values for JobState.
 const (
-	JobStateCancelled JobState = "cancelled"
-	JobStateDone      JobState = "done"
-	JobStateFailed    JobState = "failed"
-	JobStateGiven     JobState = "given"
-	JobStateRunning   JobState = "running"
-	JobStateWaiting   JobState = "waiting"
+	Cancelled JobState = "cancelled"
+	Done      JobState = "done"
+	Failed    JobState = "failed"
+	Given     JobState = "given"
+	Running   JobState = "running"
+	Waiting   JobState = "waiting"
 )
 
 // Valid indicates whether the value is a known member of the JobState enum.
 func (e JobState) Valid() bool {
 	switch e {
-	case JobStateCancelled:
+	case Cancelled:
 		return true
-	case JobStateDone:
+	case Done:
 		return true
-	case JobStateFailed:
+	case Failed:
 		return true
-	case JobStateGiven:
+	case Given:
 		return true
-	case JobStateRunning:
+	case Running:
 		return true
-	case JobStateWaiting:
+	case Waiting:
 		return true
 	default:
 		return false
@@ -136,12 +103,11 @@ type Attempt struct {
 	GivenAt   time.Time             `json:"given_at"`
 	Number    int                   `json:"number"`
 	StartedAt *time.Time            `json:"started_at,omitempty"`
-	State     AttemptState          `json:"state"`
-	Worker    string                `json:"worker"`
-}
 
-// AttemptState defines model for AttemptState.
-type AttemptState string
+	// State `given` or `running`; then how the worker ended it: `done`, `failed`, `stuck` (it had to be stopped), `cancelled` or `handed_back`; or `lost`, when Jobline ended it because the worker was silent, never started it or didn't stop. Left open: values may be added.
+	State  string `json:"state"`
+	Worker string `json:"worker"`
+}
 
 // FailedPage defines model for FailedPage.
 type FailedPage struct {
@@ -159,11 +125,13 @@ type Job struct {
 	// Failure Why an attempt or a job failed.
 	Failure     *externalRef0.Failure `json:"failure,omitempty"`
 	FairnessKey *string               `json:"fairness_key,omitempty"`
-	Holders     []string              `json:"holders"`
-	Id          string                `json:"id"`
-	Input       json.RawMessage       `json:"input"`
-	Key         string                `json:"key"`
-	Kind        string                `json:"kind"`
+
+	// Holders Who needs it now; without those who let go.
+	Holders []string        `json:"holders"`
+	Id      string          `json:"id"`
+	Input   json.RawMessage `json:"input"`
+	Key     string          `json:"key"`
+	Kind    string          `json:"kind"`
 
 	// NextTryAt A waiting job that failed a try is not handed out before this.
 	NextTryAt *time.Time `json:"next_try_at,omitempty"`
@@ -175,7 +143,9 @@ type Job struct {
 	// Result What the worker returned; large results are stored elsewhere and named here.
 	Result *json.RawMessage `json:"result,omitempty"`
 	Size   *float64         `json:"size,omitempty"`
-	State  JobState         `json:"state"`
+
+	// State `waiting`, `given` to a worker, or `running`; then `done`, `failed` (gave up; kept for a rerun) or `cancelled` (nobody needed it any more, or it expired).
+	State JobState `json:"state"`
 
 	// Stopping A worker was asked to stop it.
 	Stopping bool     `json:"stopping"`
@@ -189,18 +159,27 @@ type JobChanged struct {
 
 	// Failure Why an attempt or a job failed.
 	Failure *externalRef0.Failure `json:"failure,omitempty"`
-	From    JobState              `json:"from"`
-	Holders []string              `json:"holders"`
-	Job     string                `json:"job"`
-	Key     string                `json:"key"`
-	Kind    string                `json:"kind"`
+
+	// From Absent when nothing changed for the job: the holders named have just asked for it, and this is where it stands.
+	From *JobState `json:"from,omitempty"`
+
+	// Holders Whom the event is for: everyone who needs the job, or, once nobody does, the last to let go.
+	Holders []string `json:"holders"`
+	Job     string   `json:"job"`
+	Key     string   `json:"key"`
+	Kind    string   `json:"kind"`
+
+	// NextTryAt Only when a try failed and the job waits for the next.
+	NextTryAt *time.Time `json:"next_try_at,omitempty"`
 
 	// Result Only when the job is done.
 	Result *json.RawMessage `json:"result,omitempty"`
 
-	// Sequence Counts this job's changes; a higher one is later.
-	Sequence int      `json:"sequence"`
-	To       JobState `json:"to"`
+	// Sequence Counts what was told about this job; a higher one is later.
+	Sequence int `json:"sequence"`
+
+	// To `waiting`, `given` to a worker, or `running`; then `done`, `failed` (gave up; kept for a rerun) or `cancelled` (nobody needed it any more, or it expired).
+	To JobState `json:"to"`
 }
 
 // JobChangedEvent defines model for JobChangedEvent.
@@ -231,7 +210,7 @@ type JobChangedEventSpecversion string
 // JobChangedEventType defines model for JobChangedEvent.Type.
 type JobChangedEventType string
 
-// JobState defines model for JobState.
+// JobState `waiting`, `given` to a worker, or `running`; then `done`, `failed` (gave up; kept for a rerun) or `cancelled` (nobody needed it any more, or it expired).
 type JobState string
 
 // JobTimes defines model for JobTimes.
@@ -247,14 +226,11 @@ type JobTimes struct {
 
 // NewJob defines model for NewJob.
 type NewJob struct {
-	// ExpiresAt Not started by then, the job is dropped.
+	// ExpiresAt Waiting at that moment, whether for its first try or another, the job is cancelled with the reason `expired`.
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 
 	// FairnessKey For placed pools, who takes turns. A job without one is its own key.
 	FairnessKey *string `json:"fairness_key,omitempty"`
-
-	// Force Make a new job even if one with this key exists. The older one and its result stay.
-	Force *bool `json:"force,omitempty"`
 
 	// Holder Who needs the job, in the client's own words. It is told about the job in every event, and makes a repeated call recognisable.
 	Holder string `json:"holder"`
@@ -273,6 +249,9 @@ type NewJob struct {
 	Size *float64 `json:"size,omitempty"`
 }
 
+// Problem An RFC 9457 problem. Programs decide by `code`, never by the texts.
+type Problem = externalRef0.Problem
+
 // Release defines model for Release.
 type Release struct {
 	Holder string `json:"holder"`
@@ -285,7 +264,9 @@ type Reran struct {
 
 	// Left Still failed, because another job with the same kind and key is active or the kind may not run in the pool asked for.
 	Left []string `json:"left"`
-	More bool     `json:"more"`
+
+	// Next Absent when all were seen.
+	Next *string `json:"next,omitempty"`
 }
 
 // Rerun defines model for Rerun.
@@ -296,20 +277,23 @@ type Rerun struct {
 	// FailedUntil Only a failure up to this moment, usually the job's `finished_at`. A repeated call then leaves alone a job that has been rerun and failed again.
 	FailedUntil time.Time `json:"failed_until"`
 
-	// Pool Another pool
+	// Pool Another pool, if the kind may run there.
 	Pool *string `json:"pool,omitempty"`
 }
 
 // RerunMany defines model for RerunMany.
 type RerunMany struct {
-	By          string     `json:"by"`
+	By string `json:"by"`
+
+	// Cursor The `next` of the call before.
+	Cursor      *string    `json:"cursor,omitempty"`
 	FailedFrom  *time.Time `json:"failed_from,omitempty"`
 	FailedUntil time.Time  `json:"failed_until"`
 	Kind        *string    `json:"kind,omitempty"`
 	Pool        *string    `json:"pool,omitempty"`
 	Reason      *string    `json:"reason,omitempty"`
 
-	// ToPool Another pool
+	// ToPool Another pool, for all of them.
 	ToPool *string `json:"to_pool,omitempty"`
 }
 

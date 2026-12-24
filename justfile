@@ -62,7 +62,7 @@ _test-tools:
     uv run pytest -q tools
 
 _lint-scripts:
-    uv run shellcheck tools/*.sh
+    uv run shellcheck tools/*.sh jobline/*.sh
     "$(go -C tools tool -n actionlint)" -shellcheck "$(uv run which shellcheck)"
 
 _borders:
@@ -75,7 +75,7 @@ _compose:
     {{ compose }} config --quiet
 
 _jobline-lint:
-    cd jobline/server && {{ golangci }} run
+    cd jobline/server && {{ golangci }} run --allow-serial-runners
 
 _jobline-server:
     cd jobline/server && go test -race ./...

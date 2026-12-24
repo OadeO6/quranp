@@ -4,7 +4,6 @@
       "id": "j_1",
       "kind": "echo",
       "key": "k1",
-      "state": "failed",
       "pool": "echo",
       "holders": [
         "h1"
@@ -20,8 +19,8 @@
           "started_at": "2026-12-24T10:00:01.250123Z",
           "ended_at": "2026-12-24T10:00:02.250123Z",
           "failure": {
-            "reason": "not_audio",
-            "message": "no audio stream"
+            "reason": "bad_input",
+            "message": "the page has no text"
           }
         }
       ],
@@ -32,9 +31,10 @@
         "started_at": "2026-12-24T10:00:01.250123Z",
         "finished_at": "2026-12-24T10:00:02.250123Z"
       },
+      "state": "failed",
       "failure": {
-        "reason": "not_audio",
-        "message": "no audio stream"
+        "reason": "bad_input",
+        "message": "the page has no text"
       }
     }
   ],

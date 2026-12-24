@@ -12,7 +12,7 @@
 
 **2. Every receiver is idempotent.** Delivery repeats, so receiving twice must do no harm.
 
-* Jobs have keys: the same key is the same job.
+* Jobs have keys and holders: the same key is the same job, and the same holder asking again changes nothing.
 * Events have IDs and are stored once.
 * API calls carry an `Idempotency-Key`.
 
@@ -31,7 +31,7 @@ Rules 1 and 2 together give "exactly once" in effect: "at least once", plus "the
 
 | action | writes to | how it stays consistent |
 |---|---|---|
-| a request is accepted and its job asked for | *requests*' database + the job system | rule 1 through transactional enqueue; rule 2 in the job system (job key) |
+| a request is accepted and its job asked for | *requests*' database + the job system | rule 1 through transactional enqueue; rule 2 in the job system (job key and holder, [0076](decisions.md#the-job-system)) |
 | *files* asks for an `extract` job | the same | the same |
 | a request changes state, its file is recorded, its translation saved | *requests*' database only | one ordinary transaction: the modules share the database |
 | a job changes state and *requests* must hear | the job system's database + *requests* | the job system's built-in outbox; rule 2 in *requests* (event IDs) |

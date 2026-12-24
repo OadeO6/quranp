@@ -1,0 +1,21 @@
+{
+  "id": "j_1",
+  "kind": "echo",
+  "key": "k1",
+  "pool": "echo",
+  "holders": [
+    "h1"
+  ],
+  "input": {},
+  "stopping": false,
+  "attempts": [],
+  "times": {
+    "created_at": "2026-12-24T10:00:00.250123Z",
+    "queued_at": "2026-12-24T10:00:00.250123Z",
+    "finished_at": "2026-12-24T10:00:09.250123Z"
+  },
+  "state": "cancelled",
+  "failure": {
+    "reason": "expired"
+  }
+}

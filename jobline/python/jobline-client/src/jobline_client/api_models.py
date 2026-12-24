@@ -8,61 +8,6 @@ from typing import Annotated, Any, Literal
 from pydantic import AwareDatetime, BaseModel, Field
 
 
-class JobState(StrEnum):
-    WAITING = "waiting"
-    GIVEN = "given"
-    RUNNING = "running"
-    DONE = "done"
-    FAILED = "failed"
-    CANCELLED = "cancelled"
-
-
-class NewJob(BaseModel):
-    kind: Annotated[str, Field(max_length=100, min_length=1)]
-    key: Annotated[str, Field(max_length=500, min_length=1)]
-    """
-    What makes two jobs the same.
-    """
-    holder: Annotated[str, Field(max_length=200, min_length=1)]
-    """
-    Who needs the job, in the client's own words. It is told about the job in every event, and makes a repeated call recognisable.
-    """
-    input: dict[str, Any]
-    """
-    Handed to the worker as it is; at most 64 KiB.
-    """
-    pool: str | None = None
-    """
-    Needed only when the kind may run in more than one pool.
-    """
-    fairness_key: Annotated[str | None, Field(max_length=200, min_length=1)] = None
-    """
-    For placed pools, who takes turns. A job without one is its own key.
-    """
-    size: Annotated[float | None, Field(ge=0.0)] = None
-    """
-    For placed pools, how big the job is, in the unit the project chose.
-    """
-    expires_at: AwareDatetime | None = None
-    """
-    Not started by then, the job is dropped.
-    """
-    force: bool | None = False
-    """
-    Make a new job even if one with this key exists. The older one and its result stay.
-    """
-
-
-class Progress(BaseModel):
-    """
-    The latest progress mark.
-    """
-
-    doing: Annotated[str, Field(max_length=100, min_length=1)]
-    done: Annotated[float, Field(ge=0.0)]
-    total: Annotated[float, Field(ge=0.0)]
-
-
 class Problem(BaseModel):
     """
     An RFC 9457 problem. Programs decide by `code`, never by the texts.
@@ -103,7 +48,7 @@ class Failure(BaseModel):
 
     reason: Annotated[str, Field(max_length=100, min_length=1)]
     """
-    A short code. The worker chooses its own; Jobline itself uses `lost`, `not_started`, `stuck`, `time_limit`, `expired` and `released`.
+    A short code. The worker chooses its own. Jobline's own: `lost` (the worker was silent), `not_started`, `handed_back`, `stuck` (no progress mark for too long), `time_limit`, and for a cancelled job `expired` and `released`.
     """
     message: Annotated[str | None, Field(max_length=10000)] = None
     """
@@ -111,14 +56,72 @@ class Failure(BaseModel):
     """
 
 
-class AttemptState(StrEnum):
+class Progress(BaseModel):
+    """
+    The latest progress mark.
+    """
+
+    doing: Annotated[str, Field(max_length=100, min_length=1)]
+    done: Annotated[float, Field(ge=0.0)]
+    total: Annotated[float, Field(ge=0.0)]
+
+
+class JobState(StrEnum):
+    """
+    `waiting`, `given` to a worker, or `running`; then `done`, `failed` (gave up; kept for a rerun) or `cancelled` (nobody needed it any more, or it expired).
+    """
+
+    WAITING = "waiting"
     GIVEN = "given"
     RUNNING = "running"
     DONE = "done"
     FAILED = "failed"
-    LOST = "lost"
-    STUCK = "stuck"
     CANCELLED = "cancelled"
+
+
+class NewJob(BaseModel):
+    kind: Annotated[str, Field(max_length=100, min_length=1)]
+    key: Annotated[str, Field(max_length=500, min_length=1)]
+    """
+    What makes two jobs the same.
+    """
+    holder: Annotated[str, Field(max_length=200, min_length=1)]
+    """
+    Who needs the job, in the client's own words. It is told about the job in every event, and makes a repeated call recognisable.
+    """
+    input: dict[str, Any]
+    """
+    Handed to the worker as it is; at most 64 KiB.
+    """
+    pool: str | None = None
+    """
+    Needed only when the kind may run in more than one pool.
+    """
+    fairness_key: Annotated[str | None, Field(max_length=200, min_length=1)] = None
+    """
+    For placed pools, who takes turns. A job without one is its own key.
+    """
+    size: Annotated[float | None, Field(ge=0.0)] = None
+    """
+    For placed pools, how big the job is, in the unit the project chose.
+    """
+    expires_at: AwareDatetime | None = None
+    """
+    Waiting at that moment, whether for its first try or another, the job is cancelled with the reason `expired`.
+    """
+
+
+class Attempt(BaseModel):
+    number: Annotated[int, Field(ge=1)]
+    worker: str
+    state: str
+    """
+    `given` or `running`; then how the worker ended it: `done`, `failed`, `stuck` (it had to be stopped), `cancelled` or `handed_back`; or `lost`, when Jobline ended it because the worker was silent, never started it or didn't stop. Left open: values may be added.
+    """
+    given_at: AwareDatetime
+    started_at: AwareDatetime | None = None
+    ended_at: AwareDatetime | None = None
+    failure: Failure | None = None
 
 
 class JobTimes(BaseModel):
@@ -147,7 +150,7 @@ class Rerun(BaseModel):
     """
     pool: str | None = None
     """
-    Another pool
+    Another pool, if the kind may run there.
     """
 
 
@@ -160,7 +163,11 @@ class RerunMany(BaseModel):
     pool: str | None = None
     to_pool: str | None = None
     """
-    Another pool
+    Another pool, for all of them.
+    """
+    cursor: str | None = None
+    """
+    The `next` of the call before.
     """
 
 
@@ -173,19 +180,28 @@ class Reran(BaseModel):
     """
     Still failed, because another job with the same kind and key is active or the kind may not run in the pool asked for.
     """
-    more: bool
+    next: str | None = None
+    """
+    Absent when all were seen.
+    """
 
 
 class JobChanged(BaseModel):
     job: str
     kind: str
     key: str
-    holders: list[str]
+    holders: Annotated[list[str], Field(min_length=1)]
+    """
+    Whom the event is for: everyone who needs the job, or, once nobody does, the last to let go.
+    """
     sequence: Annotated[int, Field(ge=1)]
     """
-    Counts this job's changes; a higher one is later.
+    Counts what was told about this job; a higher one is later.
     """
-    from_: Annotated[JobState, Field(alias="from")]
+    from_: Annotated[JobState | None, Field(alias="from")] = None
+    """
+    Absent when nothing changed for the job: the holders named have just asked for it, and this is where it stands.
+    """
     to: JobState
     attempt: Annotated[int, Field(ge=0)]
     """
@@ -195,38 +211,11 @@ class JobChanged(BaseModel):
     """
     Only when the job is done.
     """
+    next_try_at: AwareDatetime | None = None
+    """
+    Only when a try failed and the job waits for the next.
+    """
     failure: Failure | None = None
-
-
-class Attempt(BaseModel):
-    number: Annotated[int, Field(ge=1)]
-    worker: str
-    state: AttemptState
-    given_at: AwareDatetime
-    started_at: AwareDatetime | None = None
-    ended_at: AwareDatetime | None = None
-    failure: Failure | None = None
-
-
-class JobChangedEvent(BaseModel):
-    specversion: Literal["1.0"]
-    id: str
-    """
-    The same for every repeat of this event.
-    """
-    source: str
-    type: Literal["jobline.job_changed"]
-    subject: str
-    """
-    The job's ID.
-    """
-    time: AwareDatetime
-    datacontenttype: Literal["application/json"]
-    traceparent: str | None = None
-    """
-    CloudEvents' distributed tracing extension.
-    """
-    data: JobChanged
 
 
 class Job(BaseModel):
@@ -236,6 +225,9 @@ class Job(BaseModel):
     state: JobState
     pool: str
     holders: list[str]
+    """
+    Who needs it now; without those who let go.
+    """
     input: dict[str, Any]
     fairness_key: str | None = None
     size: float | None = None
@@ -266,3 +258,24 @@ class FailedPage(BaseModel):
     """
     Absent on the last page.
     """
+
+
+class JobChangedEvent(BaseModel):
+    specversion: Literal["1.0"]
+    id: str
+    """
+    The same for every repeat of this event.
+    """
+    source: str
+    type: Literal["jobline.job_changed"]
+    subject: str
+    """
+    The job's ID.
+    """
+    time: AwareDatetime
+    datacontenttype: Literal["application/json"]
+    traceparent: str | None = None
+    """
+    CloudEvents' distributed tracing extension.
+    """
+    data: JobChanged

@@ -10,7 +10,7 @@ This page is quranp's configuration of the [job system](job-system.md), in quran
 | `extract` | background | the extract worker, on our always-on server | a few per worker | 3, waiting longer each time | none: it takes seconds |
 | later: `push`, `email`, … | background | background workers of our backend | per kind | per kind | none |
 
-**What a kind declares:** its family, which workers serve it, how many may run at once, its time limit, its tries and the waits between them, whether it reports progress, and optionally an expiry. Adding a kind means declaring it and running a worker that serves it. Nothing else changes.
+**What a kind declares:** its family, its pools, its time limits, its tries and the waits between them, and whether it reports progress. How many run at once is up to the workers' places, and an expiry is given with each job. Adding a kind means declaring it and running a worker that serves it. Nothing else changes.
 
 **Background jobs are taken directly.** A background worker asks for the kinds it serves and gets the oldest job whose time has come; the database makes sure only one worker gets it. There are no turns, no moves and no placer. A failed try waits before the next one, longer each time. After the last try the job fails with its reason, and an alert is sent.
 
@@ -89,7 +89,7 @@ When too many jobs wait for the CPU servers and the GPU side has nothing to do, 
 |---|---|---|
 | **lost** | the worker stopped sending signs of life | the job goes back to the front of its queue for another place; the silent worker gets no new work until it reports again |
 | **stuck** | signs of life arrive, but no progress mark for 2 min | record where the code hangs, ask the worker to stop it (it ends the engine process or cancels the Modal call), and once it has stopped, or after 30 s, try once more elsewhere. Stuck twice: the job fails and we are alerted |
-| **finished, not reported** | the result is in storage but `finish` never came | the job system finds the attempt's result and closes the job |
+| **finished, not reported** | the result is in storage but `finish` never came | a worker repeats `finish` until it is answered. If it died before, it is a lost worker: the job runs again, and the next attempt writes to a place of its own |
 | **queue not moving** | the oldest waiting job is too old, or no worker is alive | alert |
 
 The job system checks these every few seconds. A healthy engine is never silent for two minutes, however long the recording ([engine](engine.md#progress-marks)).

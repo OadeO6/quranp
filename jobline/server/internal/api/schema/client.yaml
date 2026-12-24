@@ -5,7 +5,7 @@ info:
   description: >-
     What a project's services ask of Jobline. Every call may be repeated: the second time changes
     nothing. Optional fields are left out when they have no value, never sent as null. A receiver
-    ignores fields it doesn't know. Every call may carry a W3C `traceparent` header; the one sent
+    ignores fields it doesn't know. Text holds no NUL character. Every call may carry a W3C `traceparent` header; the one sent
     with an enqueue stays with the job.
 security:
   - key: []
@@ -15,10 +15,26 @@ paths:
       operationId: enqueueJob
       summary: Ask for a job
       description: >-
-        The same kind and key is the same job. If it is waiting or running, the caller joins it; if
-        it is done and the kind reuses results, the caller gets the finished job. A holder that
-        already asked for this kind and key gets the job it got then, whatever became of it, so
-        repeating a call whose answer was lost never starts anything.
+        The same kind and key is the same job.
+
+
+        A holder that asked for this kind and key before gets the job it got then, whatever became
+        of it, and nothing changes: repeating a call whose answer was lost never starts anything.
+
+
+        For a new holder: if the job is waiting or running, the holder joins it. If it is done and
+        the kind reuses results, the holder gets the finished job. Otherwise a new job is made; so a
+        key whose last job failed or was cancelled starts afresh.
+
+
+        Joining keeps the job's input, size and fairness key. The later expiry counts, and none
+        beats any. If the holder names another pool, the job is still waiting and the kind allows
+        that move, the job changes to that pool; otherwise it stays where it is. If the job was being
+        stopped because nobody needed it, it is wanted again.
+
+
+        A new holder is always told by an event too, which says where the job stands. So a caller
+        that never sees this answer still learns the job and, if it is done already, its result.
       requestBody:
         required: true
         content:
@@ -58,7 +74,9 @@ paths:
       operationId: releaseJob
       summary: A holder no longer needs a job
       description: >-
-        When the last holder lets go, a waiting job is cancelled and a running one is asked to stop.
+        When the last holder lets go, a waiting job is cancelled, and a worker that has the job is
+        asked to stop it. Whatever that worker then says, the job is cancelled, unless a new holder
+        came in the meantime.
       requestBody:
         required: true
         content:
@@ -79,8 +97,9 @@ paths:
       operationId: rerunJob
       summary: Put a failed job back in its queue
       description: >-
-        Its tries start again. A job that isn't failed, or failed after `failed_until`, is returned
-        as it is. If another job with the same kind and key is active, the failed one stays failed.
+        Its tries start again, and an expiry it had no longer counts. A job that isn't failed, or
+        failed after `failed_until`, is returned as it is. If another job with the same kind and key
+        is active, the failed one stays failed.
       requestBody:
         required: true
         content:
@@ -122,7 +141,8 @@ paths:
       operationId: rerunFailed
       summary: Put every failed job that matches back in its queue
       description: >-
-        Takes the oldest failures first, up to a limit for each call; `more` says to call again.
+        Takes the oldest failures first, up to a limit for each call. `next` in the answer says
+        where to go on; without it, all were seen.
       requestBody:
         required: true
         content:
@@ -166,7 +186,12 @@ components:
       schema: { type: string }
 
   schemas:
+    Problem: { $ref: './common.yaml#/components/schemas/Problem' }
+
     JobState:
+      description: >-
+        `waiting`, `given` to a worker, or `running`; then `done`, `failed` (gave up; kept for a
+        rerun) or `cancelled` (nobody needed it any more, or it expired).
       type: string
       enum: [waiting, given, running, done, failed, cancelled]
 
@@ -208,12 +233,9 @@ components:
         expires_at:
           type: string
           format: date-time
-          description: Not started by then, the job is dropped.
-        force:
-          type: boolean
-          default: false
           description: >-
-            Make a new job even if one with this key exists. The older one and its result stay.
+            Waiting at that moment, whether for its first try or another, the job is cancelled with
+            the reason `expired`.
 
     Job:
       type: object
@@ -224,7 +246,10 @@ components:
         key: { type: string }
         state: { $ref: '#/components/schemas/JobState' }
         pool: { type: string }
-        holders: { type: array, items: { type: string } }
+        holders:
+          type: array
+          items: { type: string }
+          description: Who needs it now; without those who let go.
         input: { type: object, additionalProperties: true, x-go-type: json.RawMessage }
         fairness_key: { type: string }
         size: { type: number, format: double }
@@ -252,15 +277,16 @@ components:
       properties:
         number: { type: integer, minimum: 1 }
         worker: { type: string }
-        state: { $ref: '#/components/schemas/AttemptState' }
+        state:
+          type: string
+          description: >-
+            `given` or `running`; then how the worker ended it: `done`, `failed`, `stuck` (it had to
+            be stopped), `cancelled` or `handed_back`; or `lost`, when Jobline ended it because the
+            worker was silent, never started it or didn't stop. Left open: values may be added.
         given_at: { type: string, format: date-time }
         started_at: { type: string, format: date-time }
         ended_at: { type: string, format: date-time }
         failure: { $ref: './common.yaml#/components/schemas/Failure' }
-
-    AttemptState:
-      type: string
-      enum: [given, running, done, failed, lost, stuck, cancelled]
 
     JobTimes:
       type: object
@@ -289,7 +315,7 @@ components:
           description: >-
             Only a failure up to this moment, usually the job's `finished_at`. A repeated call then
             leaves alone a job that has been rerun and failed again.
-        pool: { type: string, description: Another pool, if the kind may run there. }
+        pool: { type: string, description: 'Another pool, if the kind may run there.' }
 
     RerunMany:
       type: object
@@ -301,11 +327,12 @@ components:
         kind: { type: string }
         reason: { type: string }
         pool: { type: string }
-        to_pool: { type: string, description: Another pool, for all of them. }
+        to_pool: { type: string, description: 'Another pool, for all of them.' }
+        cursor: { type: string, description: The `next` of the call before. }
 
     Reran:
       type: object
-      required: [jobs, left, more]
+      required: [jobs, left]
       properties:
         jobs: { type: array, items: { type: string }, description: Put back in their queue. }
         left:
@@ -314,7 +341,7 @@ components:
           description: >-
             Still failed, because another job with the same kind and key is active or the kind may not
             run in the pool asked for.
-        more: { type: boolean }
+        next: { type: string, description: Absent when all were seen. }
 
     FailedPage:
       type: object
@@ -339,17 +366,27 @@ components:
 
     JobChanged:
       type: object
-      required: [job, kind, key, holders, sequence, from, to, attempt]
+      required: [job, kind, key, holders, sequence, to, attempt]
       properties:
         job: { type: string }
         kind: { type: string }
         key: { type: string }
-        holders: { type: array, items: { type: string } }
+        holders:
+          type: array
+          minItems: 1
+          items: { type: string }
+          description: >-
+            Whom the event is for: everyone who needs the job, or, once nobody does, the last to let
+            go.
         sequence:
           type: integer
           minimum: 1
-          description: Counts this job's changes; a higher one is later.
-        from: { $ref: '#/components/schemas/JobState' }
+          description: Counts what was told about this job; a higher one is later.
+        from:
+          $ref: '#/components/schemas/JobState'
+          description: >-
+            Absent when nothing changed for the job: the holders named have just asked for it, and
+            this is where it stands.
         to: { $ref: '#/components/schemas/JobState' }
         attempt: { type: integer, minimum: 0, description: The attempt it was about; 0 before the first. }
         result:
@@ -357,4 +394,8 @@ components:
           additionalProperties: true
           x-go-type: json.RawMessage
           description: Only when the job is done.
+        next_try_at:
+          type: string
+          format: date-time
+          description: Only when a try failed and the job waits for the next.
         failure: { $ref: './common.yaml#/components/schemas/Failure' }

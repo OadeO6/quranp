@@ -56,8 +56,9 @@ components:
           minLength: 1
           maxLength: 100
           description: >-
-            A short code. The worker chooses its own; Jobline itself uses `lost`, `not_started`,
-            `stuck`, `time_limit`, `expired` and `released`.
+            A short code. The worker chooses its own. Jobline's own: `lost` (the worker was silent),
+            `not_started`, `handed_back`, `stuck` (no progress mark for too long), `time_limit`, and
+            for a cancelled job `expired` and `released`.
         message:
           type: string
           maxLength: 10000

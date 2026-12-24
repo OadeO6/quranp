@@ -8,27 +8,31 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-alone=$(mktemp -d)
-trap 'rm -rf "$alone"' EXIT
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
 
-# What git has or would add, so that build output doesn't come along.
-git ls-files -z --cached --others --exclude-standard -- jobline |
-  while IFS= read -r -d '' file; do [[ -e "$file" ]] && printf '%s\0' "$file"; done |
-  tar --create --null --files-from=- | tar --extract --directory="$alone"
+# What git has or would add, twice: once to compare with, once to work in.
+mapfile -d '' files < <(git ls-files -z --cached --others --exclude-standard -- jobline)
+for copy in as-it-is alone; do
+  mkdir "$work/$copy"
+  for file in "${files[@]}"; do
+    [[ -e "$file" ]] && printf '%s\0' "$file"
+  done | tar --create --null --files-from=- | tar --extract --directory="$work/$copy"
+done
+alone="$work/alone/jobline"
 
-"$alone/jobline/codegen.sh"
-if ! diff --recursive --brief --exclude=__pycache__ --exclude=.mypy_cache --exclude=.pytest_cache \
-  "$alone/jobline" jobline; then
+"$alone/codegen.sh"
+if ! diff --recursive --brief "$work/as-it-is" "$work/alone"; then
   echo "generated code is out of date with the contracts: run just codegen" >&2
   exit 1
 fi
 
-(cd "$alone/jobline/server" && go build ./... && go vet ./...)
+(cd "$alone/server" && go build ./... && go vet ./...)
 
 # The libraries are imported from the copy, not from the workspace's installation.
-PYTHONPATH=$(printf '%s:' "$alone"/jobline/python/*/src)
-export PYTHONPATH
-for package in "$alone"/jobline/python/*/; do
+PYTHONPATH=$(printf '%s:' "$alone"/python/*/src)
+export PYTHONPATH PYTHONDONTWRITEBYTECODE=1
+for package in "$alone"/python/*/; do
   (cd "$package" && python -m pytest -q --import-mode=importlib -p no:cacheprovider)
 done
 echo "jobline stands alone, and its generated code is up to date"

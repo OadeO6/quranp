@@ -12,8 +12,8 @@ All are made by the worker, over HTTP with its own key; never by anything on Mod
 |---|---|
 | `hello` | "I am here": what it serves, places, engine build, longest audio it takes. The answer says how often to report |
 | `ask` | "I have *n* free places, and these attempts". Held open until there are jobs, or a while with none (long polling). Later, a GPU worker also says whether its account probably still has a container running |
-| `started` | "attempt *x* is running"; later with the Modal call's ID for a GPU job |
-| `report` | progress marks and signs of life. The answer says for each attempt: go on, stop, or over |
+| `started` | "I am about to run attempt *x*". The work begins only after the answer; later with the Modal call's ID for a GPU job |
+| `report` | progress marks and signs of life. It names every attempt the worker runs, and the answer says for each: go on, stop, or over |
 | `finish` | done with the result (large ones stored first, and named here), failed with the reason and whether another try can help, or stopped as asked; later, a GPU worker adds what the call cost |
 | `bye` | "I am going away": no more work for my places |
 
@@ -26,7 +26,20 @@ What a worker **serves** is processing in mode `cpu`, `gpu` or `moved` (CPU jobs
 * `started`, `report` and `finish` are matched by attempt, and marks by their number, so a repeat after a lost answer changes nothing.
 * An `ask` whose answer was lost strands nothing: the worker names the attempts it has, and gets any other that was given to it again.
 
-**When an attempt is over** ([0077](../decisions.md#the-job-system)). An attempt belongs to its worker until it finishes, or until Jobline declares it lost: no sign of life for too long, never started, or not stopped after being asked. From that moment every call about it is answered "over", its `finish` is refused, and only the next attempt's result can count. A job that is stuck or over its time limit is first asked to stop, and given out again only when it has.
+* A session has one open `ask`; a new one ends the one before.
+
+**When a worker was cut off.** A session silent for too long loses its attempts, but not its place: its next call brings it back, and it can ask for work again. A session Jobline doesn't know, or that said `bye`, is refused; the worker drops what it has and says `hello` with a new one.
+
+## What an attempt's end means
+
+An attempt belongs to its worker until it finishes, or until Jobline declares it lost: no sign of life for too long, never started, or not stopped after being asked ([0077](../decisions.md#the-job-system)). From then on every call about it is answered "over", its `finish` is refused, and only the next attempt's result can count.
+
+| the worker says | nobody asked it to stop | asked: stuck, or over its time limit | asked: nobody needs the job |
+|---|---|---|---|
+| done | done | done | cancelled |
+| failed | tried again after a wait; failed after the last try, or at once when another try can't help | counts as a failed try | cancelled |
+| stopped | back to its place in the queue; doesn't count as a try | counts as a failed try | cancelled |
+| nothing (declared lost) | back to its place in the queue; the first ones don't count as tries | counts as a failed try | cancelled |
 
 ## What a job gives a processor worker
 

@@ -1,0 +1,30 @@
+{
+  "id": "j_1",
+  "kind": "echo",
+  "key": "k1",
+  "pool": "echo",
+  "holders": [],
+  "input": {},
+  "stopping": true,
+  "attempts": [
+    {
+      "number": 1,
+      "worker": "w1",
+      "state": "running",
+      "given_at": "2026-12-24T10:00:01.250123Z",
+      "started_at": "2026-12-24T10:00:01.250123Z"
+    }
+  ],
+  "times": {
+    "created_at": "2026-12-24T10:00:00.250123Z",
+    "queued_at": "2026-12-24T10:00:00.250123Z",
+    "given_at": "2026-12-24T10:00:01.250123Z",
+    "started_at": "2026-12-24T10:00:01.250123Z"
+  },
+  "state": "running",
+  "progress": {
+    "doing": "drawing",
+    "done": 1.5,
+    "total": 4.5
+  }
+}

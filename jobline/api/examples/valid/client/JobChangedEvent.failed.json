@@ -18,8 +18,8 @@
     "to": "failed",
     "attempt": 1,
     "failure": {
-      "reason": "not_audio",
-      "message": "no audio stream"
+      "reason": "bad_input",
+      "message": "the page has no text"
     }
   }
 }

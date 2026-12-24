@@ -11,18 +11,19 @@ import (
 	"strings"
 	"testing"
 
+	"go.yaml.in/yaml/v3"
+
 	"jobline/server/internal/api/client"
-	"jobline/server/internal/api/common"
 	"jobline/server/internal/api/schema"
 	"jobline/server/internal/api/worker"
 )
 
 const examples = "../../../../api/examples"
 
-// messages maps each schema that travels as a whole message, or that other
-// messages carry, to the Go type generated for it.
+// messages maps each schema that travels as a message to the Go type generated
+// for it. A test holds this list against the contracts.
 var messages = map[string]reflect.Type{
-	"common/Problem":         reflect.TypeFor[common.Problem](),
+	"client/Problem":         reflect.TypeFor[client.Problem](),
 	"client/NewJob":          reflect.TypeFor[client.NewJob](),
 	"client/Job":             reflect.TypeFor[client.Job](),
 	"client/Release":         reflect.TypeFor[client.Release](),
@@ -41,6 +42,7 @@ var messages = map[string]reflect.Type{
 	"worker/Verdicts":        reflect.TypeFor[worker.Verdicts](),
 	"worker/Finish":          reflect.TypeFor[worker.Finish](),
 	"worker/Bye":             reflect.TypeFor[worker.Bye](),
+	"worker/Problem":         reflect.TypeFor[worker.Problem](),
 }
 
 type example struct {
@@ -122,25 +124,96 @@ func TestValidExamplesSurviveTheGoTypes(t *testing.T) {
 
 func TestInvalidExamplesAreRefused(t *testing.T) {
 	set := load(t)
-	for name, e := range read(t, "invalid") {
-		t.Run(name, func(t *testing.T) {
-			if _, invalid := errors.AsType[*schema.InvalidError](check(set, e)); !invalid {
-				t.Error("not refused as invalid")
-			}
-		})
+	for _, folder := range []string{"invalid", "invalid-for-the-server"} {
+		for name, e := range read(t, folder) {
+			t.Run(name, func(t *testing.T) {
+				if _, invalid := errors.AsType[*schema.InvalidError](check(set, e)); !invalid {
+					t.Error("not refused as invalid")
+				}
+			})
+		}
 	}
 }
 
-func TestEveryMessageHasAnExample(t *testing.T) {
+func TestEveryMessageOfTheContractsIsTestedWithAnExample(t *testing.T) {
 	shown := make(map[string]bool)
 	for _, e := range read(t, "valid") {
 		shown[e.schema] = true
 	}
-	for name := range messages {
-		if !shown[name] {
-			t.Errorf("no example of %s", name)
+	for _, contract := range []string{"client", "worker"} {
+		sent := make(map[string]bool)
+		document := parse(t, contract)
+		collectMessages(document["paths"], sent)
+		collectMessages(document["webhooks"], sent)
+		if len(sent) == 0 {
+			t.Fatalf("found no messages in %s", contract)
+		}
+		sent["Problem"] = true // reached through a shared response
+		for name := range sent {
+			name = contract + "/" + name
+			if !shown[name] {
+				t.Errorf("no example of %s", name)
+			}
+			if _, ok := messages[name]; !ok {
+				t.Errorf("%s isn't checked against its Go type", name)
+			}
 		}
 	}
+}
+
+// collectMessages finds the schemas that bodies refer to.
+func collectMessages(node any, found map[string]bool) {
+	switch node := node.(type) {
+	case map[string]any:
+		if body, ok := node["schema"].(map[string]any); ok {
+			if reference, ok := body["$ref"].(string); ok {
+				found[reference[strings.LastIndex(reference, "/")+1:]] = true
+			}
+		}
+		for _, inner := range node {
+			collectMessages(inner, found)
+		}
+	case []any:
+		for _, inner := range node {
+			collectMessages(inner, found)
+		}
+	}
+}
+
+// In { description: One, two. } YAML reads "two." as a second key without a
+// value, and the description quietly loses its end.
+func TestNoTextOfTheContractsIsCutOff(t *testing.T) {
+	var look func(node any, place string)
+	look = func(node any, place string) {
+		switch node := node.(type) {
+		case map[string]any:
+			for name, inner := range node {
+				look(inner, place+"/"+name)
+			}
+		case []any:
+			for _, inner := range node {
+				look(inner, place)
+			}
+		case nil:
+			t.Errorf("%s has no value: is a text before it missing its quotes?", place)
+		}
+	}
+	for _, contract := range []string{"common", "client", "worker"} {
+		look(parse(t, contract), contract)
+	}
+}
+
+func parse(t *testing.T, contract string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(contract + ".yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]any
+	if err := yaml.Unmarshal(raw, &document); err != nil {
+		t.Fatal(err)
+	}
+	return document
 }
 
 func TestTheProblemNamesTheWrongPlace(t *testing.T) {

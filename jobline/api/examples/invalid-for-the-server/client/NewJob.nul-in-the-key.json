@@ -1,0 +1,6 @@
+{
+  "kind": "echo",
+  "key": "a\u0000b",
+  "holder": "h1",
+  "input": {}
+}

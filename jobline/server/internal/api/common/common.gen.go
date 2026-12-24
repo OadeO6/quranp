@@ -44,7 +44,7 @@ type Failure struct {
 	// Message Details for a person.
 	Message *string `json:"message,omitempty"`
 
-	// Reason A short code. The worker chooses its own; Jobline itself uses `lost`, `not_started`, `stuck`, `time_limit`, `expired` and `released`.
+	// Reason A short code. The worker chooses its own. Jobline's own: `lost` (the worker was silent), `not_started`, `handed_back`, `stuck` (no progress mark for too long), `time_limit`, and for a cancelled job `expired` and `released`.
 	Reason string `json:"reason"`
 }
 

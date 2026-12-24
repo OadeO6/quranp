@@ -27,6 +27,8 @@ Kept by the building session as it goes, one section per part: what was built, h
 
 **Review 2** (no blocker, 2 should fix, 1 minor, all fixed): `just setup` said it was ready when a Go tool couldn't be had, because bash ignores a failing command in the head of a `for` loop; the border check missed `.parent.parent` and a closing `..`.
 
+**Review 3:** nothing that matters is left. **Part 1 is done.**
+
 ## Things to know
 
 * **A remote exists that this session didn't create.** At 12:33:54 UTC the private GitHub repository `OadeO6/quranp` was created, and at 12:34:12 the first four commits were pushed to it from this machine. No command of this session or its reviewers did that. The brief leaves remotes and pushes to the owner, so nothing was changed or pushed since; the owner is asked whether it was meant.

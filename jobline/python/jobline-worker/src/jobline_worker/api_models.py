@@ -8,6 +8,64 @@ from typing import Annotated, Any
 from pydantic import BaseModel, Field
 
 
+class Problem(BaseModel):
+    """
+    An RFC 9457 problem. Programs decide by `code`, never by the texts.
+    """
+
+    type: str
+    """
+    Always `about:blank`; `code` carries the meaning.
+    """
+    title: str
+    status: int
+    code: str
+    """
+    One of `ProblemCode`. Left open, because new codes may be added; treat an unknown one by its HTTP status.
+    """
+    detail: str | None = None
+
+
+class ProblemCode(StrEnum):
+    """
+    The codes in use.
+    """
+
+    INVALID = "invalid"
+    UNAUTHORIZED = "unauthorized"
+    JOB_NOT_FOUND = "job_not_found"
+    ATTEMPT_OVER = "attempt_over"
+    SESSION_OVER = "session_over"
+    NOT_ACTIVE = "not_active"
+    UNAVAILABLE = "unavailable"
+    INTERNAL = "internal"
+
+
+class Failure(BaseModel):
+    """
+    Why an attempt or a job failed.
+    """
+
+    reason: Annotated[str, Field(max_length=100, min_length=1)]
+    """
+    A short code. The worker chooses its own. Jobline's own: `lost` (the worker was silent), `not_started`, `handed_back`, `stuck` (no progress mark for too long), `time_limit`, and for a cancelled job `expired` and `released`.
+    """
+    message: Annotated[str | None, Field(max_length=10000)] = None
+    """
+    Details for a person.
+    """
+
+
+class Progress(BaseModel):
+    """
+    The latest progress mark.
+    """
+
+    doing: Annotated[str, Field(max_length=100, min_length=1)]
+    done: Annotated[float, Field(ge=0.0)]
+    total: Annotated[float, Field(ge=0.0)]
+
+
 class AttemptRef(BaseModel):
     job: str
     attempt: Annotated[int, Field(ge=1)]
@@ -117,7 +175,7 @@ class Verdicts(BaseModel):
 
 class Outcome(StrEnum):
     """
-    `stopped`: it was asked to stop, and did.
+    `stopped`: ended early, because the worker was asked to stop it or is going away.
     """
 
     DONE = "done"
@@ -125,62 +183,26 @@ class Outcome(StrEnum):
     STOPPED = "stopped"
 
 
-class Failure(BaseModel):
+class Finish(BaseModel):
+    session: Annotated[str, Field(max_length=64, min_length=16)]
     """
-    Why an attempt or a job failed.
+    A random string the program makes each time it starts, so a restarted worker is never mistaken for the one before it.
     """
-
-    reason: Annotated[str, Field(max_length=100, min_length=1)]
+    job: str
+    attempt: Annotated[int, Field(ge=1)]
+    outcome: Outcome
     """
-    A short code. The worker chooses its own; Jobline itself uses `lost`, `not_started`, `stuck`, `time_limit`, `expired` and `released`.
+    `stopped`: ended early, because the worker was asked to stop it or is going away.
     """
-    message: Annotated[str | None, Field(max_length=10000)] = None
+    result: dict[str, Any] | None = None
     """
-    Details for a person.
+    With `done`; at most 64 KiB. Anything large is stored first and named here.
     """
-
-
-class Problem(BaseModel):
+    failure: Failure | None = None
+    retry: bool | None = True
     """
-    An RFC 9457 problem. Programs decide by `code`, never by the texts.
+    With `failed`; false when another try can't help, such as a broken input.
     """
-
-    type: str
-    """
-    Always `about:blank`; `code` carries the meaning.
-    """
-    title: str
-    status: int
-    code: str
-    """
-    One of `ProblemCode`. Left open, because new codes may be added; treat an unknown one by its HTTP status.
-    """
-    detail: str | None = None
-
-
-class ProblemCode(StrEnum):
-    """
-    The codes in use.
-    """
-
-    INVALID = "invalid"
-    UNAUTHORIZED = "unauthorized"
-    JOB_NOT_FOUND = "job_not_found"
-    ATTEMPT_OVER = "attempt_over"
-    SESSION_OVER = "session_over"
-    NOT_ACTIVE = "not_active"
-    UNAVAILABLE = "unavailable"
-    INTERNAL = "internal"
-
-
-class Progress(BaseModel):
-    """
-    The latest progress mark.
-    """
-
-    doing: Annotated[str, Field(max_length=100, min_length=1)]
-    done: Annotated[float, Field(ge=0.0)]
-    total: Annotated[float, Field(ge=0.0)]
 
 
 class Bye(BaseModel):
@@ -203,31 +225,12 @@ class AttemptReport(BaseModel):
     """
 
 
-class Finish(BaseModel):
-    session: Annotated[str, Field(max_length=64, min_length=16)]
-    """
-    A random string the program makes each time it starts, so a restarted worker is never mistaken for the one before it.
-    """
-    job: str
-    attempt: Annotated[int, Field(ge=1)]
-    outcome: Outcome
-    """
-    `stopped`: it was asked to stop, and did.
-    """
-    result: dict[str, Any] | None = None
-    """
-    With `done`; at most 64 KiB. Anything large is stored first and named here.
-    """
-    failure: Failure | None = None
-    retry: bool | None = True
-    """
-    With `failed`; false when another try can't help, such as a broken input.
-    """
-
-
 class Report(BaseModel):
     session: Annotated[str, Field(max_length=64, min_length=16)]
     """
     A random string the program makes each time it starts, so a restarted worker is never mistaken for the one before it.
     """
     attempts: list[AttemptReport]
+    """
+    Every attempt the worker is running, with or without new marks.
+    """

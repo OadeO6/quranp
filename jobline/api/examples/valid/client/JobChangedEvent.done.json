@@ -9,18 +9,18 @@
   "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
   "data": {
     "job": "j_7k2m9q",
-    "kind": "process",
-    "key": "sha256:ab12|waqf=0",
+    "kind": "render",
+    "key": "page-42|size=a4",
     "holders": [
-      "r_5521",
-      "r_5522"
+      "order-17",
+      "order-18"
     ],
     "sequence": 7,
     "from": "running",
     "to": "done",
     "attempt": 2,
     "result": {
-      "place": "processed/j_7k2m9q/2"
+      "place": "rendered/j_7k2m9q/2"
     }
   }
 }

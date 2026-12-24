@@ -12,13 +12,13 @@
       "marks": [
         {
           "number": 1,
-          "doing": "fetching",
+          "doing": "loading",
           "done": 0.5,
           "total": 4.5
         },
         {
           "number": 2,
-          "doing": "listening",
+          "doing": "drawing",
           "done": 1.5,
           "total": 4.5,
           "seconds": 0.75

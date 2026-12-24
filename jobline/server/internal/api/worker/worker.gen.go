@@ -108,7 +108,7 @@ type Finish struct {
 	Failure *externalRef0.Failure `json:"failure,omitempty"`
 	Job     string                `json:"job"`
 
-	// Outcome `stopped`: it was asked to stop, and did.
+	// Outcome `stopped`: ended early, because the worker was asked to stop it or is going away.
 	Outcome FinishOutcome `json:"outcome"`
 
 	// Result With `done`; at most 64 KiB. Anything large is stored first and named here.
@@ -121,7 +121,7 @@ type Finish struct {
 	Session Session `json:"session"`
 }
 
-// FinishOutcome `stopped`: it was asked to stop, and did.
+// FinishOutcome `stopped`: ended early, because the worker was asked to stop it or is going away.
 type FinishOutcome string
 
 // Given defines model for Given.
@@ -175,8 +175,12 @@ type Mark struct {
 	Total   float64  `json:"total"`
 }
 
+// Problem An RFC 9457 problem. Programs decide by `code`, never by the texts.
+type Problem = externalRef0.Problem
+
 // Report defines model for Report.
 type Report struct {
+	// Attempts Every attempt the worker is running, with or without new marks.
 	Attempts []AttemptReport `json:"attempts"`
 
 	// Session A random string the program makes each time it starts, so a restarted worker is never mistaken for the one before it.
@@ -245,7 +249,7 @@ type ServerInterface interface {
 	// Report I am alive, and this is how far my attempts are
 	// (POST /v1/worker/report)
 	Report(w http.ResponseWriter, r *http.Request)
-	// Started An attempt is running
+	// Started I am about to run an attempt
 	// (POST /v1/worker/started)
 	Started(w http.ResponseWriter, r *http.Request)
 }
@@ -712,7 +716,7 @@ type StrictServerInterface interface {
 	// Report I am alive, and this is how far my attempts are
 	// (POST /v1/worker/report)
 	Report(ctx context.Context, request ReportRequestObject) (ReportResponseObject, error)
-	// Started An attempt is running
+	// Started I am about to run an attempt
 	// (POST /v1/worker/started)
 	Started(ctx context.Context, request StartedRequestObject) (StartedResponseObject, error)
 }

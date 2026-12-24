@@ -4,8 +4,8 @@
   "attempt": 1,
   "outcome": "failed",
   "failure": {
-    "reason": "not_audio",
-    "message": "no audio stream"
+    "reason": "bad_input",
+    "message": "the page has no text"
   },
   "retry": false
 }

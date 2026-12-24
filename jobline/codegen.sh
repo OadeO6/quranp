@@ -7,6 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 contracts="$PWD/api"
 
+rm -f server/internal/api/*/*.gen.go server/internal/api/schema/*.yaml
 for side in common client worker; do
   go -C server tool -modfile=tools/go.mod oapi-codegen \
     -config "internal/api/$side/oapi.yaml" \
@@ -18,6 +19,9 @@ done
 # themselves. Go can only embed files of its own module, hence these copies.
 cp api/common.yaml api/client.yaml api/worker.yaml server/internal/api/schema/
 cp api/config.schema.json server/internal/config/
+
+# Nothing generated earlier stays behind when its contract goes.
+rm -f python/*/src/*/api_models.py
 
 for side in client worker; do
   datamodel-codegen \

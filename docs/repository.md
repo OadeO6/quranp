@@ -166,7 +166,7 @@ The backend uses the **repository pattern** (each module's `store.py`) with a **
 | rule | why |
 |---|---|
 | **One operation, one transaction.** A service function opens the unit of work (`async with uow() as tx:`), does everything, and commits once; any error rolls it all back | the request's change, its stored event and its job are all or nothing |
-| **The unit of work carries the Jobline enqueue:** `tx.enqueue(kind, key, input)` writes the job into the outbox in that same transaction | transactional enqueue ([consistency](consistency.md)) needs exactly one owner of the transaction |
+| **The unit of work carries the Jobline enqueue:** `tx.enqueue(kind, key, holder, input)` writes the job into the outbox in that same transaction | transactional enqueue ([consistency](consistency.md)) needs exactly one owner of the transaction |
 | **Stores never commit or open transactions.** They take the transaction they are given and run the queries their module needs; no shared base class with generic create/read/update/delete | SQL stays in one place per module, testable against a real database, and nothing commits halfway |
 | **Across modules, a service joins the caller's unit of work.** When *requests* asks *files* whether a file is uploaded while creating a request, it passes its `tx`, so both happen in one transaction | the modules share one database precisely so that this is one transaction ([0063](decisions.md#the-three-systems)) |
 | **ORM objects never leave their module.** Services return plain dataclasses | another module can't lazily load our tables through an object, which would break the border unseen |
@@ -222,7 +222,7 @@ tools/                   setup, border checks, code generation (the docs check i
 | the public API | **the FastAPI code first**; the OpenAPI it produces is committed to `contracts/api/` | the front end generates its client from the committed file |
 
 * **Why two ways.** Jobline is written in Go and used from Python, so its contract must be the source both sides are generated from. The public API is served only by FastAPI, which produces an exact OpenAPI by itself; writing it twice would only add a chance to disagree.
-* **The contract is also the check at the door.** An OpenAPI 3.1 schema is plain JSON Schema, so Jobline's server checks every message against the contract itself; a limit is written once.
+* **The contract is also the check at the door.** An OpenAPI 3.1 schema is plain JSON Schema, so Jobline's server checks every message body against the contract itself; a limit is written once.
 * **CI fails** when generated code is out of date with its source (checked on a copy of `jobline/` alone in an empty folder, which also shows that it can leave), when the backend's API differs from the committed file, or when a change to the public API would break existing clients.
 * **Generated code is committed**, so reading and reviewing it needs no tools.
 

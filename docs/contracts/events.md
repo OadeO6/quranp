@@ -22,7 +22,7 @@ A request for audio we already processed goes from `received` straight to `trans
 
 ## States of a job
 
-`waiting` → `given` to a worker → `running` → `done`, `failed` or `cancelled`. From `given` and `running` it returns to `waiting` when its worker is lost, and then starts from the beginning. A background job that failed a try goes back to `waiting` with the time of its next try. A job past its expiry is dropped. The same states hold for every kind.
+`waiting` → `given` to a worker → `running` → `done`, `failed` or `cancelled`. From `given` and `running` it returns to `waiting` when its worker is lost, and then starts from the beginning. A background job that failed a try goes back to `waiting` with the time of its next try. A job still waiting past its expiry is cancelled, with the reason `expired`. The same states hold for every kind.
 
 ## Events
 
