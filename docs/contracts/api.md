@@ -1,0 +1,135 @@
+# Processing API
+
+*Draft until something is built on it.* What *requests*, our main backend, offers to the front end and other callers. Why it works this way: [requests](../requests.md). Workers use another interface: [worker-protocol](worker-protocol.md).
+
+* **HTTPS only.** Every call carries `Authorization: Bearer <token>`: a guest token, or an operator key ([requests](../requests.md#who-is-calling)).
+* Every call carries a `traceparent` header (the front end may leave it out; we start one).
+* Any `POST` may carry an `Idempotency-Key` header, so a client can repeat it after a lost connection without anything happening twice.
+
+## Calls
+
+| call | who | does |
+|---|---|---|
+| `POST /v1/guests` | anyone (limited per network address) | a new guest identity and its token, once per app install |
+| `POST /v1/files` | user | register a file; get our ID for it and its upload link(s) |
+| `PUT /v1/files/{id}/content` | user | upload through the API instead, up to 100 MB, streamed to storage |
+| `POST /v1/files/{id}/complete` | user | confirm a direct upload (with the parts' tags for a multipart upload) |
+| `GET /v1/files/{id}` | user | the file's state: `registered` or `uploaded` |
+| `POST /v1/requests` | user | ask for processing |
+| `GET /v1/requests/{id}` | user | state, progress, times, and when to ask next |
+| `GET /v1/requests/{id}/result` | user | the result |
+| `POST /v1/requests/{id}/sources` | user | add a translation source; no new processing |
+| `POST /v1/requests/{id}/cancel` | user | stop it |
+| `GET /v1/requests` | user | their own requests, by state (for example `failed`), mode, file or date |
+| `POST /v1/requests/{id}/rerun` | user | run their own failed request again, in its own mode unless the call names another (`{"mode": "cpu"}`) |
+| `GET /v1/sources` | user | translation sources, with language, status and credit line |
+| `GET /v1/capacity` | user | expected wait now, for CPU and GPU, and whether the GPU is closed for the day by the spending limit, until when |
+| `GET /v1/ops/requests`, `GET /v1/ops/requests/{id}/events` | operator | anyone's requests, and everything that happened to one |
+| `GET /v1/ops/failed` | operator | all failed requests: reason, mode and time; filter by reason, mode and date |
+| `POST /v1/ops/failed/rerun` | operator | rerun all failed requests, or those matching a filter (for example every `gpu_unavailable` since last night), each in its own mode unless the call names one for all |
+| `POST /v1/ops/files` | operator | register a file already in our storage, by its place |
+| `/healthz`, `/readyz` | anyone | health, for the outside check |
+
+A user only ever sees their own files and requests. Asking for someone else's answers "not found".
+
+## Registering and uploading a file
+
+```json
+POST /v1/files
+{ "kind": "raw_video", "video": "v_7k2m", "size": 48211337, "content_type": "video/mp4" }
+```
+
+* `kind` is `raw_video`, `audio` or `silent_video`. The last is only stored.
+* `video` is our ID of the video this file belongs to. Leave it out for a video's first file, and we make one.
+* `size` is required and checked: the upload links cover only that size, and a file over the limit is refused here.
+
+The answer, for a file up to 100 MB:
+
+```json
+{ "file": "f_93ax", "video": "v_7k2m", "state": "registered",
+  "upload": { "method": "PUT", "url": "https://…signed…", "expires_at": "…" } }
+```
+
+For a larger file, `upload` holds an upload ID and one signed link per part, each with its byte range. The client uploads the parts (in parallel or not, again one by one if one fails), then confirms with the tag storage returned for each part:
+
+```json
+POST /v1/files/f_93ax/complete
+{ "parts": [ { "number": 1, "etag": "…" }, { "number": 2, "etag": "…" } ] }
+```
+
+For a single upload, `complete` has no body. Either way, *files* checks the object and answers with the file in state `uploaded`.
+
+## A request
+
+```json
+{
+  "file": "f_93ax",
+  "mode": "gpu",
+  "sources": ["yusuf_ali"],
+  "options": { "waqf": false }
+}
+```
+
+* Required: `mode`, and either `file` or `video`. With `video`, its separate audio is used if there is one, otherwise its raw video.
+* The file must be `uploaded`; otherwise the call is refused with `409 file_not_uploaded`, and no request is made.
+* `sources` defaults to the default source. A source marked "unavailable" needs `"allow_unverified": true`.
+* There is no turn key in the call: it is the caller's guest identity, set by us.
+* `"force": true` (process again even if a result exists) is for operators only.
+
+## State and progress
+
+```json
+{
+  "id": "r_5521", "state": "processing",
+  "progress": 0.4, "doing": "listening", "seconds_left": 50, "poll_after": 2,
+  "mode_asked": "cpu", "mode_used": "gpu", "moved": true,
+  "times": { "identify": 0.8, "queue": 38.0, "start": 7.3 }
+}
+```
+
+`doing` is only there to be shown. `poll_after` says in how many seconds to ask again. States are in [events](events.md).
+
+## Why a request fails
+
+| reason | means |
+|---|---|
+| `file_not_found` | the file isn't in storage any more |
+| `not_audio` | the file can't be read as audio |
+| `too_long` | over the longest recording accepted |
+| `source_not_allowed` | a source marked "unavailable" without `allow_unverified` |
+| `gpu_unavailable`, `cpu_unavailable` | no worker of that mode could work for longer than the grace period. Rerun later, or in the other mode |
+| `gpu_daily_limit` | the day's GPU spending limit is used up. Rerun after midnight UTC, or in CPU mode |
+| `out_of_memory` | it failed on a machine with more memory too |
+| `stuck` | it hung twice |
+| `internal_error` | the engine failed twice |
+
+New reasons may be added; a client treats an unknown one as a failure. Refusals at the door (bad token, `file_not_uploaded`, over a limit) are ordinary HTTP errors, not failed requests.
+
+## The result
+
+```json
+{
+  "format": 1, "result": "p_40c1",
+  "recitation_found": true, "check_advised": false,
+  "engine": { "version": "0", "build": "…" },
+  "captions": [
+    { "kind": "verse", "start": 1.2, "end": 5.8,
+      "parts": [ { "surah": 1, "ayah": 2, "first_word": 1, "last_word": 4 } ],
+      "arabic": "…", "word_times": [[1.2, 1.9]], "ends_verse": true, "unsure": false }
+  ],
+  "translations": {
+    "yusuf_ali": { "language": "en", "credit": "…", "text": ["…"] }
+  }
+}
+```
+
+* Every field is explained in [result](result.md).
+* `text` has one entry per caption, in the same order.
+* Times count from the start of the file that was processed.
+* Fields may be added within `format` 1. Removing one or changing its meaning needs `format` 2.
+
+## Being told instead of asking (later)
+
+* **Push notification** to the app when a request is done or failed: a `push` background job, once the app registers a device token with its guest identity.
+* **Webhooks** for outside clients with a server: CloudEvents 1.0, signed, at each change of state, repeated less and less often for a day until received; each has an ID, so a repeat can be ignored.
+* Whatever arrives, the answer to `GET /v1/requests/{id}` is what counts.
