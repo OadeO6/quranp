@@ -69,6 +69,31 @@ Built together, because the client's and the worker's side change the same rows;
 
 Found on the way by its new tests: a worker asked without a pause when Jobline answered at once with nothing.
 
+## Parts 6 to 8: the backend
+
+Built together, because the first module already needs the whole platform and shows whether its shape is right.
+
+**Built:** the platform (settings, wiring, the unit of work with `tx.enqueue`, storage, the clock, IDs, typed errors, the caller, safe repeats, health, logs, traces, metrics); the modules *guests*, *files* and *diagnostics* (the echo); the public API with its committed description; a second port for Jobline's events and the metrics ([0084](../decisions.md#the-three-systems)); migrations; the program and its image; `just dev` with the backend and a pretend worker; a CI workflow.
+
+**Changed on the way:** the wiring file stands above the modules ([0085](../decisions.md#the-three-systems)); one confirmed file of each kind for a video, and the content's tag kept ([0086](../decisions.md#the-three-systems)).
+
+**Verified**
+
+* From nothing with one command; then by hand from outside: a guest, a repeated registration with the same answer, a wrong type refused by storage, upload, confirmation, "not found" for another guest, an echo and back in 0.4 s.
+* Postgres, storage and Jobline stopped one after another: `/readyz` said 503 within 0.8 s each time and named it, `/healthz` answered in 3 ms all along, and 200 came back by itself.
+* Border violations planted: a module using another's store, and a new folder nobody declared. Both fail the check. A field removed from an answer fails the compatibility check.
+
+## Part 9: across the systems
+
+**Built:** `tests/`, with the real programs as processes: a file's whole way, one request as one trace, outages, clean stops, and a kill test that kills the backend, Jobline and the workers at random. `just dev-observed` with Grafana ([0087](../decisions.md#scope-and-way-of-working)).
+
+**Verified**
+
+* The kill test: every accepted echo exists once, is done once, and both databases tell the same story of it to the last event, with hundreds of repeated calls and 14 kills in each run.
+* One echo in the local Grafana, asked through its own interface: 27 steps in one trace through all four programs, its log lines found by the trace ID, the metrics on the dashboard.
+
+**What the tests found:** the backend never switched its tracing on, and ended before its own loops were closed, because uvicorn raises the signal again. The first version of the kill test killed programs that had nothing to do, and proved little; now it waits until all are at work.
+
 ## Things to know
 
 * **A remote exists that this session didn't create.** At 12:33:54 UTC the private GitHub repository `OadeO6/quranp` was created, and at 12:34:12 the first four commits were pushed to it from this machine. No command of this session or its reviewers did that. The brief leaves remotes and pushes to the owner, so nothing was changed or pushed since; the owner is asked whether it was meant.
