@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Generates code from the contracts in api/. Run it after changing a contract.
+# Generates code from the contracts in api/ and from the server's SQL. Run it after
+# changing either.
 #
 # It needs Go, and `datamodel-codegen` on the PATH. It only touches this folder,
 # so it works the same wherever the folder lives.
@@ -14,6 +15,10 @@ for side in common client worker; do
     -o "internal/api/$side/$side.gen.go" \
     "$contracts/$side.yaml"
 done
+
+# The queries, written as SQL, against the layout the migrations make.
+rm -f server/internal/store/*.gen.go
+go -C server tool -modfile=tools/go.mod sqlc generate
 
 # The server checks messages and its configuration against the contracts
 # themselves. Go can only embed files of its own module, hence these copies.

@@ -42,6 +42,8 @@ linters:
     nolintlint:
       require-explanation: true
       require-specific: true
+    thelper:
+      tb: { name: false, begin: false }
     sloglint:
       static-msg: true
       context: scope
@@ -51,7 +53,10 @@ linters:
     generated: strict
     rules:
       - path: _test\.go
-        linters: [gosec, wrapcheck]
+        linters: [gosec, noctx, prealloc, unparam, wrapcheck]
+      - path: _test\.go
+        linters: [errcheck]
+        text: Close
 
 formatters:
   enable: [gofumpt, goimports]

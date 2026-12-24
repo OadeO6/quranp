@@ -1,0 +1,24 @@
+version: "2"
+sql:
+  - engine: postgresql
+    schema: internal/store/migrations
+    queries: internal/store/queries
+    gen:
+      go:
+        package: store
+        out: internal/store
+        output_db_file_name: db.gen.go
+        output_models_file_name: models.gen.go
+        output_files_suffix: .gen
+        sql_package: pgx/v5
+        emit_pointers_for_null_types: true
+        emit_empty_slices: true
+        overrides:
+          - { db_type: timestamptz, go_type: { import: time, type: Time } }
+          - { db_type: timestamptz, nullable: true, go_type: { import: time, type: Time, pointer: true } }
+          - { db_type: pg_catalog.int4, go_type: int }
+          - { column: job_active.state, go_type: { type: State } }
+          - { column: job_history.state, go_type: { type: State } }
+          - { column: job_attempt.state, go_type: { type: AttemptState } }
+          - { column: job_active.stop_reason, nullable: true, go_type: { type: StopReason, pointer: true } }
+          - { column: worker_session.state, go_type: { type: SessionState } }

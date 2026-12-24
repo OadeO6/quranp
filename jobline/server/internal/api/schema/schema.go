@@ -36,6 +36,13 @@ const (
 // A Set holds the schemas of all contracts, compiled.
 type Set struct {
 	schemas map[string]*jsonschema.Schema
+	bodies  map[string]body
+}
+
+// body is what a call has to send.
+type body struct {
+	contract Contract
+	schema   string
 }
 
 // Load compiles every schema of every contract. It fails only when a contract
@@ -46,6 +53,7 @@ func Load() (*Set, error) {
 	compiler.AssertFormat()
 
 	names := make(map[Contract][]string)
+	set := &Set{schemas: make(map[string]*jsonschema.Schema), bodies: make(map[string]body)}
 	for _, contract := range []Contract{Common, Client, Worker} {
 		document, err := read(contract)
 		if err != nil {
@@ -58,9 +66,9 @@ func Load() (*Set, error) {
 		if err != nil {
 			return nil, fmt.Errorf("contract %s: %w", contract, err)
 		}
+		set.addBodies(contract, document)
 	}
 
-	set := &Set{schemas: make(map[string]*jsonschema.Schema)}
 	for contract, schemas := range names {
 		for _, name := range schemas {
 			compiled, err := compiler.Compile(url(contract) + "#/components/schemas/" + name)
@@ -95,6 +103,39 @@ func (s *Set) Check(contract Contract, name string, body []byte) error {
 	return nil
 }
 
+// CheckRequest checks the body of a call, named as Go's router names it, such as
+// "POST /v1/jobs/{job}/release". A call without a body in the contract fits.
+func (s *Set) CheckRequest(call string, content []byte) error {
+	body, ok := s.bodies[call]
+	if !ok {
+		return nil
+	}
+	return s.Check(body.contract, body.schema, content)
+}
+
+// addBodies notes which schema each call of a contract sends.
+func (s *Set) addBodies(contract Contract, document any) {
+	paths, _ := at(document, "paths").(map[string]any)
+	for path, calls := range paths {
+		calls, _ := calls.(map[string]any)
+		for method, call := range calls {
+			reference, _ := at(call, "requestBody", "content", "application/json", "schema", "$ref").(string)
+			if name, ok := strings.CutPrefix(reference, "#/components/schemas/"); ok {
+				s.bodies[strings.ToUpper(method)+" "+path] = body{contract, name}
+			}
+		}
+	}
+}
+
+// at walks down a document, or returns nil where the way ends.
+func at(node any, way ...string) any {
+	for _, step := range way {
+		inner, _ := node.(map[string]any)
+		node = inner[step]
+	}
+	return node
+}
+
 // InvalidError is a message that doesn't fit its schema.
 type InvalidError struct {
 	// Problems names each wrong place and what is wrong there.
@@ -118,9 +159,7 @@ func read(contract Contract) (any, error) {
 }
 
 func schemaNames(document any) ([]string, error) {
-	root, _ := document.(map[string]any)
-	components, _ := root["components"].(map[string]any)
-	schemas, ok := components["schemas"].(map[string]any)
+	schemas, ok := at(document, "components", "schemas").(map[string]any)
 	if !ok {
 		return nil, errors.New("it has no components.schemas")
 	}

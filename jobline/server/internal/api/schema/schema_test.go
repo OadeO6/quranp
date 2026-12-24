@@ -216,6 +216,25 @@ func parse(t *testing.T, contract string) map[string]any {
 	return document
 }
 
+func TestEveryCallWithABodyIsChecked(t *testing.T) {
+	set := load(t)
+	for _, contract := range []string{"client", "worker"} {
+		paths, _ := parse(t, contract)["paths"].(map[string]any)
+		for path, calls := range paths {
+			if calls, _ := calls.(map[string]any); calls["post"] == nil {
+				continue
+			}
+			call := "POST " + path
+			if _, invalid := errors.AsType[*schema.InvalidError](set.CheckRequest(call, []byte(`[]`))); !invalid {
+				t.Errorf("%s lets anything through", call)
+			}
+		}
+	}
+	if err := set.CheckRequest("GET /v1/jobs/{job}", nil); err != nil {
+		t.Errorf("a call without a body was refused: %v", err)
+	}
+}
+
 func TestTheProblemNamesTheWrongPlace(t *testing.T) {
 	err := load(t).Check(schema.Client, "NewJob", []byte(`{"kind":"a","key":"","holder":"h","input":{}}`))
 	if err == nil || !strings.HasPrefix(err.Error(), "/key: ") {
