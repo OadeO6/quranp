@@ -15,6 +15,7 @@ async def within[T](seconds: float, work: Awaitable[T]) -> T:
         done, _ = await asyncio.wait({task}, timeout=seconds)
     except asyncio.CancelledError:
         task.cancel()
+        task.add_done_callback(_forget)
         raise
     if not done:
         task.cancel()

@@ -9,7 +9,9 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Annotated, Self
 
+import psycopg
 import yaml
+from psycopg.conninfo import conninfo_to_dict
 from pydantic import (
     BaseModel,
     BeforeValidator,
@@ -21,6 +23,8 @@ from pydantic import (
     model_validator,
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 
 _DURATION = re.compile(r"(\d+)(s|m|h|d)")
 _LONGEST_LINK = timedelta(days=7)
@@ -119,11 +123,34 @@ class Environment(BaseSettings):
     @field_validator("database_url")
     @classmethod
     def _is_plain(cls, url: SecretStr) -> SecretStr:
-        # Two libraries read it, and one of them logs an address it doesn't understand.
-        if not url.get_secret_value().startswith("postgresql://"):
-            message = "it begins with postgresql://"
+        """Refuse an address that our two libraries don't read alike.
+
+        One of them would connect and the other not. And that one quotes what it doesn't understand
+        in the log, again and again, which may be the password.
+        """
+        if not _reads_alike(url.get_secret_value()):
+            message = "it is postgresql://user:password@host/name, with special characters as %XX"
             raise ValueError(message)
         return url
+
+
+def _reads_alike(url: str) -> bool:
+    if not url.startswith("postgresql://"):
+        return False
+    try:
+        ours, theirs = make_url(url), conninfo_to_dict(url)
+    except (ArgumentError, psycopg.Error, ValueError):
+        return False
+    both = [
+        (ours.username, theirs.get("user")),
+        (ours.password, theirs.get("password")),
+        (ours.host, theirs.get("host")),
+        (ours.port, int(str(theirs["port"])) if theirs.get("port") else None),
+        (ours.database, theirs.get("dbname")),
+    ]
+    # An @ in the host is the end of a password with an @ in it.
+    whole = bool(ours.host and "@" not in ours.host and ours.database)
+    return whole and all(one == other for one, other in both)
 
 
 class Settings(BaseModel):

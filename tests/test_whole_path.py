@@ -107,8 +107,9 @@ def test_questions_about_health_leave_no_traces(together: Together) -> None:
 def test_an_answer_on_an_open_connection_comes_at_once(together: Together) -> None:
     with httpx.Client(base_url=together.backend.url) as http:
         took = [http.get("/healthz").elapsed.total_seconds() for _ in range(30)]
-    # The quickest, because the machine may be busy; what this guards against delays every one.
-    assert min(took) < 0.03
+    # The quickest, because the machine may be busy. What this guards against delays every answer
+    # but the first by 40 ms.
+    assert min(took[1:]) < 0.03
 
 
 def test_everybody_leaves_when_asked(together: Together) -> None:

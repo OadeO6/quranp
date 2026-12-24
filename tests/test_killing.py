@@ -5,10 +5,12 @@ the relay in it), Jobline and the workers on purpose, while callers keep asking 
 wasn't answered, as an app on a phone would.
 """
 
+import json
 import random
 import secrets
 import threading
 import time
+from datetime import UTC, datetime
 
 import httpx
 import psycopg
@@ -63,7 +65,7 @@ class Chaos:
             "jobline": together.jobline,
             **{worker.name: worker for worker in together.workers},
         }
-        self.kills = dict.fromkeys(self.victims, 0)
+        self.kills: dict[str, list[datetime]] = {name: [] for name in self.victims}
 
     def break_things(self) -> None:
         names = list(self.victims)
@@ -72,8 +74,8 @@ class Chaos:
                 eventually("all are at work again", self._busy, within=40)
             time.sleep(random.uniform(0, 0.3))  # noqa: S311
             self.victims[name].kill()
+            self.kills[name].append(datetime.now(UTC))
             self.victims[name].start()
-            self.kills[name] += 1
 
     def _busy(self) -> bool:
         """Whether so much runs that both workers must have some of it."""
@@ -118,9 +120,11 @@ def test_nothing_accepted_is_lost_and_nothing_is_done_twice(together: Together) 
         eventually("every echo is done and the outbox empty", done, within=90)
         time.sleep(3)  # for whatever might still come too late
         attempts = check_both_sides(asked, ours, theirs)
+    check_what_really_ran(together, chaos)
 
     repeated = sum(asker.repeated for asker in askers)
-    print(f"{len(asked)} echoes, {attempts} attempts, {repeated} calls repeated, {chaos.kills}")
+    kills = {name: len(times) for name, times in chaos.kills.items()}
+    print(f"{len(asked)} echoes, {attempts} attempts, {repeated} calls repeated, {kills}")
     # Otherwise too little went wrong for this test to prove anything.
     assert repeated > 0
     assert attempts > len(asked)
@@ -154,6 +158,31 @@ def check_both_sides(
     assert theirs.execute(OVERLAPPING_ATTEMPTS).fetchall() == []
     return sum(attempt for *_, attempt, _ in jobs)
 
+
+def check_what_really_ran(together: Together, chaos: Chaos) -> None:
+    """Ask the workers, and not Jobline: no attempt ran twice, and no two of a job at once."""
+    began: dict[tuple[str, int], datetime] = {}
+    ended: dict[tuple[str, int], datetime] = {}
+    for worker in together.workers:
+        for line in map(json.loads, worker.log.splitlines()):
+            if line["msg"] not in {"run begins", "run ends"}:
+                continue
+            attempt, at = (line["job"], line["attempt"]), datetime.fromisoformat(line["time"])
+            if line["msg"] == "run ends":
+                ended[attempt] = at
+                continue
+            assert attempt not in began, f"{attempt} ran twice"
+            began[attempt] = at
+            # Without a word about its end, it ended when its worker was killed.
+            ended[attempt] = min((k for k in chaos.kills[worker.name] if k > at), default=NEVER)
+    assert began
+    for (job, number), at in began.items():
+        for earlier in range(1, number):
+            before = ended.get((job, earlier), at)  # one that never began overlaps with nothing
+            assert before <= at, f"attempt {number} of {job} began while {earlier} still ran"
+
+
+NEVER = datetime.max.replace(tzinfo=UTC)
 
 OVERLAPPING_ATTEMPTS = """
     SELECT public_id, one.value, other.value

@@ -1,5 +1,6 @@
 """The settings file and the environment."""
 
+import re
 from datetime import timedelta
 from pathlib import Path
 
@@ -45,13 +46,35 @@ def test_everything_comes_from_the_environment_and_secrets_dont_show(
     assert "hidden" not in str(missing.value)
 
 
-def test_an_address_two_libraries_understand_or_none(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "url",
+    [
+        "postgresql+psycopg://u:hidden@h/d",
+        "postgresql://u:hid%zzden@h/d",
+        "postgresql://u:hid den@h/d",
+        "postgresql://u:hidden@hidden@h/d",
+        "postgresql://u:hidden@h",
+        "postgresql://u:hidden@h:port/d",
+        "hidden",
+    ],
+)
+def test_an_address_two_libraries_read_alike_or_none(
+    monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    """Otherwise one works and the other doesn't, and writes the password into the log."""
     for name, value in ENVIRONMENT.items():
         monkeypatch.setenv(name, value)
-    monkeypatch.setenv("QURANP_DATABASE_URL", "postgresql+psycopg://u:hidden@h/d")
+    monkeypatch.setenv("QURANP_DATABASE_URL", url)
     with pytest.raises(ValidationError, match="database_url") as wrong:
         Settings.load()
-    assert "hidden" not in str(wrong.value)
+    assert not re.search("hid", str(wrong.value))
+
+
+def test_special_characters_in_a_password_are_fine(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, value in ENVIRONMENT.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("QURANP_DATABASE_URL", "postgresql://u:p%40%25%20%2F@h:5433/d")
+    Settings.load()
 
 
 @pytest.mark.parametrize(

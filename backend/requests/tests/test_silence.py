@@ -80,6 +80,26 @@ async def test_dead_lines_are_replaced(
             pass
 
 
+async def test_ready_again_soon_although_nobody_else_calls(
+    line: Silencer, http: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While we aren't ready, a proxy sends nobody else who would find the dead connections."""
+    monkeypatch.setattr(database_module, "_PING_SECONDS", 1)
+
+    async def database_is_ready() -> bool:
+        checks = (await http.get("/readyz", headers=OPERATOR)).json()["checks"]
+        return bool(checks["database"]["ok"])
+
+    await asyncio.gather(*(http.post("/v1/guests") for _ in range(10)))  # fills the pool
+    assert await database_is_ready()
+    line.silence_open_lines()
+    await asyncio.sleep(1.1)
+    assert not await database_is_ready()
+    async with asyncio.timeout(20):
+        while not await database_is_ready():
+            await asyncio.sleep(0.5)
+
+
 async def test_a_check_that_hangs_is_not_started_again() -> None:
     started = 0
     answer = asyncio.Event()

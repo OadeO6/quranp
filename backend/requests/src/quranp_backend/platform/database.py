@@ -143,5 +143,11 @@ def make_unit_of_work(engine: AsyncEngine, clock: Clock) -> UnitOfWork:
 
 async def ping(engine: AsyncEngine) -> None:
     """Ask the database for a sign of life."""
-    async with asyncio.timeout(_PING_SECONDS), engine.connect() as connection:
-        await connection.execute(text("SELECT 1"))
+    try:
+        async with asyncio.timeout(_PING_SECONDS), engine.connect() as connection:
+            await connection.execute(text("SELECT 1"))
+    except TimeoutError:
+        # As above. While we aren't ready nobody else may be asking, and then this is all that
+        # would find the dead connections, one after another.
+        await engine.dispose()
+        raise

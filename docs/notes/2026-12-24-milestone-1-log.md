@@ -71,6 +71,8 @@ Found on the way by its new tests: a worker asked without a pause when Jobline a
 
 **Review 2** (1 blocker, 3 should fix, 6 minor, all fixed). The blocker: a report with thousands of marks, as after an outage, took the server longer than a step may take, so it was refused and repeated for ever, and with it the signs of life. Marks are now saved in one statement, and the library sends 500 at most in one report. Also: a handler's left-over thread could keep its attempt from ending, `sys.exit` in a handler ended the worker, and a deeply nested input blocked every worker it was offered to. 17 more planted faults: 16 caught, and the last one showed a check that stood twice in the code.
 
+**Review 3** (no blocker, 2 should fix, 5 minor, all fixed). The first was new, and mine: the check of how deep a result is nested ran before the result was written, and never ended for one that refers to itself. A whole number of thousands of digits could still block every worker, so numbers have a limit in the contract too. Seven faults planted afterwards are all caught.
+
 ## Parts 6 to 8: the backend
 
 Built together, because the first module already needs the whole platform and shows whether its shape is right.
@@ -91,6 +93,8 @@ Built together, because the first module already needs the whole platform and sh
 
 After the fixes, 15 faults were planted: 14 were caught at once, and the last after its test had been made stricter. The border rules were rewritten; seven planted violations are caught that the first version didn't see.
 
+**Review 2** (no blocker, 4 should fix, 3 minor, all fixed): after database connections went dead, `/readyz` needed up to 150 s to find its way back when nobody else called; a password with an unescaped `%` still reached the log; and the test against the 40 ms delay couldn't fail.
+
 ## Part 9: across the systems
 
 **Built:** `tests/`, with the real programs as processes: a file's whole way, one request as one trace, outages, clean stops, and a kill test that kills the backend, Jobline and the workers at random. `just dev-observed` with Grafana ([0087](../decisions.md#scope-and-way-of-working)).
@@ -99,6 +103,8 @@ After the fixes, 15 faults were planted: 14 were caught at once, and the last af
 
 * The kill test: every accepted echo exists once, is done once, and both databases tell the same story of it to the last event, with hundreds of repeated calls and 14 kills in each run.
 * One echo in the local Grafana, asked through its own interface: 27 steps in one trace through all four programs, its log lines found by the trace ID, the metrics on the dashboard.
+
+**Review 1** (together with the backend's second). The kill test took Jobline's word for what the workers did: with a worker library that ran every handler twice it still passed. Now the pretend workers write down what really ran, and the test holds that against the attempts and the kills. The same doubled library fails it.
 
 **What the tests found:** the backend never switched its tracing on, and ended before its own loops were closed, because uvicorn raises the signal again. The first version of the kill test killed programs that had nothing to do, and proved little; now it waits until all are at work.
 

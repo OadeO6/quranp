@@ -13,6 +13,13 @@ compose := "docker compose -f dev/compose.yml"
 observed := compose + " -f dev/observability.yml"
 golangci := "go tool -modfile=tools/go.mod golangci-lint"
 
+# Builds Jobline once for all processes of a test run; each would build it for itself.
+with_jobline := """
+  built=$(mktemp -d); trap 'rm -r "$built"' EXIT
+  (cd jobline/server && go build -o "$built/jobline" ./cmd/jobline)
+  JOBLINE_PROGRAM="$built/jobline" \\
+"""
+
 _default:
     @{{ just_executable() }} --list --unsorted
 
@@ -62,7 +69,7 @@ check-backend: _lint-python _backend-borders _backend-types _backend-tests _back
 # All systems together: the whole path, outages, and killing every program at random
 check-together: _lint-python
     uv run mypy tests
-    uv run pytest -q --numprocesses 3 --dist loadfile tests
+    {{ with_jobline }} uv run pytest -q --numprocesses 3 --dist loadfile tests
 
 # Fail if the public API lost something its clients use, compared with another commit
 check-api-compatible base="origin/main":
@@ -115,7 +122,7 @@ _jobline-server:
     cd jobline/server && go test -race ./...
 
 _jobline-python:
-    uv run pytest -q --numprocesses 3 jobline/python/*/
+    {{ with_jobline }} uv run pytest -q --numprocesses 3 jobline/python/*/
 
 _jobline-types:
     for package in jobline/python/*/; do uv run mypy "$package"; done
