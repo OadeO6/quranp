@@ -1,0 +1,119 @@
+"""Our programs as processes, which tests can kill and start again."""
+
+import os
+import socket
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Mapping
+from pathlib import Path
+
+import httpx
+
+REPOSITORY = Path(__file__).parents[1]
+SLOTS = 4
+"""How many jobs one worker runs at once."""
+OPERATOR_KEY = "qo_operator-for-tests"
+OPERATOR = {"Authorization": f"Bearer {OPERATOR_KEY}"}
+
+
+def free_port() -> int:
+    """Find a port nobody uses."""
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port: int = listener.getsockname()[1]
+        return port
+
+
+def eventually(what: str, check: Callable[[], bool], within: float = 20) -> None:
+    """Wait until something is so."""
+    deadline = time.monotonic() + within
+    while time.monotonic() < deadline:
+        if check():
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"not within {within} seconds: {what}")
+
+
+class Program:
+    """One process, and what it printed."""
+
+    def __init__(self, name: str, *command: str, env: Mapping[str, str], logs: Path) -> None:
+        self.name = name
+        self.kills = 0
+        self._command = [sys.executable, "-m", *command]
+        self._env = {**os.environ, **env}
+        self._log = logs / f"{name}.log"
+        self._process: subprocess.Popen[bytes] | None = None
+
+    def start(self) -> None:
+        """Start it, without waiting for it."""
+        with self._log.open("ab") as log:
+            self._process = subprocess.Popen(  # noqa: S603  # our own programs
+                self._command, env=self._env, stdout=log, stderr=subprocess.STDOUT
+            )
+
+    def kill(self) -> None:
+        """Kill it without a warning."""
+        if self._process:
+            self._process.kill()
+            self._process.wait()
+            self._process = None
+            self.kills += 1
+
+    def stop(self) -> int:
+        """Ask it to stop, and return its exit code."""
+        assert self._process
+        self._process.terminate()
+        code = self._process.wait(20)
+        self._process = None
+        return code
+
+    @property
+    def running(self) -> bool:
+        """Whether it is there."""
+        return self._process is not None and self._process.poll() is None
+
+    @property
+    def log(self) -> str:
+        """Everything it printed, in all its lives."""
+        return self._log.read_text() if self._log.exists() else ""
+
+
+class Backend(Program):
+    """The backend."""
+
+    def __init__(
+        self, *, port: int, internal_port: int, env: Mapping[str, str], logs: Path
+    ) -> None:
+        self.url = f"http://127.0.0.1:{port}"
+        self.internal_url = f"http://127.0.0.1:{internal_port}"
+        ports = {"QURANP_PORT": str(port), "QURANP_INTERNAL_PORT": str(internal_port)}
+        super().__init__("backend", "quranp_backend.main", "serve", env={**env, **ports}, logs=logs)
+        self._env["OPERATOR_KEY"] = OPERATOR_KEY
+
+    @property
+    def database_url(self) -> str:
+        """Where its database is."""
+        return self._env["QURANP_DATABASE_URL"]
+
+    def prepare(self) -> None:
+        """Bring the database up to date and add the operator."""
+        key = ("operator-key", "add", "tests", "--from-env", "OPERATOR_KEY")
+        for command in (("migrate",), key):
+            subprocess.run(  # noqa: S603  # our own program
+                [sys.executable, "-m", "quranp_backend.main", *command], env=self._env, check=True
+            )
+
+    def ready(self) -> tuple[int, dict[str, bool]]:
+        """Ask for its health: the status, and which checks are fine."""
+        try:
+            answer = httpx.get(f"{self.url}/readyz", headers=OPERATOR, timeout=4)
+        except httpx.HTTPError:
+            return 0, {}
+        checks = answer.json().get("checks", {})
+        return answer.status_code, {name: check["ok"] for name, check in checks.items()}
+
+    def wait_ready(self) -> None:
+        """Wait until it can work."""
+        eventually("the backend is ready", lambda: self.ready()[0] == httpx.codes.OK, within=40)

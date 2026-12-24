@@ -8,13 +8,15 @@
 
 ## Calls
 
+**Built so far:** the calls marked ●. Their exact form is [`contracts/api/openapi.json`](../../contracts/api/openapi.json), which the backend produces.
+
 | call | who | does |
 |---|---|---|
-| `POST /v1/guests` | anyone (limited per network address) | a new guest identity and its token, once per app install |
-| `POST /v1/files` | user | register a file; get our ID for it and its upload link(s) |
+| ● `POST /v1/guests` | anyone (limited per network address) | a new guest identity and its token, once per app install |
+| ● `POST /v1/files` | user | register a file; get our ID for it and its upload link(s) |
 | `PUT /v1/files/{id}/content` | user | upload through the API instead, up to 100 MB, streamed to storage |
-| `POST /v1/files/{id}/complete` | user | confirm a direct upload (with the parts' tags for a multipart upload) |
-| `GET /v1/files/{id}` | user | the file's state: `registered` or `uploaded` |
+| ● `POST /v1/files/{id}/complete` | user | confirm a direct upload (with the parts' tags for a multipart upload) |
+| ● `GET /v1/files/{id}` | user | the file's state: `registered` or `uploaded` |
 | `POST /v1/requests` | user | ask for processing |
 | `GET /v1/requests/{id}` | user | state, progress, times, and when to ask next |
 | `GET /v1/requests/{id}/result` | user | the result |
@@ -27,8 +29,9 @@
 | `GET /v1/ops/requests`, `GET /v1/ops/requests/{id}/events` | operator | anyone's requests, and everything that happened to one |
 | `GET /v1/ops/failed` | operator | all failed requests: reason, mode and time; filter by reason, mode and date |
 | `POST /v1/ops/failed/rerun` | operator | rerun all failed requests, or those matching a filter (for example every `gpu_unavailable` since last night), each in its own mode unless the call names one for all |
+| ● `POST /v1/ops/echo`, `GET /v1/ops/echo/{id}` | operator | send an echo through the whole job system and look what came back: the smoke test after every deployment |
 | `POST /v1/ops/files` | operator | register a file already in our storage, by its place |
-| `/healthz`, `/readyz` | anyone | health, for the outside check |
+| ● `/healthz`, `/readyz` | anyone | alive (`/healthz`), and able to work (`/readyz`: 200 or 503); an operator also learns what each check found |
 
 A user only ever sees their own files and requests. Asking for someone else's answers "not found".
 
@@ -63,17 +66,43 @@ The answer, for a file up to 100 MB:
 
 ```json
 { "file": "f_93ax", "video": "v_7k2m", "state": "registered",
-  "upload": { "method": "PUT", "url": "https://…signed…", "expires_at": "…" } }
+  "size": 48211337, "content_type": "video/mp4",
+  "upload": { "method": "PUT", "url": "https://…signed…", "expires_at": "…",
+              "headers": { "Content-Type": "video/mp4", "Content-Length": "48211337" } } }
 ```
 
-For a larger file, `upload` holds an upload ID and one signed link per part, each with its byte range. The client uploads the parts (in parallel or not, again one by one if one fails), then confirms with the tag storage returned for each part:
+The upload must carry exactly these `headers`; storage refuses another size or type.
+
+For a larger file (not built yet: such a file is refused with `file_too_large`), `upload` holds an upload ID and one signed link per part, each with its byte range. The client uploads the parts (in parallel or not, again one by one if one fails), then confirms with the tag storage returned for each part:
 
 ```json
 POST /v1/files/f_93ax/complete
 { "parts": [ { "number": 1, "etag": "…" }, { "number": 2, "etag": "…" } ] }
 ```
 
-For a single upload, `complete` has no body. Either way, *files* checks the object and answers with the file in state `uploaded`.
+For a single upload, `complete` has no body. Either way, *files* checks the object and answers with the file in state `uploaded`. Confirming twice is harmless.
+
+A video has at most one confirmed file of each kind ([0086](../decisions.md#the-three-systems)).
+
+## Errors
+
+Every error is an [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem: `{"type": "about:blank", "title": …, "status": …, "code": …, "detail": …}`. A client decides by `code`; the texts are for people and may change. New codes may be added: treat an unknown one by its HTTP status.
+
+| status | code | means |
+|---|---|---|
+| 400 | `invalid` | what was asked for makes no sense, for example an audio file with a video's type |
+| 400 | `idempotency_key_invalid` | [asking twice](#asking-twice) |
+| 401 | `unauthorized` | no token, or one we don't know |
+| 403 | `forbidden` | a guest on a call for operators |
+| 404 | `not_found` | there is no such thing, or it is somebody else's; the answer doesn't say which |
+| 409 | `file_not_uploaded` | the file isn't in storage |
+| 409 | `file_differs` | storage has another size or type than was announced |
+| 409 | `video_has_this_kind` | the video already has a confirmed file of this kind |
+| 413 | `file_too_large`, `too_large` | over the largest file; or a message over 1 MiB |
+| 422 | `invalid` | the message isn't as it should be; `fields` names what is wrong |
+| 422 | `idempotency_key_reused` | [asking twice](#asking-twice) |
+| 500 | `internal_error` | a fault of ours |
+| 503 | `unavailable` | something we need is away; try again after `Retry-After` seconds |
 
 ## A request
 

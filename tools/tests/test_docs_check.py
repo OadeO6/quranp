@@ -12,7 +12,7 @@ REPOSITORY = Path(__file__).parents[2]
 
 @pytest.fixture
 def docs(tmp_path: Path) -> Path:
-    for folder in ("docs", "origin-docs"):
+    for folder in ("docs", "origin-docs", "contracts"):  # the docs link to all of them
         shutil.copytree(REPOSITORY / folder, tmp_path / folder)
     return tmp_path / "docs"
 

@@ -9,11 +9,15 @@ For people and coding agents. The design is in [docs/](docs/README.md), the main
 | `just setup` | once per clone: tools at their pinned versions, git hooks |
 | `just dev`, `just dev-down`, `just dev-reset` | start, stop, and stop and delete the local data |
 | `just check` | everything CI runs; it must pass before a commit |
+| `just check-repository`, `check-jobline`, `check-backend` | one part of it |
+| `just codegen` | after changing a contract, Jobline's SQL or the public API |
 | `just fmt` | format, and fix what the linters can |
 
 ## Borders
 
 * **`jobline/` knows nothing outside itself.** No import, no path, not even the host project's name (`tools/check_borders.py`). It will move to a repository of its own unchanged.
+* **In the backend, a module is reached only through its `service.py`**, `platform/` knows no module, and HTTP stays in `api/` (import-linter, in `backend/requests/pyproject.toml`). A new module is added to the lists there.
+* **A service owns its transaction; a store never commits; no network call inside a transaction.**
 * **A folder or module appears with its first real code**, never ahead of it.
 
 The full layout, and where we abstract and where we don't: [docs/repository.md](docs/repository.md).
@@ -24,7 +28,7 @@ The full layout, and where we abstract and where we don't: [docs/repository.md](
 * **Owner decisions** are changed only by the owner. Anything about money, product behaviour or risk goes to the owner.
 * **A test must be able to fail.** For every guarantee there is a test that breaks when the guarantee does.
 * **No ignored error, lint or type complaint** without its reason written beside it. No `TODO` without an entry in the docs.
-* **Versions are pinned here, not on your machine:** Python tools in `pyproject.toml` and `uv.lock`, Go tools in `tools/go.mod` and `jobline/server/tools/go.mod`, images in `dev/compose.yml`, actions by commit.
+* **Versions are pinned here, not on your machine:** Python tools in `pyproject.toml` and `uv.lock`, Go tools in the `go.mod` files of `tools/` and `jobline/server/tools/`, images in `dev/compose.yml`, actions by commit.
 
 ## Never
 

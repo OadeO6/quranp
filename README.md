@@ -19,9 +19,18 @@ If `just` stops with an unknown attribute, it is older than the pinned version: 
 
 | port | what |
 |---|---|
+| 18200 | the backend: the public API, `/healthz`, `/readyz` |
 | 18201 | Postgres, with the databases `quranp` and `jobline` |
 | 18202 | object storage (SeaweedFS, S3 API) |
 | 18203 | Jobline: `/healthz`, `/readyz`, `/metrics` and its API |
+
+The development keys: `qo_dev_operator` for an operator, `jl_dev_backend` for a client of Jobline. A first look:
+
+```
+curl -s -H 'Authorization: Bearer qo_dev_operator' http://127.0.0.1:18200/readyz
+curl -s -H 'Authorization: Bearer qo_dev_operator' -H 'Content-Type: application/json' \
+  -d '{"say": "salaam"}' http://127.0.0.1:18200/v1/ops/echo
+```
 
 ## Then read
 

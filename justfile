@@ -25,6 +25,7 @@ dev:
     {{ compose }} run --rm storage-bucket
     {{ compose }} build
     {{ compose }} run --rm jobline-prepare
+    {{ compose }} run --rm backend-prepare
     {{ compose }} up --detach --wait
 
 # Stop it; the local data stays
@@ -37,7 +38,7 @@ dev-reset:
 
 # Everything CI runs
 [parallel]
-check: check-repository check-jobline
+check: check-repository check-jobline check-backend check-together
 
 # Tools, scripts, workflows, borders and docs
 [parallel]
@@ -47,9 +48,28 @@ check-repository: _lint-python _types-tools _test-tools _lint-scripts _borders _
 [parallel]
 check-jobline: _lint-python _jobline-lint _jobline-server _jobline-python _jobline-alone
 
-# Generate code again after changing a contract
+# The backend: its borders, its tests and its public API
+[parallel]
+check-backend: _lint-python _backend-borders _backend-types _backend-tests _backend-api
+
+# All systems together: the whole path, outages, and killing every program at random
+check-together: _lint-python
+    uv run mypy tests
+    uv run pytest -q --numprocesses 3 --dist loadfile tests
+
+# Fail if the public API lost something its clients use, compared with another commit
+check-api-compatible base="origin/main":
+    tools/check_api_compatible.sh {{ quote(base) }}
+
+# The upload checks against the store that the five S3_ settings in the environment name
+check-real-storage:
+    test -n "${S3_ENDPOINT:?set the five S3_ settings}"
+    uv run pytest -q backend/requests/tests/test_storage.py
+
+# Generate code and descriptions again after changing a contract or the public API
 codegen:
     uv run jobline/codegen.sh
+    uv run quranp-backend openapi > contracts/api/openapi.json
 
 # Format the code and fix what the linters can fix
 fmt:
@@ -92,3 +112,16 @@ _jobline-python:
 
 _jobline-alone:
     uv run tools/check_jobline_alone.sh
+
+_backend-borders:
+    cd backend/requests && uv run lint-imports --no-logo
+
+_backend-types:
+    uv run mypy backend/requests
+
+_backend-tests:
+    uv run pytest -q --numprocesses 3 backend/requests
+
+_backend-api:
+    uv run quranp-backend openapi | diff - contracts/api/openapi.json \
+      || { echo "the public API differs from contracts/api/openapi.json: run just codegen" >&2; exit 1; }

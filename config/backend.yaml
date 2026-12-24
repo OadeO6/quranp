@@ -1,0 +1,16 @@
+# The backend's values that can change without changing code. What they mean and why:
+# docs/contracts/settings.md. Addresses and secrets come from the environment.
+
+uploads:
+  # One signed link takes a file of this size. Larger ones need multipart uploads,
+  # which aren't built yet.
+  largest_file: 100MB
+  link_works_for: 24h
+
+repeats:
+  # As long as an upload link works, so that a repeated answer never holds a dead one.
+  kept_for: 24h
+
+outbox:
+  # While a job has waited longer than this for Jobline, /readyz says no.
+  oldest_ready: 1m

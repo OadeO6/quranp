@@ -23,5 +23,5 @@ jobs:
         with:
           go-version-file: tools/go.mod
           cache-dependency-path: tools/go.sum
-      - run: uv sync --locked --all-packages
+      - run: uv sync --locked --all-packages --all-extras
       - run: uv run --locked just check-repository

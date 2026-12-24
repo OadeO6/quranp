@@ -1,0 +1,8 @@
+*
+!pyproject.toml
+!uv.lock
+!jobline/python
+!backend/requests
+**/tests
+**/__pycache__
+**/.*

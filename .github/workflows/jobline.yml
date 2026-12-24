@@ -31,5 +31,5 @@ jobs:
         with:
           go-version-file: jobline/server/go.mod
           cache-dependency-path: jobline/server/**/go.sum
-      - run: uv sync --locked --all-packages
+      - run: uv sync --locked --all-packages --all-extras
       - run: uv run --locked just check-jobline

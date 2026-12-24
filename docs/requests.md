@@ -180,13 +180,13 @@ It calls the same services as the API ([repository](repository.md#backend-the-ma
 | models and validation | **Pydantic 2** | request and response models in `api/`; job inputs and results from the generated `quranp-contracts` |
 | settings | pydantic-settings | values from `config/backend.yaml`, secrets from the environment only |
 | database | **PostgreSQL**, database `quranp`, a schema per module; **SQLAlchemy 2** (async) with **psycopg 3**; **Alembic** migrations | one transaction across modules; the Jobline client library works inside the same transaction |
-| jobs | **Jobline client library** | transactional enqueue into `job_outbox`; Jobline's signed CloudEvents arrive at an internal endpoint and are stored once by event ID |
+| jobs | **Jobline client library** | transactional enqueue into `job_outbox`; Jobline's signed CloudEvents arrive on an internal port ([0084](decisions.md#the-three-systems)) and are stored once by event ID |
 | storage | **boto3** against the S3 API | signed links (single and multipart), HEAD at confirmation, uploads through the API streamed in parts, never held in memory. R2 or SeaweedFS by five settings ([check](notes/2026-12-24-storage-compatibility.md)) |
 | who is calling | opaque tokens and operator keys, stored as hashes | above, [who is calling](#who-is-calling) |
 | limits | counters in Postgres; flood rules at the Cloudflare proxy | no Redis to run |
 | translations | `quran_engine.translate`, in process | milliseconds, no speech models |
 | extract worker | Python on `jobline-worker`, `quran_engine.audio`, **ffmpeg pinned to one version** | the extractor version is part of the audio hash |
-| observability | OpenTelemetry for FastAPI, SQLAlchemy and httpx; Prometheus `/metrics`; JSON logs with the trace ID | [monitoring](operations.md#monitoring) |
+| observability | OpenTelemetry for FastAPI, SQLAlchemy and httpx; Prometheus `/metrics` on the internal port; JSON logs with the trace ID | [monitoring](operations.md#monitoring) |
 | tests | pytest; FastAPI's test client; testcontainers for Postgres and SeaweedFS; contract tests on `contracts/examples` | the checks in the [work plan](work-plan.md#requests-service) |
 | packaging and running | a uv workspace member; a Docker image on `python:3.12-slim`; behind the Cloudflare proxy | [repository](repository.md), [operations](operations.md) |
 

@@ -4,21 +4,25 @@
 
 ## The requests database
 
+The layout itself is code: the migrations in `backend/requests/migrations/`. Tables marked "later" aren't built yet.
+
 | schema | table | one row per | main contents |
 |---|---|---|---|
-| requests | `guest` | app install | our ID (the turn key), token hash, created, last seen, limits used today |
-| | `operator_key` | operator key | name, key hash, allowed or not |
-| | `request` | thing asked for | guest, file or video, mode asked, mode used, sources, options, state, failure reason, job ID, the request it reruns, who reran it |
-| | `request_event` | thing that happened to a request | kind, time, data; job events received are stored once, by their ID |
-| | `time_record` | finished request | the seconds spent in each place ([events](events.md#the-time-record)) |
-| | `to_send` | (later) webhook for an outside client not yet delivered | written in the same transaction as the change it reports |
-| files | `video` | video | our ID, guest |
-| | `file` | stored file | our ID, video, guest, kind, place, declared size, type, state (`registered`, `uploaded`), multipart upload ID, file hash, audio |
-| | `audio` | distinct sound | audio hash, length, place of the working audio, extractor version |
-| translations | `source` | source | language, status, credit line |
-| | `translation` | processing result and source | translation version, place |
+| guests | `guest` | app install | our ID (the turn key), token hash, created; later the limits used today |
+| | `operator_key` | operator | name, key hash, withdrawn or not |
+| files | `video` | video | our ID, guest (empty for an operator's own) |
+| | `file` | stored file | our ID, video, kind, place, declared size and type, state (`registered`, `uploaded`), the tag storage gave its content when it was confirmed; later multipart upload ID, file hash, audio |
+| | `audio` (later) | distinct sound | audio hash, length, place of the working audio, extractor version |
+| diagnostics | `echo` | echo asked for | what to say, who asked, its job's state, attempts, what came back |
 | platform | `kept_answer` | call made with an `Idempotency-Key`, for 24 hours | the caller, hash of the key, the call, hash of the body, status, the answer encrypted ([asking twice](api.md#asking-twice)) |
-| (job client library) | `job_outbox` | job not yet delivered to the job system | owned and created by the library ([job-system](../job-system.md#what-is-delivered)) |
+| | `received_event` | event of Jobline that has had its effect, for 30 days | its ID, when; written with what the event caused, so a repeat changes nothing |
+| public | `job_outbox` | job not yet delivered to the job system | owned by the Jobline client library, created by our migrations ([job-system](../job-system.md#what-is-delivered)) |
+| requests (later) | `request` | thing asked for | guest, file or video, mode asked, mode used, sources, options, state, failure reason, job ID, the request it reruns, who reran it |
+| | `request_event` | thing that happened to a request | kind, time, data |
+| | `time_record` | finished request | the seconds spent in each place ([events](events.md#the-time-record)) |
+| | `to_send` | webhook for an outside client not yet delivered | written in the same transaction as the change it reports |
+| translations (later) | `source` | source | language, status, credit line |
+| | `translation` | processing result and source | translation version, place |
 
 ## The job system database
 

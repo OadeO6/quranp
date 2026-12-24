@@ -108,22 +108,25 @@ jobline/
 ```
 backend/
 ├─ requests/                     the requests service (FastAPI)
-│   ├─ pyproject.toml
+│   ├─ pyproject.toml            its packages, its borders (import-linter) and its test settings
 │   ├─ src/quranp_backend/
-│   │   ├─ app.py                the FastAPI app
-│   │   ├─ api/                  HTTP only: routes, authentication, request and response models, errors
-│   │   ├─ guests/               module: guest identities, tokens, operator keys, limits
-│   │   ├─ requests/             module: request states, failed list, reruns, time records, job events, catching up
-│   │   ├─ files/                module: registration, upload links, confirmation, audio identities
+│   │   ├─ main.py               the program: serve, migrate, operator-key, openapi
+│   │   ├─ app.py                the two faces: the public API, and what is only for our own programs
+│   │   ├─ api/                  HTTP only: routes, authentication, request and response models, errors, safe repeats
+│   │   ├─ wiring.py             builds the adapters and the services from the settings; knows every module
+│   │   ├─ guests/               module: guest identities, tokens, operator keys; later limits
+│   │   ├─ requests/             (later) module: request states, failed list, reruns, time records, catching up
+│   │   ├─ files/                module: registration, upload links, confirmation; later audio identities
 │   │   │   ├─ service.py        its operations, one function each; the only file other code imports
 │   │   │   ├─ rules.py          its rules as plain functions: states, what may change; no database, no I/O
 │   │   │   ├─ store.py          reading and writing its tables inside the transaction it is given; never commits
 │   │   │   └─ tables.py         its tables (SQLAlchemy), in its own Postgres schema
-│   │   ├─ translations/         module: sources, translating, stored translations
-│   │   └─ platform/             plumbing shared by the modules: database sessions, the storage, Jobline and clock adapters, settings, tracing
+│   │   ├─ diagnostics/          module: the echo, which goes the whole way of a job; the smoke test after a deployment
+│   │   ├─ translations/         (later) module: sources, translating, stored translations
+│   │   └─ platform/             plumbing shared by the modules, knowing none: the unit of work, the storage adapter, the clock, IDs, errors, the caller, kept answers, settings, health, telemetry
 │   ├─ migrations/               Alembic, one history; each module's tables in its own Postgres schema
 │   └─ tests/
-└─ extract-worker/               runs `extract` jobs (owned by the files module); on jobline-worker and quran_engine.audio
+└─ extract-worker/               (later) runs `extract` jobs (owned by the files module); on jobline-worker and quran_engine.audio
 ```
 
 * **Every module has the same four parts** (shown for *files*). Others import only its `service.py`, never its tables or internals; import-linter enforces it.
@@ -152,7 +155,7 @@ The rule: **put an abstraction where something will change, must be swapped, or 
 | **ID making** | our prefixed IDs (`f_…`, `r_…`) | one format, everywhere |
 | **errors** | a small set of typed errors (not found, conflict, not uploaded, limit reached) | mapped to HTTP answers in one place, in `api/` |
 | **settings** | the configuration files and the environment | one typed object, read once |
-| **wiring** | which adapter goes where | one place (`platform/wiring.py`) builds the real adapters from settings; tests build the same with fakes; FastAPI's `Depends` hands them to routes. No dependency-injection framework |
+| **wiring** | which adapter goes where | one place (`wiring.py`, above the modules, [0085](decisions.md#the-three-systems)) builds the real adapters from settings; tests build the same with fakes; FastAPI's `Depends` hands them to routes. No dependency-injection framework |
 
 The same thinking outside the backend: **the engine's "ears"** hide where the models live; **the worker library's `handle(job, progress)`** hides the protocol from every worker; **Jobline's placer is a pure function** (waiting jobs, free places, budgets, the time) → choices, so its rules are tested without a database.
 
@@ -208,13 +211,13 @@ checks/                  caption replay, scoring and blind reading, moved from t
 tests/                   across systems: the whole path through the real programs with the pretend worker; kill tests across programs; the upload checks against the R2 bucket `quranp-dev` (run by hand, rarely); the real-run checks after a deployment. Unit tests stay beside each package, and Jobline keeps its own tests inside jobline/
 
 dev/
-├─ compose.yml           Postgres, SeaweedFS (authentication on), Jobline, backend, extract worker, pretend worker; profile `observability` adds Prometheus, Grafana and an OpenTelemetry collector
+├─ compose.yml           Postgres, SeaweedFS (authentication on), Jobline, backend, pretend worker, later the extract worker; profile `observability` adds Grafana's all-in-one container for logs, metrics and traces
 ├─ seaweedfs/            the S3 identities file with development keys
 └─ samples/              a few short recordings and expected results for local runs
 
 deploy/
 ├─ compose.server.yml    the always-on server
-├─ images/               one Dockerfile per program: backend, extract-worker, cpu-agent, gpu-worker (Jobline's is in its own folder, because it leaves with it)
+├─ images/               one Dockerfile for our Python programs, with a target for each: backend, later extract-worker, cpu-agent, gpu-worker (Jobline's is in its own folder, because it leaves with it)
 ├─ cpu-node/             setting up a CPU node: the agent as a service, the model bundle
 └─ observability/        dashboards, alert rules, collector config
 
@@ -231,7 +234,7 @@ tools/                   setup, border checks, code generation (the docs check i
 
 * **Why two ways.** Jobline is written in Go and used from Python, so its contract must be the source both sides are generated from. The public API is served only by FastAPI, which produces an exact OpenAPI by itself; writing it twice would only add a chance to disagree.
 * **The contract is also the check at the door.** An OpenAPI 3.1 schema is plain JSON Schema, so Jobline's server checks every message body against the contract itself; a limit is written once.
-* **CI fails** when generated code is out of date with its source (checked on a copy of `jobline/` alone in an empty folder, which also shows that it can leave), when the backend's API differs from the committed file, or when a change to the public API would break existing clients.
+* **CI fails** when generated code is out of date with its source (checked on a copy of `jobline/` alone in an empty folder, which also shows that it can leave), when the backend's API differs from the committed file, or, on a pull request, when a change to the public API would break existing clients (oasdiff).
 * **Generated code is committed**, so reading and reviewing it needs no tools.
 
 ## The tools that matter for the foundations
@@ -240,7 +243,7 @@ tools/                   setup, border checks, code generation (the docs check i
 |---|---|---|
 | repository and CI | Git, a private GitHub repository, GitHub Actions | where the engine's repository already is; free enough; per-folder workflows |
 | command runner | `just` | one file of named commands for both languages, readable by people and agents. CI calls the same recipes, so the two can't differ |
-| the tools' own versions | pinned in the repository: Python tools (and `just`, shellcheck) in a uv dependency group, Go tools as `tool` lines in `go.mod` files of their own (`jobline/server/tools/` for Jobline, `tools/` for actionlint), images in the compose file, CI actions by commit | a fresh clone gets the same versions everywhere; the Go tools' many dependencies never mix with the server's; `just setup` refuses another `just`. Only uv itself may differ, within one minor version: it installs what `uv.lock` says, whichever patch version it is |
+| the tools' own versions | pinned in the repository: Python tools (and `just`, shellcheck) in a uv dependency group, Go tools as `tool` lines in `go.mod` files of their own (`jobline/server/tools/` for Jobline, `tools/` for actionlint, `tools/oasdiff/`), images in the compose file, CI actions by commit | a fresh clone gets the same versions everywhere; the Go tools' many dependencies never mix with the server's; `just setup` refuses another `just`. Only uv itself may differ, within one minor version: it installs what `uv.lock` says, whichever patch version it is |
 | Python | **3.12** for everything | the engine's tested version; torch builds exist for it |
 | Python packages | **uv** workspace, one `uv.lock` | one consistent set of versions; each image installs only its own member (`uv sync --package …`) |
 | Python quality | ruff (lint and format), mypy, pytest, import-linter, pre-commit | standard, fast; import-linter is what enforces the module borders |

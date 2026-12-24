@@ -1,0 +1,902 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "quranp API",
+    "description": "Finds the Quran recitation in a video or audio file and returns captions.",
+    "version": "1"
+  },
+  "paths": {
+    "/v1/guests": {
+      "post": {
+        "tags": [
+          "guests"
+        ],
+        "summary": "Create Guest",
+        "description": "Get a guest identity and its token, once for each install of the app.",
+        "operationId": "create_guest_v1_guests_post",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Makes the call safe to repeat for 24 hours: a random string for each thing you want done, 22 to 200 letters, digits, - or _.",
+              "title": "Idempotency-Key"
+            },
+            "description": "Makes the call safe to repeat for 24 hours: a random string for each thing you want done, 22 to 200 letters, digits, - or _."
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewGuestMessage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; `code` says why.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/files": {
+      "post": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Register File",
+        "description": "Register a file and get the link to upload it to.",
+        "operationId": "register_file_v1_files_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Makes the call safe to repeat for 24 hours: a random string for each thing you want done, 22 to 200 letters, digits, - or _.",
+              "title": "Idempotency-Key"
+            },
+            "description": "Makes the call safe to repeat for 24 hours: a random string for each thing you want done, 22 to 200 letters, digits, - or _."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterFile"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewFileMessage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; `code` says why.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/files/{file}/complete": {
+      "post": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Complete Upload",
+        "description": "Confirm an upload. We check that the file is in storage, with its size and type.",
+        "operationId": "complete_upload_v1_files__file__complete_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "file",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^f_[a-z2-7]{26}$",
+              "title": "File"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Makes the call safe to repeat for 24 hours: a random string for each thing you want done, 22 to 200 letters, digits, - or _.",
+              "title": "Idempotency-Key"
+            },
+            "description": "Makes the call safe to repeat for 24 hours: a random string for each thing you want done, 22 to 200 letters, digits, - or _."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileMessage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; `code` says why.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/files/{file}": {
+      "get": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Get File",
+        "description": "Look at a file.",
+        "operationId": "get_file_v1_files__file__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "file",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^f_[a-z2-7]{26}$",
+              "title": "File"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileMessage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; `code` says why.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ops/echo": {
+      "post": {
+        "tags": [
+          "operators"
+        ],
+        "summary": "Start Echo",
+        "description": "Send an echo through the whole job system: the smoke test after every deployment.",
+        "operationId": "start_echo_v1_ops_echo_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Makes the call safe to repeat for 24 hours: a random string for each thing you want done, 22 to 200 letters, digits, - or _.",
+              "title": "Idempotency-Key"
+            },
+            "description": "Makes the call safe to repeat for 24 hours: a random string for each thing you want done, 22 to 200 letters, digits, - or _."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartEcho"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EchoMessage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; `code` says why.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ops/echo/{echo}": {
+      "get": {
+        "tags": [
+          "operators"
+        ],
+        "summary": "Get Echo",
+        "description": "Look at an echo; `done` with `said` means that every part of the way works.",
+        "operationId": "get_echo_v1_ops_echo__echo__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "echo",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^e_[a-z2-7]{26}$",
+              "title": "Echo"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EchoMessage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; `code` says why.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/healthz": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "Alive",
+        "description": "Answer at once, without asking anything else.",
+        "operationId": "alive_healthz_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Alive"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; `code` says why.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/readyz": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "Ready",
+        "description": "Check everything we depend on. Only an operator learns what each check found.",
+        "operationId": "ready_readyz_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ready"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; `code` says why.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ready"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Alive": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "ok",
+            "title": "Status",
+            "default": "ok"
+          },
+          "build": {
+            "type": "string",
+            "title": "Build"
+          }
+        },
+        "type": "object",
+        "required": [
+          "build"
+        ],
+        "title": "Alive",
+        "description": "The program runs."
+      },
+      "CheckMessage": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "ms": {
+            "type": "number",
+            "title": "Ms"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "ms"
+        ],
+        "title": "CheckMessage",
+        "description": "What one check found."
+      },
+      "EchoMessage": {
+        "properties": {
+          "echo": {
+            "type": "string",
+            "title": "Echo"
+          },
+          "say": {
+            "type": "string",
+            "title": "Say"
+          },
+          "state": {
+            "$ref": "#/components/schemas/EchoState"
+          },
+          "job": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job",
+            "description": "Jobline's ID of its job."
+          },
+          "attempts": {
+            "type": "integer",
+            "title": "Attempts"
+          },
+          "said": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Said",
+            "description": "What came back."
+          },
+          "failure": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure"
+          }
+        },
+        "type": "object",
+        "required": [
+          "echo",
+          "say",
+          "state",
+          "attempts"
+        ],
+        "title": "EchoMessage",
+        "description": "How an echo is doing."
+      },
+      "EchoState": {
+        "type": "string",
+        "enum": [
+          "waiting",
+          "given",
+          "running",
+          "done",
+          "failed",
+          "cancelled"
+        ],
+        "title": "EchoState",
+        "description": "How far an echo is; the states of its job."
+      },
+      "FieldProblem": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "title": "Field"
+          },
+          "problem": {
+            "type": "string",
+            "title": "Problem"
+          }
+        },
+        "type": "object",
+        "required": [
+          "field",
+          "problem"
+        ],
+        "title": "FieldProblem",
+        "description": "What is wrong with one field."
+      },
+      "FileKind": {
+        "type": "string",
+        "enum": [
+          "raw_video",
+          "audio",
+          "silent_video"
+        ],
+        "title": "FileKind",
+        "description": "What a file of a video is."
+      },
+      "FileMessage": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "title": "File"
+          },
+          "video": {
+            "type": "string",
+            "title": "Video"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/FileKind"
+          },
+          "state": {
+            "$ref": "#/components/schemas/FileState"
+          },
+          "size": {
+            "type": "integer",
+            "title": "Size"
+          },
+          "content_type": {
+            "type": "string",
+            "title": "Content Type"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file",
+          "video",
+          "kind",
+          "state",
+          "size",
+          "content_type"
+        ],
+        "title": "FileMessage",
+        "description": "A file."
+      },
+      "FileState": {
+        "type": "string",
+        "enum": [
+          "registered",
+          "uploaded"
+        ],
+        "title": "FileState",
+        "description": "Whether we have it."
+      },
+      "NewFileMessage": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "title": "File"
+          },
+          "video": {
+            "type": "string",
+            "title": "Video"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/FileKind"
+          },
+          "state": {
+            "$ref": "#/components/schemas/FileState"
+          },
+          "size": {
+            "type": "integer",
+            "title": "Size"
+          },
+          "content_type": {
+            "type": "string",
+            "title": "Content Type"
+          },
+          "upload": {
+            "$ref": "#/components/schemas/UploadMessage"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file",
+          "video",
+          "kind",
+          "state",
+          "size",
+          "content_type",
+          "upload"
+        ],
+        "title": "NewFileMessage",
+        "description": "A registered file, and how to upload it."
+      },
+      "NewGuestMessage": {
+        "properties": {
+          "guest": {
+            "type": "string",
+            "title": "Guest",
+            "examples": [
+              "g_k3v97wqz5n2m4x6c8b7a2s4d6f"
+            ]
+          },
+          "token": {
+            "type": "string",
+            "title": "Token",
+            "description": "Send it with every call. Keep it safe: it is given out only once."
+          }
+        },
+        "type": "object",
+        "required": [
+          "guest",
+          "token"
+        ],
+        "title": "NewGuestMessage",
+        "description": "A new guest identity."
+      },
+      "Problem": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "title": "Type",
+            "default": "about:blank"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "status": {
+            "type": "integer",
+            "title": "Status"
+          },
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "fields": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/FieldProblem"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fields"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "status",
+          "code"
+        ],
+        "title": "Problem",
+        "description": "An error. Decide by `code`; the texts are for people and may change."
+      },
+      "Ready": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "unavailable"
+            ],
+            "title": "Status"
+          },
+          "checks": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/CheckMessage"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checks"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "Ready",
+        "description": "Whether the program can do its work."
+      },
+      "RegisterFile": {
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/FileKind"
+          },
+          "video": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^v_[a-z2-7]{26}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Video",
+            "description": "The video this file belongs to. Left out for a video's first file."
+          },
+          "size": {
+            "type": "integer",
+            "exclusiveMaximum": 9.223372036854776e+18,
+            "exclusiveMinimum": 0.0,
+            "title": "Size",
+            "description": "In bytes; the upload must have exactly this size."
+          },
+          "content_type": {
+            "type": "string",
+            "maxLength": 120,
+            "title": "Content Type",
+            "examples": [
+              "video/mp4",
+              "audio/mp4"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "size",
+          "content_type"
+        ],
+        "title": "RegisterFile",
+        "description": "A file that is about to be uploaded."
+      },
+      "StartEcho": {
+        "properties": {
+          "say": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "pattern": "^[^\\x00]*$",
+            "title": "Say"
+          },
+          "seconds": {
+            "type": "number",
+            "maximum": 30.0,
+            "minimum": 0.0,
+            "title": "Seconds",
+            "description": "How long the worker takes for it.",
+            "default": 0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "say"
+        ],
+        "title": "StartEcho",
+        "description": "An echo to send."
+      },
+      "UploadMessage": {
+        "properties": {
+          "method": {
+            "type": "string",
+            "title": "Method"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Headers",
+            "description": "Send exactly these, or storage refuses the file."
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expires At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "method",
+          "url",
+          "headers",
+          "expires_at"
+        ],
+        "title": "UploadMessage",
+        "description": "How to upload a file: one call, straight to storage."
+      }
+    },
+    "securitySchemes": {
+      "HTTPBearer": {
+        "type": "http",
+        "description": "A guest token, or an operator key.",
+        "scheme": "bearer"
+      }
+    }
+  }
+}

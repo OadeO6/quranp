@@ -10,6 +10,8 @@ requires-python = "==3.12.*"
 [dependency-groups]
 dev = [
   "datamodel-code-generator==0.116.0",
+  "boto3-stubs[s3]==1.45.8",
+  "import-linter==2.18",
   "mypy==2.5.0",
   "pre-commit==4.7.0",
   "pytest==9.2.0",
@@ -17,6 +19,7 @@ dev = [
   "rust-just==1.60.0",
   "shellcheck-py==0.12.0.1",
   "testcontainers[postgres]==4.16.0",
+  "types-pyyaml==6.0.12.20261223",
   "pytest-asyncio==1.5.0",
   "pytest-timeout==2.4.0",
   "pytest-xdist==3.9.0",
@@ -27,7 +30,7 @@ package = false
 required-version = ">=0.13.6,<0.14"
 
 [tool.uv.workspace]
-members = ["jobline/python/*"]
+members = ["jobline/python/*", "backend/requests"]
 
 # Where the packages find each other here. It is said once, so that Jobline's
 # packages can leave as they are.
@@ -38,7 +41,7 @@ jobline-worker = { workspace = true }
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-src = ["jobline/python/*/src"]
+src = ["jobline/python/*/src", "backend/requests/src"]
 extend-exclude = ["docs", "origin-docs", "api_models.py"]  # the last is generated
 
 [tool.ruff.lint]
@@ -64,6 +67,9 @@ ignore = [
   "PT012",    # a transaction that must fail as a whole is more than one statement
   "S101",     # assert is how pytest checks
 ]
+"**/migrations/**" = [
+  "INP001",   # Alembic runs these as scripts
+]
 "tools/*.py" = [
   "INP001",   # scripts, not a package
   "T201",     # scripts talk to a person on the terminal
@@ -71,6 +77,7 @@ ignore = [
 
 [tool.mypy]
 strict = true
+plugins = ["pydantic.mypy"]
 python_version = "3.12"
 warn_unreachable = true
 enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool", "possibly-undefined"]

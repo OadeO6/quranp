@@ -11,9 +11,30 @@ x-jobline: &jobline
     JOBLINE_DATABASE_URL: postgres://jobline:jobline-dev@postgres:5432/jobline?sslmode=disable
     JOBLINE_CONFIG: /etc/jobline/jobline.yaml
     JOBLINE_LISTEN: 0.0.0.0:8080
-    JOBLINE_EVENTS_URL: http://backend:8000/internal/jobline/events
+    JOBLINE_EVENTS_URL: http://backend:8001/internal/jobline/events
     JOBLINE_EVENTS_SECRET: whsec_cXVyYW5wLWRldi1zaWduaW5nLXNlY3JldCEh
   volumes: ["../config/jobline.yaml:/etc/jobline/jobline.yaml:ro"]
+
+x-backend: &backend
+  image: quranp-dev/backend
+  build:
+    context: ..
+    dockerfile: deploy/images/python.Dockerfile
+    target: backend
+    args: { BUILD: "${BUILD:-dev}" }
+  environment: &backend-settings
+    QURANP_CONFIG: /etc/quranp/backend.yaml
+    QURANP_DATABASE_URL: postgresql://quranp:quranp-dev@postgres:5432/quranp
+    QURANP_JOBLINE_URL: http://jobline:8080
+    QURANP_JOBLINE_KEY: jl_dev_backend
+    QURANP_JOBLINE_EVENTS_SECRET: whsec_cXVyYW5wLWRldi1zaWduaW5nLXNlY3JldCEh
+    # Signed links hold this address, so it must work from outside the containers.
+    S3_ENDPOINT: http://storage.localhost:18202
+    S3_REGION: us-east-1
+    S3_ACCESS_KEY: dev-backend
+    S3_SECRET_KEY: dev-backend-secret
+    S3_BUCKET: quranp-local
+  volumes: ["../config/backend.yaml:/etc/quranp/backend.yaml:ro"]
 
 services:
   postgres:
@@ -38,8 +59,13 @@ services:
     command: >-
       server -dir=/data -ip=storage -ip.bind=0.0.0.0
       -master.volumeSizeLimitMB=256 -volume.max=20
-      -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json
-    ports: ["127.0.0.1:18202:8333"]
+      -s3 -s3.port=18202 -s3.config=/etc/seaweedfs/s3.json
+    ports: ["127.0.0.1:18202:18202"]
+    networks:
+      default:
+        # The same address works in the containers and outside, as the backend's
+        # signed links need.
+        aliases: [storage.localhost]
     volumes:
       - storage:/data
       - ./seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro
@@ -49,7 +75,7 @@ services:
       test:
         - CMD-SHELL
         - >-
-          wget -q -O /dev/null http://127.0.0.1:8333/healthz &&
+          wget -q -O /dev/null http://127.0.0.1:18202/healthz &&
           wget -q -O - http://127.0.0.1:9333/dir/assign | grep -q '"fid"'
       interval: 10s
       timeout: 2s
@@ -100,6 +126,55 @@ services:
       retries: 6
       start_period: 30s
       start_interval: 500ms
+
+  # Brings the database up to date and saves the development operator's key.
+  backend-prepare:
+    <<: *backend
+    profiles: [init]
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      <<: *backend-settings
+      OPERATOR_KEY: qo_dev_operator
+    entrypoint: ["/bin/sh", "-euc"]
+    command:
+      - |
+        quranp-backend migrate
+        quranp-backend operator-key add dev --from-env OPERATOR_KEY
+
+  backend:
+    <<: *backend
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+      storage: { condition: service_healthy }
+      jobline: { condition: service_healthy }
+    # The internal port, 8001, is for the other containers only.
+    ports: ["127.0.0.1:18200:8000"]
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request as r; r.urlopen('http://127.0.0.1:8000/readyz', timeout=3)"
+      interval: 5s
+      timeout: 4s
+      retries: 6
+      start_period: 30s
+      start_interval: 1s
+
+  pretend-worker:
+    image: quranp-dev/pretend-worker
+    build:
+      context: ..
+      dockerfile: deploy/images/python.Dockerfile
+      target: pretend-worker
+    restart: unless-stopped
+    depends_on:
+      jobline: { condition: service_healthy }
+    environment:
+      JOBLINE_URL: http://jobline:8080
+      JOBLINE_WORKER_KEY: jl_dev_worker
 
 volumes:
   postgres:

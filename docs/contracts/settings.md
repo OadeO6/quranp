@@ -1,6 +1,6 @@
 # Settings
 
-*Draft.* Every value that can change without changing code, in one place. "Owner" values were given by the owner; "proposed" values are starting points to argue with. The engine's own settings are in [engine](../engine.md#settings).
+*Draft.* Every value that can change without changing code, in one place. What is built reads them from `config/backend.yaml` and `config/jobline.yaml`. "Owner" values were given by the owner; "proposed" values are starting points to argue with. The engine's own settings are in [engine](../engine.md#settings).
 
 | setting | per | start value | from | used in |
 |---|---|---|---|---|
@@ -30,12 +30,13 @@
 | minimum accepted processing version | system | 0 | proposed | [engine](../engine.md#versions) |
 | current engine build | system | – | set at each release | [processor](../processor.md#releasing-a-new-engine-build) |
 | translation source without a choice | system | `yusuf_ali` | the engine's default | [requests](../requests.md#what-a-caller-says) |
-| largest file accepted | file | 2 GB | proposed; a 60 min phone video can be large (F30 is for compressed ones) | [requests](../requests.md#uploads) |
+| largest file accepted | file | 2 GB (100 MB until multipart uploads are built) | proposed; a 60 min phone video can be large (F30 is for compressed ones) | [requests](../requests.md#uploads) |
 | one upload link up to; above it, multipart | file | 100 MB | proposed | [requests](../requests.md#uploads) |
 | size of one part of a multipart upload | file | 16 MB | proposed | [requests](../requests.md#uploads) |
 | upload through the API up to | file | 100 MB | proposed | [requests](../requests.md#uploads) |
 | an upload link works for | file | 24 hours | proposed | [operations](../operations.md#access-and-secrets) |
 | an answer is kept for its `Idempotency-Key` for | call | 24 hours, as long as an upload link | engineering (0075) | [api](api.md#asking-twice) |
+| the backend isn't ready while a job has waited for Jobline for | system | 1 min | engineering | [operations](../operations.md#monitoring) |
 | a link to read a file works for | file | 1 hour | proposed | [operations](../operations.md#access-and-secrets) |
 | when to ask again (`poll_after`) | request | 2 s while processing, 10 s while queued | proposed | [api](api.md#state-and-progress) |
 | limits per guest | guest | 60 calls a minute, 20 requests waiting, 2 GB uploaded a day | proposed, against abuse and mistakes | [requests](../requests.md#who-is-calling) |
