@@ -2,6 +2,19 @@
 # The keys and passwords here protect nothing and are not secrets.
 name: quranp-dev
 
+x-jobline: &jobline
+  image: quranp-dev/jobline
+  build:
+    context: ../jobline/server
+    args: { BUILD: "${BUILD:-dev}" }
+  environment: &jobline-settings
+    JOBLINE_DATABASE_URL: postgres://jobline:jobline-dev@postgres:5432/jobline?sslmode=disable
+    JOBLINE_CONFIG: /etc/jobline/jobline.yaml
+    JOBLINE_LISTEN: 0.0.0.0:8080
+    JOBLINE_EVENTS_URL: http://backend:8000/internal/jobline/events
+    JOBLINE_EVENTS_SECRET: whsec_cXVyYW5wLWRldi1zaWduaW5nLXNlY3JldCEh
+  volumes: ["../config/jobline.yaml:/etc/jobline/jobline.yaml:ro"]
+
 services:
   postgres:
     image: postgres:18.7-trixie
@@ -56,6 +69,37 @@ services:
       - |
         ask() { echo "$$1" | weed shell -master=storage:9333; }
         ask s3.bucket.list | grep -qw quranp-local || ask 's3.bucket.create -name quranp-local'
+
+  # Brings the database up to date and saves the development keys.
+  jobline-prepare:
+    <<: *jobline
+    profiles: [init]
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      <<: *jobline-settings
+      BACKEND_KEY: jl_dev_backend
+      WORKER_KEY: jl_dev_worker
+    entrypoint: ["/bin/sh", "-euc"]
+    command:
+      - |
+        jobline migrate
+        jobline keys add -from-env BACKEND_KEY client backend
+        jobline keys add -from-env WORKER_KEY worker pretend
+
+  jobline:
+    <<: *jobline
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+    ports: ["127.0.0.1:18203:8080"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+      start_period: 30s
+      start_interval: 500ms
 
 volumes:
   postgres:

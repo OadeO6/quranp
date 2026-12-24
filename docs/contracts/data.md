@@ -24,17 +24,20 @@
 
 Nothing else runs on it ([job-system](../job-system.md#how-it-is-built-the-way-established-systems-do-it)).
 
+The layout itself is code: the numbered migrations in `jobline/server/internal/store/migrations/`.
+
 | table | one row per | main contents |
 |---|---|---|
-| `job_active` | job waiting or running; small | kind, **key** (unique), state, pool, fairness key, size, tries, next try at, expiry, input, place of the result, build wanted |
-| `job_history` | finished job; partitioned by time | the same, with its end state and reason |
-| `job_holder` | job and holder | since when it needs the job, and when it let go; kept, so that a late repeat of its enqueue is recognised |
-| `attempt` | try on a worker | job, worker, state, last sign of life, last mark, error, Modal call ID, cost, last known state of the code |
-| `event` | thing that happened; partitioned by time | job, attempt, number, kind, time, data |
-| `worker` | plugged-in worker | name, what it serves, build, places, last seen, allowed or not |
+| `job_active` | job waiting or running; small | kind, **key** (unique with the kind), state, pool, fairness key, size, input, trace, expiry, tries, next try at, the present attempt with its times and last mark, whether it was asked to stop |
+| `job_holder` | active job and holder | since when it needs the job, and when it let go; kept, so that a late repeat of its enqueue is recognised |
+| `job_attempt` | try of an active job | worker, state, times, failure |
+| `job_history` | finished job, whole; partitioned by month | the same, with its end state, result or failure, holders and attempts. A finished job leaves the three tables above |
+| `job_event` | thing that happened; partitioned by month | job, attempt, kind, time, data |
+| `worker_session` | start of a worker program | the worker's name, what it serves, build, places, last seen, live, lost or gone |
+| `credential` | client or worker | name, role, hash of its key, withdrawn or not |
 | `outbox` | event not yet delivered | written with the change it reports |
-| `overflow_budget` | moved job | size moved and when, for the 20-minute window |
-| `pool_spend` | pool and day | cost reported so far, against the pool's budget |
+| `turn` | fairness key of a placed pool | when it was last served |
+| later: `overflow_budget`, `pool_spend` | moved job; pool and day | come by migration with the CPU-to-GPU moves and the daily limit |
 
 Row IDs on busy tables are growing numbers; public IDs are separate.
 

@@ -1,0 +1,15 @@
+# What quranp declares to Jobline: its pools, its kinds of job and their rules.
+# What each setting means: jobline/api/config.schema.json. Why these values:
+# docs/queues.md and docs/contracts/settings.md.
+
+pools:
+  echo: { dispatch: direct }
+
+kinds:
+  # Gives its input back. It shows that the whole way from the backend to a worker
+  # and back works: the smoke test after every deployment.
+  echo:
+    pools: [echo]
+    tries: 3
+    waits: [1s, 5s]
+    limits: { run: 1m }

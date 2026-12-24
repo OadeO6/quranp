@@ -79,13 +79,21 @@ jobline/
 │                            config.schema.json: what a project's configuration may say
 │                            examples/: messages both sides must accept, and messages both must refuse
 ├─ server/                   Go module
-│   ├─ cmd/jobline/          the program
+│   ├─ Dockerfile            its image, which leaves with it
+│   ├─ cmd/jobline/          the program: serve, migrate, keys
 │   ├─ internal/
-│   │   ├─ api/              handlers, generated from api/ plus glue
+│   │   ├─ jobs/             the life of a job: its rules as plain functions (life.go), and the transactions that save them, timers included
+│   │   ├─ placer/           who gets which slot in a placed pool: a pure function
+│   │   ├─ dispatch/         the workers' open asks, woken in memory
+│   │   ├─ events/           delivers the outbox as signed webhooks
+│   │   ├─ leader/           the lock that keeps one copy active
+│   │   ├─ httpapi/          the front door: keys, checks against the contract, no rules
+│   │   ├─ api/              generated from api/, and the check of messages against it
 │   │   ├─ store/            SQL queries (sqlc) and numbered migrations
-│   │   ├─ placer/  claim/  timers/  budget/  overflow/  events/  config/
+│   │   ├─ access/  config/  health/  telemetry/  version/
 │   │   └─ clock/            real and simulated time, for the rule tests
-│   └─ test/                 kill tests and simulated-clock tests, against a real Postgres
+│   ├─ test/                 the real program as a process: kill tests, takeover, a database that goes away
+│   └─ tools/                the Go tools' versions
 └─ python/                   members of the uv workspace
     ├─ jobline-client/       transactional enqueue: outbox table and relay; adapters for psycopg and SQLAlchemy
     ├─ jobline-worker/       handle(job, progress) -> result; speaks the worker protocol
@@ -206,7 +214,7 @@ dev/
 
 deploy/
 ├─ compose.server.yml    the always-on server
-├─ images/               one Dockerfile per program: jobline, backend, extract-worker, cpu-agent, gpu-worker
+├─ images/               one Dockerfile per program: backend, extract-worker, cpu-agent, gpu-worker (Jobline's is in its own folder, because it leaves with it)
 ├─ cpu-node/             setting up a CPU node: the agent as a service, the model bundle
 └─ observability/        dashboards, alert rules, collector config
 

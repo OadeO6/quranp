@@ -21,6 +21,7 @@ If `just` stops with an unknown attribute, it is older than the pinned version: 
 |---|---|
 | 18201 | Postgres, with the databases `quranp` and `jobline` |
 | 18202 | object storage (SeaweedFS, S3 API) |
+| 18203 | Jobline: `/healthz`, `/readyz`, `/metrics` and its API |
 
 ## Then read
 

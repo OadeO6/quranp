@@ -6,6 +6,9 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 # Never resolve versions again on the way: a stale uv.lock is an error here, as in CI.
 export UV_LOCKED := "1"
 
+# Images say which commit they were built from.
+export BUILD := `git rev-parse --short HEAD`
+
 compose := "docker compose -f dev/compose.yml"
 golangci := "go tool -modfile=tools/go.mod golangci-lint"
 
@@ -20,6 +23,9 @@ setup:
 dev:
     {{ compose }} up --detach --wait postgres storage
     {{ compose }} run --rm storage-bucket
+    {{ compose }} build
+    {{ compose }} run --rm jobline-prepare
+    {{ compose }} up --detach --wait
 
 # Stop it; the local data stays
 dev-down:

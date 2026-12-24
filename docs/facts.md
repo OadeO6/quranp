@@ -70,6 +70,7 @@ The one home for numbers. Other pages refer to them by ID; IDs are the same as i
 | F27 | Cloudflare R2: downloads free; 10 GB free, then $0.0185 per GB a month | published 2026-12-21 | [pricing](https://developers.cloudflare.com/r2/pricing/) |
 | F39 | Cloudflare R2: a signed PUT link carries `content-length` and the type as signed headers; a bigger body or another type is refused with 403, for a single upload and for each multipart part. Multipart with one signed link per part, completed with the parts' ETags, works | measured 2026-12-24 | [check](notes/2026-12-24-storage-compatibility.md) |
 | F40 | SeaweedFS 4.59 with S3 authentication on passes the same 14 upload checks as R2, changing only endpoint, region, keys and bucket. Without authentication it accepts the wrong type and oversized bodies (10/14) | measured 2026-12-24 | same check |
+| F41 | Jobline on our 4-core development server, busy with other work: about 90 whole jobs a second through the real program with Postgres beside it, each with four small transactions and four signed events delivered. The database didn't wait for the disk, so a real one is somewhat slower | measured 2026-12-24 | `go test ./test/ -run xxx -bench Jobs -benchtime 3000x` in `jobline/server` |
 | F30 | Per minute, on 34 sample videos already compressed by social apps: video 3.0 MB, its separated audio 0.5 MB, our working audio 1.3 MB. Videos straight from a phone will be far larger; not measured | measured 2026-12-21 | same test as F29 |
 
 ## Assumed

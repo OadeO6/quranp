@@ -41,7 +41,7 @@ Our own system for all background work. **Jobline** is its working name; the fin
 | metrics | **Prometheus** format, shown in Grafana |
 | configuration | one file declaring kinds, pools and rules, checked against a schema at start |
 | access | a key for each worker and each client, which can be withdrawn alone |
-| health | `/healthz` and `/readyz` |
+| health | `/healthz` (alive) and `/readyz` (200 only on the active copy with its database; a client's key also learns what each check found) |
 | storage | **Postgres** as the source of truth, laid out the way proven Postgres queues are; numbered migrations |
 | a broker, for kinds that need high throughput | **NATS JetStream**, switched on per kind when needed |
 
@@ -55,7 +55,7 @@ Postgres has known limits as a queue. The systems that run on it at scale (Hatch
 | deleting old rows makes more dead rows | history and events are split into partitions by time. Old partitions are detached and archived whole, never deleted row by row | Hatchet, PGMQ |
 | clean-up is held back by any long transaction | the queue's database runs nothing else: no reports, no chart queries. Monitoring tables are kept apart. Transactions are short; time limits for idle and slow statements are set | Hatchet, PlanetScale |
 | many connections and polling | workers never connect to the database. Only the server does, with a small pool | Hatchet v1 |
-| one transaction for every small step | the server collects marks, signs of life and events, and writes them together every few milliseconds. Claims and completions go in batches | Hatchet v1, River |
+| one transaction for every small step | claims go in batches. Collecting marks, signs of life and completions, and writing them together every few milliseconds, comes when our load asks for it ([0080](decisions.md#the-job-system)) | Hatchet v1, River |
 | `LISTEN/NOTIFY` puts commits in single file | not used. One copy of the server is active, holding all worker connections, so it knows when a job is added and wakes waiting workers in its own memory | Recall.ai's finding |
 | bloated indexes | busy tables use growing numbers as row IDs, not random UUIDs (public IDs are unaffected). Autovacuum runs more often on queue tables; indexes are rebuilt without stopping when needed | Hatchet, River |
 | a queue that slowly falls behind | dead rows, the oldest open transaction and the time a claim takes are measured, with alerts | PlanetScale |
@@ -66,7 +66,7 @@ Postgres has known limits as a queue. The systems that run on it at scale (Hatch
 |---|---|
 | the same key is never two jobs | a unique index on the key |
 | two workers never get the same job | the claim uses `FOR UPDATE SKIP LOCKED` on the small tables of waiting jobs |
-| one active server, one placer | a Postgres advisory lock. Spares wait for it and take over if the active one stops |
+| one active server, one placer | a Postgres advisory lock. Spares wait for it and take over within seconds if the active one stops. No job's safety rests on it ([0082](decisions.md#the-job-system)) |
 | a waiting worker hears of new work at once | its `ask` is held open (long polling), and the active server wakes it in its own memory |
 | a try later | the job's `next try at`; a failed try sets it further ahead each time |
 | a lost worker | its jobs go back to waiting after its signs of life stop. From then on its attempt is over: whatever it still reports about it is refused ([0077](decisions.md#the-job-system)) |
