@@ -62,7 +62,7 @@ func New(parts Parts) http.Handler {
 			RequestErrorHandlerFunc: d.unreadable, ResponseErrorHandlerFunc: d.failed,
 		}),
 		client.StdHTTPServerOptions{
-			BaseRouter: mux, ErrorHandlerFunc: d.badRequest,
+			BaseRouter: mux, ErrorHandlerFunc: d.badAddress,
 			// The last one is the outermost.
 			Middlewares: []client.MiddlewareFunc{d.checkCall, d.only(access.Client), d.limit, d.whileActive, d.observe, d.trace},
 		},
@@ -72,7 +72,7 @@ func New(parts Parts) http.Handler {
 			RequestErrorHandlerFunc: d.unreadable, ResponseErrorHandlerFunc: d.failed,
 		}),
 		worker.StdHTTPServerOptions{
-			BaseRouter: mux, ErrorHandlerFunc: d.badRequest,
+			BaseRouter: mux, ErrorHandlerFunc: d.badAddress,
 			Middlewares: []worker.MiddlewareFunc{d.checkCall, d.only(access.Worker), d.limit, d.whileActive, d.observe, d.trace},
 		},
 	)
@@ -139,7 +139,7 @@ func (d *door) whileActive(next http.Handler) http.Handler {
 // limit makes sure that no call hangs, whatever happens to the database.
 func (d *door) limit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		longest := store.CallTimeout
+		longest := 2 * store.StepTimeout // the key, and then the work
 		if r.Pattern == askCall {
 			longest += d.AskWait
 		}
@@ -237,6 +237,12 @@ func readableAddress(r *http.Request) bool {
 
 func (d *door) badRequest(w http.ResponseWriter, _ *http.Request, err error) {
 	writeProblem(w, http.StatusBadRequest, common.Invalid, err.Error())
+}
+
+// badAddress answers a call whose path or query can't be read.
+func (d *door) badAddress(w http.ResponseWriter, r *http.Request, err error) {
+	d.Log.InfoContext(r.Context(), "an address couldn't be read", "route", r.Pattern, "error", err)
+	writeProblem(w, http.StatusBadRequest, common.Invalid, "a value in the address isn't as it should be")
 }
 
 // unreadable answers a message that fits the contract but not Go's types.

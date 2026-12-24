@@ -184,6 +184,22 @@ func (q *Queries) ForgetOldTurns(ctx context.Context, before time.Time) error {
 	return err
 }
 
+const giveTurnBack = `-- name: GiveTurnBack :exec
+DELETE FROM turn WHERE pool = $1 AND fairness_key = $2 AND served_at = $3
+`
+
+type GiveTurnBackParams struct {
+	Pool        string
+	FairnessKey string
+	ServedAt    time.Time
+}
+
+// Without its turn the key waits since its oldest job came, as if it was never served.
+func (q *Queries) GiveTurnBack(ctx context.Context, arg GiveTurnBackParams) error {
+	_, err := q.db.Exec(ctx, giveTurnBack, arg.Pool, arg.FairnessKey, arg.ServedAt)
+	return err
+}
+
 const givenToSessions = `-- name: GivenToSessions :many
 SELECT id, public_id, kind, key, state, pool, fairness_key, size, input, traceparent, created_at, queued_at, expires_at, next_try_at, tries, lost_free_used, sequence, attempt, session_id, given_at, started_at, last_mark_at, last_mark_number, progress, stop_reason, stop_asked_at FROM job_active
 WHERE session_id = ANY ($1::bigint[]) AND state = 'given'

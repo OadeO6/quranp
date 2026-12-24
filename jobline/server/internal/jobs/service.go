@@ -58,6 +58,8 @@ func invalidf(format string, args ...any) error {
 // CheckConfig says whether the configuration still knows every kind and pool of
 // the active jobs. Without them those jobs could never run.
 func (s *Service) CheckConfig(ctx context.Context) error {
+	ctx, cancel := store.Limited(ctx)
+	defer cancel()
 	inUse, err := store.New(s.pool).ActiveKindsAndPools(ctx)
 	if err != nil {
 		return fmt.Errorf("list the kinds in use: %w", err)
@@ -88,11 +90,11 @@ type unit struct {
 	told   bool
 }
 
-func (s *Service) change(ctx context.Context, do func(*unit) error) error {
+func (s *Service) change(ctx context.Context, do func(context.Context, *unit) error) error {
 	u := &unit{now: s.clock.Now()}
-	err := store.InTx(ctx, s.pool, func(queries *store.Queries) error {
+	err := store.InTx(ctx, s.pool, func(ctx context.Context, queries *store.Queries) error {
 		u.Queries = queries
-		return do(u)
+		return do(ctx, u)
 	})
 	if err != nil {
 		return err

@@ -45,7 +45,7 @@ func (s *Service) Enqueue(ctx context.Context, wanted client.NewJob) (job client
 		return client.Job{}, false, invalidf("the input is over %d bytes", maxPayload)
 	}
 
-	err = s.change(ctx, func(u *unit) error {
+	err = s.change(ctx, func(ctx context.Context, u *unit) error {
 		// From here to the end, nothing else happens to this key.
 		if err := u.LockKey(ctx, store.LockKeyParams{Kind: wanted.Kind, Key: wanted.Key}); err != nil {
 			return fmt.Errorf("lock the key: %w", err)
@@ -211,6 +211,8 @@ func laterExpiry(a, b *time.Time) *time.Time {
 
 // Get returns a job, wherever it is in its life.
 func (s *Service) Get(ctx context.Context, id string) (client.Job, error) {
+	ctx, cancel := store.Limited(ctx)
+	defer cancel()
 	var job client.Job
 	// One snapshot, so that a job on its way to the history isn't missed.
 	snapshot := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
@@ -237,7 +239,7 @@ func (s *Service) Get(ctx context.Context, id string) (client.Job, error) {
 // is cancelled, or asked to stop if a worker has it.
 func (s *Service) Release(ctx context.Context, id, holder string) (client.Job, error) {
 	var job client.Job
-	err := s.change(ctx, func(u *unit) error {
+	err := s.change(ctx, func(ctx context.Context, u *unit) error {
 		active, err := u.lockWithKey(ctx, id)
 		if err != nil {
 			return err
@@ -332,7 +334,7 @@ func (u *unit) lockWithKey(ctx context.Context, id string) (*store.JobActive, er
 // later than the caller knows, stays as it is.
 func (s *Service) Rerun(ctx context.Context, id string, call client.Rerun) (client.Job, error) {
 	var job client.Job
-	err := s.change(ctx, func(u *unit) error {
+	err := s.change(ctx, func(ctx context.Context, u *unit) error {
 		if _, err := s.rerun(ctx, u, id, call.By, call.FailedUntil, call.Pool); err != nil {
 			return err
 		}
@@ -360,7 +362,7 @@ func (s *Service) RerunFailed(ctx context.Context, call client.RerunMany) (clien
 	}
 	for _, job := range failed {
 		var reran bool
-		err := s.change(ctx, func(u *unit) (err error) {
+		err := s.change(ctx, func(ctx context.Context, u *unit) (err error) {
 			reran, err = s.rerun(ctx, u, job.PublicID, call.By, call.FailedUntil, call.ToPool)
 			return err
 		})

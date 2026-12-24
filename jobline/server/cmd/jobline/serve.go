@@ -211,6 +211,8 @@ func (t *term) tidy(ctx context.Context) error {
 	if err := store.EnsurePartitions(ctx, t.pool, now); err != nil {
 		return err
 	}
+	ctx, cancel := store.Limited(ctx)
+	defer cancel()
 	queries := store.New(t.pool)
 	if err := queries.ForgetOldSessions(ctx, now.Add(-keepFor)); err != nil {
 		return fmt.Errorf("forget old sessions: %w", err)

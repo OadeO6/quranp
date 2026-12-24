@@ -107,6 +107,10 @@ SELECT fairness_key, served, served_at FROM turn WHERE pool = $1 AND fairness_ke
 INSERT INTO turn (pool, fairness_key, served_at) VALUES ($1, $2, $3)
 ON CONFLICT (pool, fairness_key) DO UPDATE SET served = DEFAULT, served_at = excluded.served_at;
 
+-- name: GiveTurnBack :exec
+-- Without its turn the key waits since its oldest job came, as if it was never served.
+DELETE FROM turn WHERE pool = $1 AND fairness_key = $2 AND served_at = $3;
+
 -- name: ForgetOldTurns :exec
 DELETE FROM turn WHERE served_at < sqlc.arg(before);
 

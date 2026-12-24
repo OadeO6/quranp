@@ -1,6 +1,7 @@
 package test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -75,9 +76,11 @@ func control(t *testing.T, container *postgres.PostgresContainer) (stop, start f
 type silencer struct {
 	address string
 	silent  atomic.Bool
+	// only, if set, silences just the first connection on which it is said.
+	only atomic.Pointer[string]
 }
 
-func newSilencer(t *testing.T, target string) *silencer {
+func newSilencer(t testing.TB, target string) *silencer {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -85,11 +88,14 @@ func newSilencer(t *testing.T, target string) *silencer {
 	}
 	t.Cleanup(func() { listener.Close() })
 	s := &silencer{address: listener.Addr().String()}
-	pass := func(to, from net.Conn) {
+	pass := func(to, from net.Conn, dead *atomic.Bool) {
 		buffer := make([]byte, 32<<10)
 		for {
 			n, err := from.Read(buffer)
-			for s.silent.Load() {
+			if word := s.only.Load(); word != nil && bytes.Contains(buffer[:n], []byte(*word)) && s.only.CompareAndSwap(word, nil) {
+				dead.Store(true)
+			}
+			for s.silent.Load() || dead.Load() {
 				if t.Context().Err() != nil {
 					return
 				}
@@ -115,26 +121,71 @@ func newSilencer(t *testing.T, target string) *silencer {
 				from.Close()
 				continue
 			}
-			go pass(to, from)
-			go pass(from, to)
+			var dead atomic.Bool
+			go pass(to, from, &dead)
+			go pass(from, to, &dead)
 		}
 	}()
 	return s
 }
 
-func TestADatabaseThatFallsSilentHoldsNobodyUp(t *testing.T) {
-	s := newSiteOnSharedPostgres(t)
+// silenceable puts a silencer between a site and its database.
+func (s *site) silenceable() *silencer {
+	s.t.Helper()
 	database, err := url.Parse(s.database)
 	if err != nil {
-		t.Fatal(err)
+		s.t.Fatal(err)
 	}
-	between := newSilencer(t, database.Host)
+	between := newSilencer(s.t, database.Host)
 	database.Host = between.address
 	// Settings of the pool belong into the address, and mustn't confuse anybody.
 	query := database.Query()
 	query.Set("pool_max_conns", "3")
 	database.RawQuery = query.Encode()
 	s.database = database.String()
+	return between
+}
+
+// One connection dies without a word while a loop waits for its answer; all
+// others are fine, so nothing else notices.
+func TestOneDeadConnectionDoesntStopALoop(t *testing.T) {
+	for _, query := range []string{"name: ClaimOldest", "name: JobsUnderTimeLimits", "name: DueEvents"} {
+		t.Run(query, func(t *testing.T) {
+			s := newSiteOnSharedPostgres(t)
+			s.silenceable().only.Store(&query)
+			p := s.serve(freeAddress(t))
+			eventually(t, 10*time.Second, "ready", p.ready)
+			hello(t, p.address, session, "echo")
+			// One attempt that never starts, for the timers; then one that is done.
+			job := enqueue(t, p.address, "echo", "a")
+			began := time.Now()
+			attempt := 0
+			for attempt < 2 {
+				var given worker.Given
+				if _, err := post(t.Context(), p.address, "/v1/worker/ask", workerKey, worker.Ask{Session: session, Free: 1, Holding: []worker.AttemptRef{{Job: job.Id, Attempt: 1}}}, &given); err != nil {
+					t.Fatal(err)
+				}
+				if len(given.Jobs) > 0 {
+					attempt = given.Jobs[0].Attempt
+				}
+				if time.Since(began) > 25*time.Second {
+					t.Fatalf("after %s only attempt %d was given out", time.Since(began), attempt)
+				}
+			}
+			if _, err := post(t.Context(), p.address, "/v1/worker/finish", workerKey, worker.Finish{Session: session, Job: job.Id, Attempt: 2, Outcome: worker.Done}, nil); err != nil {
+				t.Fatal(err)
+			}
+			eventually(t, 10*time.Second, "the project hears the end", func() bool {
+				told := s.project.of(job.Id)
+				return len(told) > 0 && told[len(told)-1].To == client.Done
+			})
+		})
+	}
+}
+
+func TestADatabaseThatFallsSilentHoldsNobodyUp(t *testing.T) {
+	s := newSiteOnSharedPostgres(t)
+	between := s.silenceable()
 
 	p := s.serve(freeAddress(t))
 	eventually(t, 10*time.Second, "ready", p.ready)
@@ -222,6 +273,8 @@ type ledger struct {
 	accepted map[string][]int // attempts whose end was taken as done, by job
 	began    map[string]int   // how often the work of an attempt began
 	refused  int
+	// oneSilence makes the next worker that begins a job fall silent for long.
+	oneSilence atomic.Bool
 }
 
 func (l *ledger) begin(job worker.GivenJob) {
@@ -303,7 +356,11 @@ func (w *chaosWorker) live(ctx, asks context.Context) {
 			held.Store(&job)
 			w.ledger.begin(job)
 			time.Sleep(rand.N(30 * time.Millisecond))
-			switch rand.IntN(25) {
+			fate := rand.IntN(25)
+			if w.ledger.oneSilence.CompareAndSwap(true, false) {
+				fate = 1
+			}
+			switch fate {
 			case 0:
 				w.deaths.Add(1)
 				return
@@ -412,6 +469,11 @@ func TestKillingAtRandomLosesNothingAndRunsNothingTwice(t *testing.T) {
 	last := s.serve(addresses[0])
 	copies.Store(1)
 	eventually(t, 10*time.Second, "the last copy is ready", last.ready)
+	// This copy lives long enough to find a silent worker lost, for sure.
+	book.oneSilence.Store(true)
+	for i := range 3 {
+		ids.Store(fmt.Sprintf("last%d", i), enqueue(t, last.address, "echo", fmt.Sprintf("last%d", i)).Id)
+	}
 
 	total := 0
 	ids.Range(func(key, id any) bool {
@@ -424,8 +486,8 @@ func TestKillingAtRandomLosesNothingAndRunsNothingTwice(t *testing.T) {
 	})
 	stopAsking()
 	working.Wait()
-	if total != callers*each {
-		t.Fatalf("%d of %d jobs were asked for", total, callers*each)
+	if total != callers*each+3 {
+		t.Fatalf("%d of %d jobs were asked for", total, callers*each+3)
 	}
 
 	attempts := 0
@@ -440,7 +502,7 @@ func TestKillingAtRandomLosesNothingAndRunsNothingTwice(t *testing.T) {
 	}
 	t.Logf("%d jobs in %d attempts; %d kills of a server and %d cut locks; %d deaths and %d long silences of workers; %d calls and %d events repeated; %d late ends refused",
 		total, attempts, kills.Load(), cuts.Load(), deaths.Load(), silent.Load(), repeats.Load(), s.project.repeats, book.refused)
-	if kills.Load() < 5 || cuts.Load() == 0 || deaths.Load() == 0 || silent.Load() == 0 || repeats.Load() < 10 || attempts == total {
+	if kills.Load() < 5 || cuts.Load() == 0 || deaths.Load() == 0 || silent.Load() == 0 || repeats.Load() < 10 || book.refused == 0 || attempts == total {
 		t.Error("too little went wrong for this test to prove anything")
 	}
 }

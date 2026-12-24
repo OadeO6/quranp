@@ -4,6 +4,7 @@
 package dispatch
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"maps"
@@ -34,8 +35,10 @@ type Dispatcher struct {
 	wake chan struct{}
 
 	// mu is held for a whole round, so an ask is either in the round or not.
-	mu     sync.Mutex
-	asks   []*ask // in the order they came
+	mu   sync.Mutex
+	asks []*ask // in the order they came
+	// served says in which round a pool last gave somebody a job.
+	served map[string]int
 	rounds int
 	// paused says that this copy isn't active, closed that the server stops. In
 	// both cases an ask is answered at once, so that the worker asks elsewhere.
@@ -54,7 +57,7 @@ type ask struct {
 
 // New returns a Dispatcher. took is told how long each look for work took.
 func New(took func(pool string, d time.Duration), log *slog.Logger) *Dispatcher {
-	return &Dispatcher{took: took, log: log, wake: make(chan struct{}, 1)}
+	return &Dispatcher{took: took, log: log, wake: make(chan struct{}, 1), served: make(map[string]int)}
 }
 
 // JobsWaiting wakes the dispatcher. It never waits.
@@ -152,7 +155,9 @@ func (d *Dispatcher) Round(ctx context.Context, source Source) {
 		return
 	}
 	for _, pool := range d.pools() {
-		asking := d.asking(func(a *ask) bool { return a.Free > 0 && slices.Contains(a.Session.Pools, pool) })
+		asking := d.asking(func(a *ask) bool {
+			return a.checked && a.Free > 0 && slices.Contains(a.Session.Pools, pool)
+		})
 		if len(asking) == 0 {
 			continue
 		}
@@ -160,7 +165,17 @@ func (d *Dispatcher) Round(ctx context.Context, source Source) {
 		handout, err := source.HandOut(ctx, pool, asking)
 		if err != nil {
 			d.complain(ctx, "couldn't hand out jobs, trying again", err)
+			// It may have been saved all the same. The next round looks for what these
+			// sessions have, before they are given anything else.
+			for _, a := range d.asks {
+				if slices.ContainsFunc(asking, func(s jobs.Slots) bool { return s.Session.ID == a.Session.ID }) {
+					a.checked = false
+				}
+			}
 			continue
+		}
+		if len(handout) > 0 {
+			d.served[pool] = d.rounds
 		}
 		d.took(pool, time.Since(start))
 		for _, a := range d.asks {
@@ -220,8 +235,9 @@ func (d *Dispatcher) complain(ctx context.Context, what string, err error) {
 	}
 }
 
-// pools lists the pools anyone asks for. Each round begins with the next of them,
-// or a worker that serves several would only ever get jobs of the first.
+// pools lists the pools anyone asks for, the one that gave a job longest ago
+// first. In a fixed order, a worker that serves several would only ever get jobs
+// of the first.
 func (d *Dispatcher) pools() []string {
 	asked := make(map[string]bool)
 	for _, a := range d.asks {
@@ -229,13 +245,10 @@ func (d *Dispatcher) pools() []string {
 			asked[pool] = true
 		}
 	}
-	pools := slices.Sorted(maps.Keys(asked))
-	if len(pools) == 0 {
-		return nil
-	}
 	d.rounds++
-	first := d.rounds % len(pools)
-	return slices.Concat(pools[first:], pools[:first])
+	return slices.SortedFunc(maps.Keys(asked), func(a, b string) int {
+		return cmp.Or(cmp.Compare(d.served[a], d.served[b]), cmp.Compare(a, b))
+	})
 }
 
 // Close answers every open ask with nothing, and every later one at once.

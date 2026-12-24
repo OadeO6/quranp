@@ -16,6 +16,10 @@ import (
 // only matter if none of these fits a place that is free.
 const forEachTurn = 100
 
+// turnPrefix marks a turn that belongs to a fairness key, as WaitingToBePlaced
+// names it. A job without one is a turn of its own.
+const turnPrefix = "key:"
+
 // Slots are the free slots of one session that asks for work.
 type Slots struct {
 	Session store.WorkerSession
@@ -30,6 +34,8 @@ type Handout map[int64][]worker.GivenJob
 // Missed returns the attempts that were given to these sessions before, haven't
 // started, and aren't among those the workers know: their answer got lost.
 func (s *Service) Missed(ctx context.Context, asking []Slots) (Handout, error) {
+	ctx, cancel := store.Limited(ctx)
+	defer cancel()
 	holding := make(map[int64][]worker.AttemptRef, len(asking))
 	ids := make([]int64, 0, len(asking))
 	for _, a := range asking {
@@ -60,7 +66,7 @@ func (s *Service) Missed(ctx context.Context, asking []Slots) (Handout, error) {
 // here on, whether or not the answer reaches it.
 func (s *Service) HandOut(ctx context.Context, pool string, asking []Slots) (Handout, error) {
 	handout := make(Handout)
-	err := s.change(ctx, func(u *unit) error {
+	err := s.change(ctx, func(ctx context.Context, u *unit) error {
 		ids := make([]int64, 0, len(asking))
 		for _, a := range asking {
 			ids = append(ids, a.Session.ID)
@@ -176,7 +182,7 @@ func (s *Service) place(ctx context.Context, u *unit, pool string, asking []Slot
 		if err := s.give(ctx, u, job, sessions[choice.Session], handout); err != nil {
 			return err
 		}
-		if strings.HasPrefix(choice.Turn, "key:") {
+		if strings.HasPrefix(choice.Turn, turnPrefix) {
 			if err := u.TakeTurn(ctx, store.TakeTurnParams{Pool: pool, FairnessKey: choice.Turn, ServedAt: u.now}); err != nil {
 				return fmt.Errorf("remember the turn: %w", err)
 			}

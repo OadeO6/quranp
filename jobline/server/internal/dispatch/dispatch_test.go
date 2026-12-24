@@ -23,7 +23,10 @@ type queue struct {
 	waiting []string
 	given   map[int64][]worker.AttemptRef
 	broken  bool
-	before  func() // called when a hand-out begins
+	// forgetful saves the next hand-out and then says that it failed, as when the
+	// connection breaks before the answer.
+	forgetful bool
+	before    func() // called when a hand-out begins
 }
 
 func (q *queue) Missed(_ context.Context, asking []jobs.Slots) (jobs.Handout, error) {
@@ -57,6 +60,10 @@ func (q *queue) HandOut(_ context.Context, _ string, asking []jobs.Slots) (jobs.
 			handout[a.Session.ID] = append(handout[a.Session.ID], worker.GivenJob{Job: job, Attempt: 1})
 			q.given[a.Session.ID] = append(q.given[a.Session.ID], worker.AttemptRef{Job: job, Attempt: 1})
 		}
+	}
+	if q.forgetful {
+		q.forgetful = false
+		return nil, errors.New("the connection broke")
 	}
 	return handout, nil
 }
@@ -223,41 +230,59 @@ func TestAsksEndWithTheTermAndWorkAgainInTheNext(t *testing.T) {
 	})
 }
 
-func TestAWorkerOfSeveralPoolsGetsJobsOfEach(t *testing.T) {
-	d := dispatch.New(func(string, time.Duration) {}, slog.New(slog.DiscardHandler))
-	first := make(map[string]int)
-	asked := false
-	source := poolSource(func(pool string) {
-		if !asked {
-			first[pool]++
+// With one slot, one job: the one that was saved although it said it failed.
+func TestAHandOutOfUnknownOutcomeIsLookedUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, q := start(t, "a", "b")
+		q.forgetful = true
+		began := time.Now()
+		got := names(d.Ask(t.Context(), slots(1, 1), time.Minute))
+		if !slices.Equal(got, []string{"a"}) || len(q.given[1]) != 1 || time.Since(began) > time.Second {
+			t.Errorf("answered %v after %s, and it has %v", got, time.Since(began), q.given[1])
 		}
-		asked = true
 	})
-	both := slots(1, 1)
-	both.Session.Pools = []string{"p", "q", "r"}
-	ctx, stop := context.WithTimeout(t.Context(), 50*time.Millisecond)
-	defer stop()
-	var asking sync.WaitGroup
-	asking.Go(func() { d.Ask(ctx, both, time.Minute) })
-	time.Sleep(10 * time.Millisecond)
-	for range 9 {
-		asked = false
-		d.Round(ctx, source)
-	}
-	asking.Wait()
-	if first["p"] != 3 || first["q"] != 3 || first["r"] != 3 {
-		t.Errorf("the pools came first %v times", first)
-	}
 }
 
-// poolSource has no jobs, and says which pool it is asked for.
-type poolSource func(pool string)
+// Two pools always have work and six others never. A worker of the two gets as
+// much of one as of the other, whoever else is asking.
+func TestAWorkerOfSeveralPoolsGetsJobsOfEach(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := dispatch.New(func(string, time.Duration) {}, slog.New(slog.DiscardHandler))
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		go d.Run(ctx, busyPools{"a", "b"})
+		for i, pool := range []string{"c", "d", "e", "f", "g", "h"} {
+			idle := slots(int64(i+10), 1)
+			idle.Session.Pools = []string{pool}
+			go d.Ask(ctx, idle, time.Hour)
+		}
+		both := slots(1, 1)
+		both.Session.Pools = []string{"a", "b"}
+		got := make(map[string]int)
+		for range 40 {
+			for _, job := range d.Ask(ctx, both, time.Minute) {
+				got[job.Pool]++
+			}
+		}
+		if got["a"] != 20 || got["b"] != 20 {
+			t.Errorf("got %v", got)
+		}
+	})
+}
 
-func (poolSource) Missed(context.Context, []jobs.Slots) (jobs.Handout, error) { return nil, nil }
+// busyPools always have a job for everybody.
+type busyPools []string
 
-func (s poolSource) HandOut(_ context.Context, pool string, _ []jobs.Slots) (jobs.Handout, error) {
-	s(pool)
-	return nil, nil
+func (busyPools) Missed(context.Context, []jobs.Slots) (jobs.Handout, error) { return nil, nil }
+
+func (b busyPools) HandOut(_ context.Context, pool string, asking []jobs.Slots) (jobs.Handout, error) {
+	handout := make(jobs.Handout)
+	if slices.Contains(b, pool) {
+		for _, a := range asking {
+			handout[a.Session.ID] = []worker.GivenJob{{Job: "j", Attempt: 1, Pool: pool}}
+		}
+	}
+	return handout, nil
 }
 
 func TestTroubleWithTheSourceOnlyDelays(t *testing.T) {

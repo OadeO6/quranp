@@ -100,6 +100,8 @@ func (m *Metrics) Sweep(err error) {
 // Look counts the jobs, workers and events. The active server calls it now and
 // then, so that a scrape never becomes a query.
 func (m *Metrics) Look(ctx context.Context, db store.DBTX, now time.Time) error {
+	ctx, cancel := store.Limited(ctx)
+	defer cancel()
 	queries := store.New(db)
 	jobs, err := queries.CountJobs(ctx)
 	if err != nil {

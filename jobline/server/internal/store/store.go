@@ -25,10 +25,16 @@ import (
 //go:embed migrations/*.sql
 var migrations embed.FS
 
-// CallTimeout is the longest a call may work with the database. It is above what
-// Postgres allows a statement, so it only counts when Postgres can't be heard:
-// a connection that died without a word would otherwise hold the call for ever.
-const CallTimeout = 12 * time.Second
+// StepTimeout is the longest one step of work with the database may take: a
+// transaction, or a query of its own. It is above what Postgres allows a
+// statement, so it only counts when Postgres can't be heard. A connection that
+// died without a word would otherwise hold a call, or a loop, for ever.
+const StepTimeout = 6 * time.Second
+
+// Limited returns a context for one step of work with the database.
+func Limited(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeoutCause(ctx, StepTimeout, errors.New("the database didn't answer in time"))
+}
 
 // PartitionsAhead is how many months of partitions exist beyond the present
 // one, so that a server that can't create one has weeks to say so.
@@ -44,8 +50,8 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	parameters := settings.ConnConfig.RuntimeParams
 	parameters["application_name"] = "jobline"
 	parameters["timezone"] = "UTC"
-	parameters["statement_timeout"] = "10s"
-	parameters["lock_timeout"] = "5s"
+	parameters["statement_timeout"] = "5s"
+	parameters["lock_timeout"] = "3s"
 	parameters["idle_in_transaction_session_timeout"] = "10s"
 	settings.ConnConfig.ConnectTimeout = 5 * time.Second
 	settings.PingTimeout = 2 * time.Second
@@ -84,6 +90,8 @@ var ErrNotMigrated = errors.New("the database isn't migrated: run `jobline migra
 // CheckMigrated returns ErrNotMigrated when a migration is still to be run. A
 // newer layout is fine: a migration never breaks the version before it.
 func CheckMigrated(ctx context.Context, pool *pgxpool.Pool) error {
+	ctx, cancel := Limited(ctx)
+	defer cancel()
 	return withProvider(pool, func(provider *goose.Provider) error {
 		pending, err := provider.HasPending(ctx)
 		if err != nil {
@@ -113,6 +121,8 @@ func withProvider(pool *pgxpool.Pool, do func(*goose.Provider) error, options ..
 // EnsurePartitions creates the monthly partitions of the history and the events
 // for the present month and those ahead. It can run any number of times.
 func EnsurePartitions(ctx context.Context, pool *pgxpool.Pool, now time.Time) error {
+	ctx, cancel := Limited(ctx)
+	defer cancel()
 	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
 	for range PartitionsAhead + 1 {
 		next := month.AddDate(0, 1, 0)
@@ -143,9 +153,12 @@ func Unavailable(err error) bool {
 	return connecting || network || pgconn.Timeout(err) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF)
 }
 
-// InTx runs do in one transaction: all of it is saved, or nothing.
-func InTx(ctx context.Context, pool *pgxpool.Pool, do func(*Queries) error) error {
-	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return do(New(tx)) }) //nolint:wrapcheck // do's own error, or pgx's about the transaction
+// InTx runs do in one transaction: all of it is saved, or nothing. The context
+// that do is given ends when the transaction has taken too long.
+func InTx(ctx context.Context, pool *pgxpool.Pool, do func(context.Context, *Queries) error) error {
+	ctx, cancel := Limited(ctx)
+	defer cancel()
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return do(ctx, New(tx)) }) //nolint:wrapcheck // do's own error, or pgx's about the transaction
 }
 
 // Close closes the pool, but doesn't wait for ever for a connection that is

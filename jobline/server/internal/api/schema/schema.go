@@ -94,7 +94,7 @@ func (s *Set) Check(contract Contract, name string, body []byte) error {
 	}
 	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(body))
 	if err != nil {
-		return &InvalidError{Problems: []string{"the body is not JSON"}}
+		return &InvalidError{Problems: []string{errNotJSON.Error()}}
 	}
 	if err := compiled.Validate(value); err != nil {
 		if invalid, ok := errors.AsType[*jsonschema.ValidationError](err); ok {
@@ -172,6 +172,8 @@ func schemaNames(document any) ([]string, error) {
 	return names, nil
 }
 
+var errNotJSON = errors.New("the body isn't JSON in UTF-8, or names a field twice")
+
 // freeForm are the fields whose content is the project's own.
 var freeForm = []string{"input", "result"}
 
@@ -187,8 +189,8 @@ var (
 //   - names that aren't plain lower case: Go matches names without regard to
 //     case, so "Size" would overwrite "size" after the check;
 //   - a NUL character, which Postgres can't keep in a text;
-//   - numbers with an exponent of hundreds, which neither the check nor Go's
-//     own numbers can hold.
+//   - numbers of hundreds of digits or with an exponent of hundreds, which Go's
+//     own numbers can't hold and the check takes seconds for.
 func readable(body []byte) error {
 	decoder := jsontext.NewDecoder(bytes.NewReader(body))
 	for {
@@ -197,9 +199,9 @@ func readable(body []byte) error {
 			return nil
 		}
 		if err != nil {
-			return fmt.Errorf("the body is not JSON as it should be: %w", err)
+			return errNotJSON
 		}
-		if token.Kind() == '0' && hugeExponent.MatchString(token.String()) {
+		if token.Kind() == '0' && !isUsualNumber(token.String()) {
 			return fmt.Errorf("%s: this number is beyond all measure", decoder.StackPointer())
 		}
 		if token.Kind() != '"' {
@@ -213,7 +215,7 @@ func readable(body []byte) error {
 			}
 			if slices.Contains(freeForm, text) {
 				if err := decoder.SkipValue(); err != nil {
-					return fmt.Errorf("the body is not JSON as it should be: %w", err)
+					return errNotJSON
 				}
 			}
 			continue
@@ -222,6 +224,11 @@ func readable(body []byte) error {
 			return fmt.Errorf("%s: holds a NUL character", decoder.StackPointer())
 		}
 	}
+}
+
+func isUsualNumber(text string) bool {
+	const longest = 100
+	return len(text) <= longest && !hugeExponent.MatchString(text)
 }
 
 // problems flattens the validator's tree to its leaves, which are the causes.

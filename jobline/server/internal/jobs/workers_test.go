@@ -826,6 +826,84 @@ func TestPlacedPoolsTakeTurnsAcrossRounds(t *testing.T) {
 	}
 }
 
+// A turn that came to nothing doesn't count: the key goes before those who came
+// after it.
+func TestATurnThatCameToNothingIsGivenBack(t *testing.T) {
+	b := newBench(t)
+	h := b.worker("w", "slow")
+	for _, turn := range []string{"first", "second", "third"} {
+		wanted := ask("render", turn, "h")
+		wanted.Pool, wanted.FairnessKey = new("slow"), &turn
+		b.enqueue(wanted)
+		b.clock.Advance(time.Millisecond)
+	}
+	next := func() (string, worker.GivenJob) {
+		t.Helper()
+		given := h.takeOne()
+		b.clock.Advance(time.Millisecond)
+		return b.get(given.Job).Key, given
+	}
+	_, given := next()
+	h.start(given)
+	h.mustFinish(given, worker.Stopped) // as when its worker is replaced
+	key, given := next()
+	if key != "first" {
+		t.Errorf("after the first was handed back, %s was next", key)
+	}
+	h.mustFinish(given, worker.Failed) // a try that counts
+	if key, _ := next(); key != "second" {
+		t.Errorf("after the first had its turn, %s was next", key)
+	}
+}
+
+// A session says bye in the middle of a hand-out. The job may go to it or not,
+// but it mustn't stay with a session that is gone.
+func TestByeWaitsForAHandOut(t *testing.T) {
+	b := newBench(t)
+	h := b.worker("w", "echo")
+	session, err := b.Asking(t.Context(), h.name, h.session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, _ := b.enqueue(ask("echo", "a", "h"))
+	hold, err := b.db.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Rollback(context.WithoutCancel(t.Context())) //nolint:errcheck // done already when all goes well
+	if _, err := hold.Exec(t.Context(), "LOCK TABLE job_active IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	blocked := func(count int) {
+		t.Helper()
+		for waiting := 0; waiting < count; time.Sleep(time.Millisecond) {
+			if err := b.db.QueryRow(t.Context(), "SELECT count(DISTINCT pid) FROM pg_locks WHERE NOT granted AND pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())").Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var both sync.WaitGroup
+	both.Go(func() {
+		if _, err := b.HandOut(t.Context(), "echo", []jobs.Slots{{Session: *session, Free: 1}}); err != nil {
+			t.Error(err)
+		}
+	})
+	blocked(1) // the hand-out has seen that the session lives, and waits for the jobs
+	both.Go(func() {
+		if err := b.Bye(t.Context(), h.name, worker.Bye{Session: h.session}); err != nil {
+			t.Error(err)
+		}
+	})
+	blocked(2)
+	if err := hold.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	both.Wait()
+	if got := b.get(job.Id); got.State != client.Waiting || len(got.Attempts) != 1 {
+		t.Errorf("after the bye the job is %s with %d attempts", got.State, len(got.Attempts))
+	}
+}
+
 // holding names every attempt the server thinks the worker has.
 func (h *hand) holding() []worker.AttemptRef {
 	h.b.t.Helper()

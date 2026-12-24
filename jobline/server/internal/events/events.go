@@ -135,7 +135,9 @@ func (d *Deliverer) send(ctx context.Context, onTheirWay map[int64]bool, done ch
 	}
 	// Never nil, which Postgres would take for "unknown" and find nothing.
 	busy := slices.AppendSeq([]int64{}, maps.Keys(onTheirWay))
-	due, err := store.New(d.db).DueEvents(ctx, store.DueEventsParams{Now: d.clock.Now(), Busy: busy, AtMost: free})
+	looking, cancel := store.Limited(ctx)
+	defer cancel()
+	due, err := store.New(d.db).DueEvents(looking, store.DueEventsParams{Now: d.clock.Now(), Busy: busy, AtMost: free})
 	if err != nil {
 		return fmt.Errorf("look for due events: %w", err)
 	}
@@ -158,18 +160,20 @@ func (d *Deliverer) deliver(ctx context.Context, event store.Outbox) error {
 	}
 	queries := store.New(d.db)
 	problem := d.post(ctx, event)
+	noting, cancel := store.Limited(ctx)
+	defer cancel()
 	if problem == nil {
-		if err := queries.EventArrived(ctx, event.ID); err != nil {
+		if err := queries.EventArrived(noting, event.ID); err != nil {
 			return fmt.Errorf("take an event off the outbox: %w", err)
 		}
 		return nil
 	}
 	if ctx.Err() != nil {
-		return nil //nolint:nilerr // the server is stopping: this says nothing about the receiver
+		return nil // the server is stopping: this says nothing about the receiver
 	}
 	wait := d.waitAfter(event.Tries + 1)
 	d.log.WarnContext(ctx, "an event didn't arrive", "event", event.EventID, "tries", event.Tries+1, "next_in", wait.String(), "error", problem)
-	err := queries.EventFailed(ctx, store.EventFailedParams{ID: event.ID, JobID: event.JobID, NextTryAt: d.clock.Now().Add(wait)})
+	err := queries.EventFailed(noting, store.EventFailedParams{ID: event.ID, JobID: event.JobID, NextTryAt: d.clock.Now().Add(wait)})
 	if err != nil {
 		return fmt.Errorf("put an event off: %w", err)
 	}

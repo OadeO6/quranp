@@ -2,6 +2,9 @@
 -- small tables; finished jobs and events go to tables split by month, which are
 -- never deleted from row by row.
 --
+-- A later migration that needs longer than the usual time limit for statements
+-- begins with SET LOCAL statement_timeout = 0.
+--
 -- No statement here or in the queries calls now(): every time comes from the
 -- server's clock, so that the rules can be tested by moving it.
 
