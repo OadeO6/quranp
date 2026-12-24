@@ -228,14 +228,15 @@ tools/                   border checks, code generation, the docs check
 | area | choice | why |
 |---|---|---|
 | repository and CI | Git, a private GitHub repository, GitHub Actions | where the engine's repository already is; free enough; per-folder workflows |
-| command runner | `just` | one file of named commands for both languages, readable by people and agents |
+| command runner | `just` | one file of named commands for both languages, readable by people and agents. CI calls the same recipes, so the two can't differ |
+| the tools' own versions | pinned in the repository: Python tools (and `just`, actionlint, shellcheck) in a uv dependency group, Go tools as `tool` lines in a `go.mod` of their own (`jobline/server/tools/`), images in the compose file, CI actions by commit | a fresh clone gets the same versions everywhere; the Go tools' many dependencies never mix with the server's; `just setup` refuses another `just` |
 | Python | **3.12** for everything | the engine's tested version; torch builds exist for it |
 | Python packages | **uv** workspace, one `uv.lock` | one consistent set of versions; each image installs only its own member (`uv sync --package …`) |
 | Python quality | ruff (lint and format), mypy, pytest, import-linter, pre-commit | standard, fast; import-linter is what enforces the module borders |
 | Go | current stable Go; pgx (Postgres), sqlc (typed SQL), goose (migrations), net/http with oapi-codegen, slog, golangci-lint, testcontainers-go | plain standard library where it suffices; hand-written SQL kept checkable, which the queue's `SKIP LOCKED` claims need |
 | contracts | OpenAPI 3.1, JSON Schema 2020-12, oapi-codegen, datamodel-code-generator, a breaking-change checker in CI | above |
 | backend | FastAPI, Pydantic 2, SQLAlchemy 2 with psycopg 3, Alembic, httpx, boto3 for storage ([the full stack](requests.md#how-it-is-built-the-backends-stack)) | standard; boto3's signed and multipart uploads were checked on R2 |
-| database | **PostgreSQL**, the same major version locally as on the managed server (17 or 18) | one server locally holding two databases, `quranp` and `jobline`, as in production |
+| database | **PostgreSQL 18**, the same major version locally as on the managed server | one server locally holding two databases, `quranp` and `jobline`, as in production |
 | object storage | **Cloudflare R2** in production; **SeaweedFS with S3 authentication on**, locally and in CI | the same 14 upload checks pass on both, swapped by five settings: `S3_ENDPOINT`, `S3_REGION` (`auto` for R2), `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET` ([check](notes/2026-12-24-storage-compatibility.md)). Without authentication SeaweedFS accepts uploads R2 refuses. MinIO's free edition stopped publishing images in October 2025 and has since been archived. The R2 bucket `quranp-dev` exists for occasional real-storage tests |
 | local running | Docker and Docker Compose | the same images locally and on the first server |
 | audio | **ffmpeg, one exact version pinned** in every image that extracts | the extractor version is part of the audio hash: an unnoticed upgrade would make known audio look new |

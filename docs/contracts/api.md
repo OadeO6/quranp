@@ -4,7 +4,7 @@
 
 * **HTTPS only.** Every call carries `Authorization: Bearer <token>`: a guest token, or an operator key ([requests](../requests.md#who-is-calling)).
 * Every call carries a `traceparent` header (the front end may leave it out; we start one).
-* Any `POST` may carry an `Idempotency-Key` header, so a client can repeat it after a lost connection without anything happening twice.
+* Any `POST` may carry an `Idempotency-Key` header, so a client can repeat it after a lost connection without anything happening twice ([below](#asking-twice)).
 
 ## Calls
 
@@ -31,6 +31,15 @@
 | `/healthz`, `/readyz` | anyone | health, for the outside check |
 
 A user only ever sees their own files and requests. Asking for someone else's answers "not found".
+
+## Asking twice
+
+A client that sends an `Idempotency-Key` (its own random string, new for each thing it wants done) can repeat the call as often as it likes:
+
+* **The same key and the same body** get the first answer again, status and all. Nothing is done a second time, even when both calls arrive at the same instant.
+* **The same key with another body**, or on another call, is refused with `422`: it is a mistake in the client.
+* **Keys belong to the caller.** Two callers using the same key never meet.
+* Only an answer that changed something is kept. After an error the same key can be tried again.
 
 ## Registering and uploading a file
 

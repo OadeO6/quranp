@@ -2,7 +2,7 @@
 
 **This folder is the main source of truth.** It says what we build now, in as few words as will do. [`../origin-docs/`](../origin-docs/README.md) is still a source of truth too: it holds the full record behind these pages, with every decision's reasons and rejected options, the research with its sources, and the discussions by date. Where the two disagree, **this folder wins**.
 
-Nothing is built yet. We are in the design phase.
+[Milestone 1](milestones.md#milestone-1-the-foundation-connected-and-joblines-solid-core), the foundation and Jobline's core, is being built. Everything beyond it is still design.
 
 **This design is a deliberate, evolving baseline** ([0074](decisions.md#scope-and-way-of-working)). It is our best current plan, not a cage: when building shows a better way, the plan changes, so that it never forces a worse result. Any *justifiable* change is welcome; what makes a change justifiable is in [how these docs are kept](#how-these-docs-are-kept).
 

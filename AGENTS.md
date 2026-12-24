@@ -1,0 +1,34 @@
+# Working in this repository
+
+For people and coding agents. The design is in [docs/](docs/README.md), the main source of truth; this page only says how to work here.
+
+## Commands
+
+| | |
+|---|---|
+| `just setup` | once per clone: tools at their pinned versions, git hooks |
+| `just dev`, `just dev-down`, `just dev-reset` | start, stop, and stop and delete the local data |
+| `just check` | everything CI runs; it must pass before a commit |
+| `just fmt` | format, and fix what the linters can |
+
+## Borders
+
+* **`jobline/` knows nothing outside itself.** No import, no path, not even the host project's name (`tools/check_borders.py`). It will move to a repository of its own unchanged.
+* **A folder or module appears with its first real code**, never ahead of it.
+
+The full layout, and where we abstract and where we don't: [docs/repository.md](docs/repository.md).
+
+## Changing something
+
+* **The design is an evolving baseline.** When code shows a better way than the docs, change the code, the docs and add a line in [docs/decisions.md](docs/decisions.md) in the same commit, with the reason. Never let the code quietly differ from the docs.
+* **Owner decisions** are changed only by the owner. Anything about money, product behaviour or risk goes to the owner.
+* **A test must be able to fail.** For every guarantee there is a test that breaks when the guarantee does.
+* **No ignored error, lint or type complaint** without its reason written beside it. No `TODO` without an entry in the docs.
+* **Versions are pinned here, not on your machine:** Python tools in `pyproject.toml` and `uv.lock`, Go tools in `jobline/server/tools/go.mod`, images in `dev/compose.yml`, actions by commit.
+
+## Never
+
+* Commit secrets, models or recordings. Secrets come from the environment or an untracked `.env`.
+* `git add -A`, `git add .` or `git clean`: name the paths you commit.
+* Push, add a remote or publish anything, unless the owner asked for it.
+* Edit `origin-docs/`: it is the record as it stood on 2026-12-23.

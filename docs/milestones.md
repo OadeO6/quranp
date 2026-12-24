@@ -21,6 +21,7 @@ Agreed with the owner on 2026-12-24. It replaces two larger drafts ([where to st
 **2. The backend skeleton, fully working** ([repository](repository.md#backend-the-main-backend))
 
 * Every abstraction in [where we abstract](repository.md#where-we-abstract-and-where-we-dont), in place and used: each module's `service.py`, `rules.py`, `store.py`, `tables.py`; the unit of work with `tx.enqueue`; the caller (guest or operator) passed into every service; the storage adapter; the Jobline client; the clock; ID making; typed errors returned as RFC 9457 problem responses; typed settings; one wiring file.
+* **Safe repeats:** `Idempotency-Key` as one piece of the platform, used by every `POST` of this milestone ([0075](decisions.md#the-three-systems), [how](contracts/api.md#asking-twice)).
 * The [database-access rules](repository.md#database-access-stores-and-a-light-unit-of-work), all of them.
 * Two real modules, to prove the layers end to end:
   * **guests**: create a guest identity and token; the operator key; authentication;
@@ -55,7 +56,7 @@ Agreed with the owner on 2026-12-24. It replaces two larger drafts ([where to st
 
 1. From a fresh clone, `just setup` and `just dev` bring everything up; `just check` passes.
 2. `/healthz` answers at once on both programs; `/readyz` turns 503 within about 2 s when Postgres, storage or Jobline is stopped, names which, and returns to 200 when it is back.
-3. The backend works: a guest gets a token and uses it; a file is registered, uploaded through its signed link and confirmed on SeaweedFS, and once on the R2 bucket `quranp-dev` by changing only the five storage settings; a guest asking for another guest's file gets "not found"; errors come back as problem responses.
-4. Jobs: an operation that rolls back leaves no job; `echo` jobs flow through pretend workers and their events come back and are stored once; **killing Jobline, the backend, the relay or a worker at any point never loses a job and never runs one twice**, shown by automated kill tests.
-5. One request appears as a single trace across the backend, Jobline, the worker and back; its log lines carry the same trace ID; the metrics appear in local Grafana.
+3. The backend works: a guest gets a token and uses it; the same `POST` sent twice with its `Idempotency-Key` does its work once and answers the same; a file is registered, uploaded through its signed link and confirmed on SeaweedFS, and once on the R2 bucket `quranp-dev` by changing only the five storage settings; a guest asking for another guest's file gets "not found"; errors come back as problem responses.
+4. Jobs: an operation that rolls back leaves no job; `echo` jobs flow through pretend workers and their events come back and are stored once; **killing Jobline, the backend, the relay or a worker at any point never loses a job and never runs one twice**, shown by automated kill tests. Exactly: a job starts again only after its worker is declared lost; many workers asking at once never get the same job; an attempt declared lost can no longer report or finish; one result counts and one event is stored.
+5. One request appears as a single trace across the backend, the relay, Jobline, the worker and back, the trace context being stored with the job in the outbox; its log lines carry the same trace ID; the metrics appear in local Grafana.
 6. Every part was reviewed by an independent reviewer and its findings fixed; the docs and the code agree, with a decision line for every justified change.

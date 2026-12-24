@@ -1,0 +1,27 @@
+# quranp
+
+A system that takes a video or audio file, finds the Quran recitation in it, and returns timed captions with a translation. What it is and why it is built this way: [docs/](docs/README.md), the main source of truth.
+
+## Start
+
+You need Linux or macOS with [uv](https://docs.astral.sh/uv/), [Go](https://go.dev/dl/) 1.21 or newer (it fetches the exact version by itself), Docker with Compose, and `just`:
+
+```
+uv tool install rust-just==1.60.0
+just setup      # installs every other tool at its pinned version
+just dev        # starts everything on this machine
+just check      # everything CI runs
+```
+
+`just` alone lists the other commands. Everything `just dev` starts listens on `127.0.0.1` only:
+
+| port | what |
+|---|---|
+| 18201 | Postgres, with the databases `quranp` and `jobline` |
+| 18202 | object storage (SeaweedFS, S3 API) |
+
+## Then read
+
+* [AGENTS.md](AGENTS.md): the rules and commands, for people and coding agents.
+* [docs/repository.md](docs/repository.md): what lives where, and the borders.
+* [docs/milestones.md](docs/milestones.md): what is being built now.
