@@ -1,0 +1,364 @@
+package test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math/rand/v2"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/testcontainers/testcontainers-go/modules/postgres"
+
+	"jobline/server/internal/api/client"
+	"jobline/server/internal/api/worker"
+	"jobline/server/internal/store/storetest"
+)
+
+func TestReadinessFollowsTheDatabase(t *testing.T) {
+	t.Parallel()
+	container, url := storetest.StartPostgres(t)
+	s := newSite(t, url)
+	p := s.serve(freeAddress(t))
+	eventually(t, 10*time.Second, "ready", p.ready)
+	job := enqueue(t, p.address, "echo", "before")
+	if status, body := p.get("/readyz", clientKey); status != http.StatusOK || !strings.Contains(body, `"database":{"ok":true`) {
+		t.Errorf("%d %s", status, body)
+	}
+
+	stop, start := control(t, container)
+	stop()
+	eventually(t, 2500*time.Millisecond, "readyz says no and names the database", func() bool {
+		status, body := p.get("/readyz", clientKey)
+		return status == http.StatusServiceUnavailable && strings.Contains(body, `"database":{"ok":false`)
+	})
+	if status, body := p.get("/readyz", ""); status != http.StatusServiceUnavailable || strings.Contains(body, "database") {
+		t.Errorf("a stranger was told: %d %s", status, body)
+	}
+	began := time.Now()
+	if status, _ := p.get("/healthz", ""); status != http.StatusOK || time.Since(began) > 100*time.Millisecond {
+		t.Errorf("healthz: %d after %s", status, time.Since(began))
+	}
+	if status, _ := post(t.Context(), p.address, "/v1/jobs", clientKey, client.NewJob{Kind: "echo", Key: "k", Holder: "h", Input: json.RawMessage(`{}`)}, nil); status != http.StatusServiceUnavailable {
+		t.Errorf("a call without a database was answered %d", status)
+	}
+
+	start()
+	eventually(t, 15*time.Second, "ready again", p.ready)
+	if status, _ := p.get("/v1/jobs/"+job.Id, clientKey); status != http.StatusOK {
+		t.Errorf("the job from before: %d", status)
+	}
+}
+
+func control(t *testing.T, container *postgres.PostgresContainer) (stop, start func()) {
+	t.Helper()
+	return func() {
+			if err := container.Stop(t.Context(), new(time.Duration)); err != nil {
+				t.Fatal(err)
+			}
+		}, func() {
+			if err := container.Start(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+}
+
+func TestTheSpareTakesOverAndRunningJobsGoOn(t *testing.T) {
+	s := newSiteOnSharedPostgres(t)
+	active := s.serve(freeAddress(t))
+	eventually(t, 10*time.Second, "the first is ready", active.ready)
+	spare := s.serve(freeAddress(t))
+	eventually(t, 10*time.Second, "the spare says that it is one", func() bool {
+		status, body := spare.get("/readyz", clientKey)
+		return status == http.StatusServiceUnavailable && strings.Contains(body, "another copy is active") && strings.Contains(body, `"database":{"ok":true`)
+	})
+	if status, err := post(t.Context(), spare.address, "/v1/worker/hello", workerKey, worker.Hello{Session: session, Pools: []string{"echo"}, Slots: 1}, nil); status != http.StatusServiceUnavailable {
+		t.Errorf("a spare took a call: %d, %v", status, err)
+	}
+
+	hello(t, active.address, session, "echo")
+	job := enqueue(t, active.address, "echo", "a")
+	var given worker.Given
+	if _, err := post(t.Context(), active.address, "/v1/worker/ask", workerKey, worker.Ask{Session: session, Free: 1, Holding: []worker.AttemptRef{}}, &given); err != nil || len(given.Jobs) != 1 {
+		t.Fatalf("%+v, %v", given, err)
+	}
+	if _, err := post(t.Context(), active.address, "/v1/worker/started", workerKey, worker.Started{Session: session, Job: job.Id, Attempt: 1}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	active.kill()
+	eventually(t, 5*time.Second, "the spare is active", spare.ready)
+	finish := worker.Finish{Session: session, Job: job.Id, Attempt: 1, Outcome: worker.Done}
+	if _, err := post(t.Context(), spare.address, "/v1/worker/finish", workerKey, finish, nil); err != nil {
+		t.Errorf("the job's end wasn't taken by the new active copy: %v", err)
+	}
+	eventually(t, 5*time.Second, "the project hears of it", func() bool {
+		told := s.project.of(job.Id)
+		return len(told) > 0 && told[len(told)-1].To == client.Done
+	})
+}
+
+func TestEventsAreRepeatedInOrderUntilTheyArrive(t *testing.T) {
+	s := newSiteOnSharedPostgres(t)
+	s.project.refuse = 4
+	p := s.serve(freeAddress(t))
+	eventually(t, 10*time.Second, "ready", p.ready)
+	job := enqueue(t, p.address, "echo", "a")
+	release := client.Release{Holder: "h-a"}
+	if _, err := post(t.Context(), p.address, "/v1/jobs/"+job.Id+"/release", clientKey, release, nil); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 10*time.Second, "both events arrive", func() bool { return len(s.project.of(job.Id)) == 2 })
+	if told := s.project.of(job.Id); told[0].Sequence != 1 || told[1].To != client.Cancelled {
+		t.Errorf("told %+v", told)
+	}
+}
+
+// ledger is what the workers of the kill test saw, to hold against what Jobline
+// says happened.
+type ledger struct {
+	mu       sync.Mutex
+	accepted map[string][]int // attempts whose end was taken as done, by job
+	began    map[string]int   // how often the work of an attempt began
+	refused  int
+}
+
+func (l *ledger) begin(job worker.GivenJob) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.began[fmt.Sprintf("%s/%d", job.Job, job.Attempt)]++
+}
+
+func (l *ledger) end(job worker.GivenJob, err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if err == nil {
+		l.accepted[job.Job] = append(l.accepted[job.Job], job.Attempt)
+	} else {
+		l.refused++
+	}
+}
+
+// chaosWorker runs jobs, one at a time, and is not to be relied on: now and then
+// it dies in the middle of a job, or falls silent and comes back too late.
+type chaosWorker struct {
+	address func() string
+	pool    string
+	ledger  *ledger
+	deaths  *atomic.Int32
+	silent  *atomic.Int32
+}
+
+func (w *chaosWorker) call(ctx context.Context, path string, message, into any) error {
+	return insist(ctx, w.address, "/v1/worker/"+path, workerKey, message, into)
+}
+
+// live is one life of the worker: a session, until it dies or ctx ends.
+func (w *chaosWorker) live(ctx context.Context) {
+	session := fmt.Sprintf("session-%016x", rand.Uint64())
+	if w.call(ctx, "hello", worker.Hello{Session: session, Pools: []string{w.pool}, Slots: 1}, nil) != nil {
+		return
+	}
+	var held atomic.Pointer[worker.GivenJob]
+	var quiet atomic.Bool
+	alive, die := context.WithCancel(ctx)
+	defer die()
+	go func() {
+		for alive.Err() == nil {
+			report := worker.Report{Session: session, Attempts: []worker.AttemptReport{}}
+			if job := held.Load(); job != nil {
+				report.Attempts = append(report.Attempts, worker.AttemptReport{Job: job.Job, Attempt: job.Attempt, Marks: []worker.Mark{}})
+			}
+			if !quiet.Load() {
+				_, _ = post(alive, w.address(), "/v1/worker/report", workerKey, report, nil)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	}()
+
+	for ctx.Err() == nil {
+		var given worker.Given
+		if w.call(ctx, "ask", worker.Ask{Session: session, Free: 1, Holding: []worker.AttemptRef{}}, &given) != nil {
+			return
+		}
+		for _, job := range given.Jobs {
+			var verdict worker.AttemptVerdict
+			if w.call(ctx, "started", worker.Started{Session: session, Job: job.Job, Attempt: job.Attempt}, &verdict) != nil {
+				return
+			}
+			if verdict.Verdict != worker.GoOn {
+				continue
+			}
+			held.Store(&job)
+			w.ledger.begin(job)
+			time.Sleep(rand.N(30 * time.Millisecond))
+			switch rand.IntN(25) {
+			case 0:
+				w.deaths.Add(1)
+				return
+			case 1:
+				w.silent.Add(1)
+				quiet.Store(true)
+				time.Sleep(2500*time.Millisecond + rand.N(1500*time.Millisecond))
+			}
+			result := json.RawMessage(fmt.Sprintf(`{"attempt":%d}`, job.Attempt))
+			w.ledger.end(job, w.call(ctx, "finish", worker.Finish{
+				Session: session, Job: job.Job, Attempt: job.Attempt, Outcome: worker.Done, Result: &result,
+			}, nil))
+			held.Store(nil)
+			quiet.Store(false)
+		}
+	}
+}
+
+// Two copies of the server are killed at random, again and again, while jobs are
+// asked for, run by unreliable workers, and told about. At the end every job is
+// done exactly once, and the project knows it.
+func TestKillingAtRandomLosesNothingAndRunsNothingTwice(t *testing.T) {
+	s := newSiteOnSharedPostgres(t)
+	addresses := []string{freeAddress(t), freeAddress(t)}
+	var turn atomic.Int64
+	var copies atomic.Int64
+	copies.Store(2)
+	address := func() string { return addresses[turn.Add(1)%copies.Load()] }
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+
+	var kills atomic.Int32
+	chaos, calm := context.WithCancel(ctx)
+	defer calm()
+	var servers sync.WaitGroup
+	for _, at := range addresses {
+		servers.Go(func() {
+			for chaos.Err() == nil {
+				p := s.serve(at)
+				select {
+				case <-time.After(500*time.Millisecond + rand.N(2*time.Second)):
+					kills.Add(1)
+				case <-chaos.Done():
+				}
+				p.kill()
+			}
+		})
+	}
+
+	const callers, each = 4, 40
+	var asking sync.WaitGroup
+	var ids sync.Map
+	for c := range callers {
+		asking.Go(func() {
+			for i := range each {
+				key := fmt.Sprintf("c%d-%d", c, i)
+				kind := []string{"echo", "render"}[i%2]
+				message := client.NewJob{Kind: kind, Key: key, Holder: "h-" + key, Input: json.RawMessage(`{}`), FairnessKey: new(strconv.Itoa(c))}
+				var job client.Job
+				if err := insist(ctx, address, "/v1/jobs", clientKey, message, &job); err != nil {
+					t.Errorf("enqueue %s: %v", key, err)
+					return
+				}
+				ids.Store(key, job.Id)
+				time.Sleep(rand.N(60 * time.Millisecond))
+			}
+		})
+	}
+	book := &ledger{accepted: make(map[string][]int), began: make(map[string]int)}
+	var deaths, silent atomic.Int32
+	var working sync.WaitGroup
+	working.Go(func() { asking.Wait() })
+	for i := range 10 {
+		w := &chaosWorker{address: address, pool: []string{"echo", "slow"}[i%2], ledger: book, deaths: &deaths, silent: &silent}
+		working.Go(func() {
+			for ctx.Err() == nil {
+				w.live(ctx)
+			}
+		})
+	}
+
+	asking.Wait()
+	// The killing goes on until most is done; then one copy may finish the rest.
+	time.Sleep(8 * time.Second)
+	calm()
+	servers.Wait()
+	last := s.serve(addresses[0])
+	copies.Store(1)
+	eventually(t, 10*time.Second, "the last copy is ready", last.ready)
+
+	total := 0
+	ids.Range(func(key, id any) bool {
+		total++
+		eventually(t, 40*time.Second, fmt.Sprintf("the project hears the end of %v", key), func() bool {
+			told := s.project.of(id.(string)) //nolint:errcheck,forcetypeassert // only strings were stored
+			return len(told) > 0 && told[len(told)-1].To == client.Done
+		})
+		return true
+	})
+	cancel()
+	working.Wait()
+	if total != callers*each {
+		t.Fatalf("%d of %d jobs were asked for", total, callers*each)
+	}
+
+	attempts := 0
+	ids.Range(func(_, id any) bool {
+		attempts += checkJob(t, last, s.project, book, id.(string)) //nolint:errcheck,forcetypeassert // only strings were stored
+		return true
+	})
+	for attempt, times := range book.began {
+		if times != 1 {
+			t.Errorf("the work of %s began %d times", attempt, times)
+		}
+	}
+	t.Logf("%d jobs in %d attempts; %d kills of a server, %d deaths and %d long silences of workers, %d late ends refused, %d repeated events",
+		total, attempts, kills.Load(), deaths.Load(), silent.Load(), book.refused, s.project.repeats)
+	if kills.Load() < 5 || deaths.Load() == 0 || silent.Load() == 0 || attempts == total {
+		t.Error("too little went wrong for this test to prove anything")
+	}
+}
+
+// checkJob holds one job against the ledger and what the project was told, and
+// returns its number of attempts.
+func checkJob(t *testing.T, p *server, project *project, book *ledger, id string) int {
+	t.Helper()
+	status, body := p.get("/v1/jobs/"+id, clientKey)
+	var job client.Job
+	if err := json.Unmarshal([]byte(body), &job); err != nil || status != http.StatusOK {
+		t.Fatalf("%d %s", status, body)
+	}
+	for i, attempt := range job.Attempts {
+		if attempt.EndedAt == nil {
+			t.Errorf("%s: attempt %d never ended", id, attempt.Number)
+			continue
+		}
+		if i+1 < len(job.Attempts) && job.Attempts[i+1].GivenAt.Before(*attempt.EndedAt) {
+			t.Errorf("%s: attempt %d was given out before attempt %d was over", id, attempt.Number+1, attempt.Number)
+		}
+	}
+	last := job.Attempts[len(job.Attempts)-1]
+	// An end that was taken while its answer got lost is repeated until answered,
+	// so the ledger knows exactly one, and it is the one that counts.
+	if accepted := book.accepted[id]; len(accepted) != 1 || accepted[0] != last.Number {
+		t.Errorf("%s: the ends of attempts %v were taken, the last attempt is %d", id, accepted, last.Number)
+	}
+
+	done := 0
+	for i, told := range project.of(id) {
+		if told.Sequence != i+1 {
+			t.Errorf("%s: event %d of the project has the sequence %d", id, i+1, told.Sequence)
+		}
+		if told.To == client.Done {
+			done++
+			if want := fmt.Sprintf(`{"attempt":%d}`, last.Number); string(*told.Result) != want {
+				t.Errorf("%s: the project was told the result %s, not %s", id, *told.Result, want)
+			}
+		}
+	}
+	if done != 1 {
+		t.Errorf("%s: the project was told %d times that it is done", id, done)
+	}
+	return len(job.Attempts)
+}
