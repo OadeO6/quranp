@@ -35,6 +35,7 @@
 | size of one part of a multipart upload | file | 16 MB | proposed | [requests](../requests.md#uploads) |
 | upload through the API up to | file | 100 MB | proposed | [requests](../requests.md#uploads) |
 | an upload link works for | file | 24 hours | proposed | [operations](../operations.md#access-and-secrets) |
+| an answer is kept for its `Idempotency-Key` for | call | 24 hours, as long as an upload link | engineering (0075) | [api](api.md#asking-twice) |
 | a link to read a file works for | file | 1 hour | proposed | [operations](../operations.md#access-and-secrets) |
 | when to ask again (`poll_after`) | request | 2 s while processing, 10 s while queued | proposed | [api](api.md#state-and-progress) |
 | limits per guest | guest | 60 calls a minute, 20 requests waiting, 2 GB uploaded a day | proposed, against abuse and mistakes | [requests](../requests.md#who-is-calling) |

@@ -34,12 +34,19 @@ A user only ever sees their own files and requests. Asking for someone else's an
 
 ## Asking twice
 
-A client that sends an `Idempotency-Key` (its own random string, new for each thing it wants done) can repeat the call as often as it likes:
+A client that sends an `Idempotency-Key` can repeat a call whose answer it never got. For 24 hours ([settings](settings.md)):
 
-* **The same key and the same body** get the first answer again, status and all. Nothing is done a second time, even when both calls arrive at the same instant.
-* **The same key with another body**, or on another call, is refused with `422`: it is a mistake in the client.
-* **Keys belong to the caller.** Two callers using the same key never meet.
-* Only an answer that changed something is kept. After an error the same key can be tried again.
+* **The same key, call and body** get the first answer again, status and all. Nothing is done a second time, even when both calls arrive at the same instant.
+* **The same key with another body or on another call** is refused with `422 idempotency_key_reused`: it is a mistake in the client. "The same body" means the same bytes.
+* **Only an answer that changed something is kept.** After an error the same key can be tried again.
+* **After 24 hours** a key is forgotten, and the call counts as new. An upload link lives just as long, so a repeated answer never holds a dead link.
+
+**The key** is a random string the client makes for each thing it wants done, 22 to 200 letters, digits, `-` or `_` (a UUID will do; 128 random bits are better). Anything else is refused with `400 idempotency_key_invalid`. **Keys belong to the caller:** two callers using the same key never meet. `POST /v1/guests` has no caller yet, so there the key alone decides who gets the answer, the new token; that is why it must be random and kept as secret as a token.
+
+**How it is kept** ([data](data.md#the-requests-database)):
+
+* The answer is saved **in the same transaction as the change it reports**, so a crash leaves both or neither.
+* We store only a hash of the key, and the answer encrypted with a key derived from it. So nobody can read a guest's token from the database, and tokens still exist there only as hashes ([who is calling](../requests.md#who-is-calling)).
 
 ## Registering and uploading a file
 

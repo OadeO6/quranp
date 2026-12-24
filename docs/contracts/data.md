@@ -17,6 +17,7 @@
 | | `audio` | distinct sound | audio hash, length, place of the working audio, extractor version |
 | translations | `source` | source | language, status, credit line |
 | | `translation` | processing result and source | translation version, place |
+| platform | `kept_answer` | call made with an `Idempotency-Key`, for 24 hours | the caller, hash of the key, the call, hash of the body, status, the answer encrypted ([asking twice](api.md#asking-twice)) |
 | (job client library) | `job_outbox` | job not yet delivered to the job system | owned and created by the library ([job-system](../job-system.md#what-is-delivered)) |
 
 ## The job system database
