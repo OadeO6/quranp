@@ -1,0 +1,14 @@
+{
+  "identities": [
+    {
+      "name": "dev-admin",
+      "credentials": [{ "accessKey": "dev-admin", "secretKey": "dev-admin-secret" }],
+      "actions": ["Admin"]
+    },
+    {
+      "name": "backend",
+      "credentials": [{ "accessKey": "dev-backend", "secretKey": "dev-backend-secret" }],
+      "actions": ["Read:quranp-local", "Write:quranp-local", "List:quranp-local"]
+    }
+  ]
+}
