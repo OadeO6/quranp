@@ -1,0 +1,27 @@
+# Quick checks before each commit. They run the tools of uv.lock, so there is no
+# second set of versions here. `just check` is the whole check.
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-format
+        name: ruff format
+        language: system
+        entry: uv run --locked ruff format --force-exclude
+        types_or: [python, pyi]
+      - id: ruff-check
+        name: ruff check
+        language: system
+        entry: uv run --locked ruff check --force-exclude
+        types_or: [python, pyi]
+      - id: borders
+        name: borders
+        language: system
+        entry: uv run --locked tools/check_borders.py
+        pass_filenames: false
+        files: ^jobline/
+      - id: docs
+        name: docs
+        language: system
+        entry: uv run --locked docs/check.py
+        pass_filenames: false
+        files: ^docs/
