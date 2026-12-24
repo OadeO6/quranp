@@ -2,7 +2,7 @@
 
 *2026-12-24, by the building session, for the owner and the design session.* The goal and the list this answers: [milestones](../milestones.md#milestone-1-the-foundation-connected-and-joblines-solid-core). What happened in which order: [the log](2026-12-24-milestone-1-log.md).
 
-**In short:** everything milestone 1 asks for is built, and each item of "Done when" was shown on a real system. Two things need the owner: a GitHub remote that this session didn't create, and the limits listed under [Not verified](#not-verified).
+**In short:** everything milestone 1 asks for is built, and each item of "Done when" was shown on a real system. What the owner should know about is under [Not verified](#not-verified); when to push is [theirs to choose](#for-the-owner).
 
 ## Done when
 
@@ -68,11 +68,11 @@ None of them touches money or product behaviour, except perhaps 0083 and 0086, w
 
 ## For the owner
 
-**A GitHub remote exists that this session didn't create.** On 2026-12-24 at 12:33:54 UTC the private repository `OadeO6/quranp` was created, and 18 seconds later the first four commits were pushed to it from this machine. No command of this session or its reviewers did that. It was left as it is: nothing was pushed since, and `main` is ahead of it. Was it meant? If yes, `docs/milestones.md` ("no remote, nothing pushed") needs a word, and a push would run CI for the first time.
+**The GitHub remote: answered.** This report first asked about the private repository `OadeO6/quranp`, which this session hadn't created. The owner confirmed that they created it and pushed the first commits themselves. It was left as it is, and this session pushed nothing. **Still open, and the owner's to choose:** a push after each reviewed part, or one at the end.
 
 ## What I would do next
 
-1. Decide about the remote, and let CI run once.
+1. Once the owner has chosen when to push, let CI run for the first time and fix what only shows there.
 2. Before the *requests* module: multipart uploads, because phone videos are larger than the 100 MB one link takes.
 3. The *requests* module on this skeleton. *Diagnostics* shows the whole pattern in the smallest form: an operation, its job, the event that comes back.
 4. Budgets and overflow in Jobline's placer only when the GPU side begins; the places for them are there.

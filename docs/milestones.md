@@ -12,7 +12,7 @@ Agreed with the owner on 2026-12-24. It replaces two larger drafts ([where to st
 
 **1. Repository and tooling** ([repository](repository.md))
 
-* `~/quranp` becomes a local git repository (no remote, nothing pushed). Only the folders that get code now: `backend/`, `jobline/`, `contracts/`, `config/`, `dev/`, `tests/`, `tools/`, with `docs/`, `origin-docs/`, `AGENTS.md`, the `justfile`, the uv workspace and `.gitignore`.
+* `~/quranp` becomes a local git repository (the owner made the private GitHub repository `OadeO6/quranp` and pushes to it; the building session doesn't). Only the folders that get code now: `backend/`, `jobline/`, `contracts/`, `config/`, `dev/`, `tests/`, `tools/`, with `docs/`, `origin-docs/`, `AGENTS.md`, the `justfile`, the uv workspace and `.gitignore`.
 * Python 3.12 in a uv workspace; ruff, mypy, pytest, import-linter, pre-commit. Go: pgx, sqlc, goose, oapi-codegen, slog, golangci-lint, testcontainers-go.
 * Code generation: Jobline's OpenAPI → Go server code and Python models; the backend's OpenAPI exported and committed; checks that fail when generated code or the committed API drift.
 * `dev/`: one command starts Postgres (databases `quranp` and `jobline`), SeaweedFS with authentication, Jobline, the backend and pretend workers; `just dev-observed` adds Grafana's all-in-one OpenTelemetry container for logs, metrics and traces ([0087](decisions.md#scope-and-way-of-working)).

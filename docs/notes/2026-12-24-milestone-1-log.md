@@ -116,4 +116,4 @@ No blocker, 1 should fix, 3 minor, all fixed. The check that keeps the database 
 
 ## Things to know
 
-* **A remote exists that this session didn't create.** At 12:33:54 UTC the private GitHub repository `OadeO6/quranp` was created, and at 12:34:12 the first four commits were pushed to it from this machine. No command of this session or its reviewers did that. The brief leaves remotes and pushes to the owner, so nothing was changed or pushed since; the owner is asked whether it was meant.
+* **The GitHub remote is the owner's.** The private repository `OadeO6/quranp` was created at 12:33:54 UTC and got the first four commits at 12:34:12, not by this session or its reviewers, so the owner was asked. **Confirmed by the owner, through the design session, after the report was written:** they created it and pushed those commits themselves. It stays as it is. This session still pushes nothing: the owner hasn't chosen yet between a push after each reviewed part and one at the end.
