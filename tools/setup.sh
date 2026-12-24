@@ -30,7 +30,9 @@ fi
 
 # Builds each Go tool once into Go's cache, so that no later command is slow.
 for module in tools jobline/server/tools; do
-  for tool in $(go -C "$module" list tool); do
+  # Assigned first: in the head of a for loop, bash would ignore a failure.
+  tools=$(go -C "$module" list tool)
+  for tool in $tools; do
     go -C "$module" tool -n "$tool" >/dev/null
   done
 done

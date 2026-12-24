@@ -8,7 +8,7 @@
 |---|---|---|---|
 | requests | `guest` | app install | our ID (the turn key), token hash, created, last seen, limits used today |
 | | `operator_key` | operator key | name, key hash, allowed or not |
-| | `request` | thing asked for | guest, file or video, mode asked, mode used, sources, options, state, failure reason, job ID, idempotency key, the request it reruns, who reran it |
+| | `request` | thing asked for | guest, file or video, mode asked, mode used, sources, options, state, failure reason, job ID, the request it reruns, who reran it |
 | | `request_event` | thing that happened to a request | kind, time, data; job events received are stored once, by their ID |
 | | `time_record` | finished request | the seconds spent in each place ([events](events.md#the-time-record)) |
 | | `to_send` | (later) webhook for an outside client not yet delivered | written in the same transaction as the change it reports |

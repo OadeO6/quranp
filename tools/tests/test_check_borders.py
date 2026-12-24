@@ -49,6 +49,10 @@ def repository(tmp_path: Path) -> Path:
         ("jobline/server/x/a.go", 'filepath.Join("..", "..", "..", "backend", "config.yaml")'),
         ("jobline/python/a.py", 'HERE.parent / ".." / ".." / "config"'),
         ("jobline/python/client/a.py", 'Path(__file__).parents[3] / "config" / "jobline.yaml"'),
+        ("jobline/python/a.py", "HERE = Path(__file__).resolve().parent.parent.parent"),
+        ("jobline/build.sh", 'cd "$(dirname "$0")/.."'),
+        ("jobline/compose.yml", "    context: .."),
+        ("jobline/compose.yml", '    build: ".."'),
     ],
 )
 def test_a_planted_leak_is_reported_with_its_line(tmp_path: Path, name: str, line: str) -> None:
@@ -66,6 +70,11 @@ def test_a_planted_leak_is_reported_with_its_line(tmp_path: Path, name: str, lin
         ("jobline/python/client/tests/test_x.py", "API = Path(__file__).parents[3] / 'api'"),
         ("jobline/server/test/x_test.go", 'filepath.Join("..", "..", "api", "examples")'),
         ("jobline/server/main.go", "for _, v := range append(a, b...) {"),
+        ("jobline/python/a.py", "HERE = Path(__file__).resolve().parent.parent"),
+        ("jobline/server/build.sh", 'cd "$(dirname "$0")/.."'),
+        ("jobline/server/compose.yml", "    context: .."),
+        ("jobline/justfile", "go test ./.../store"),
+        ("jobline/README.md", "Wait for it... and so on, 1..2"),
     ],
 )
 def test_paths_inside_jobline_are_fine(tmp_path: Path, name: str, line: str) -> None:

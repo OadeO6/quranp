@@ -17,10 +17,12 @@ REPOSITORY = Path(__file__).resolve().parent.parent
 JOBLINE = Path("jobline")
 HOST_PROJECT = re.compile(r"quran", re.IGNORECASE)
 
-# The ways a file writes a path that climbs: ../../x, join("..", "..", "x") and parents[2].
-CLIMBING_PATH = re.compile(r"(?:\.\./)+[\w./-]*")
+# The ways a file writes a path that climbs: ../../x or just .., join("..", "..", "x"),
+# parents[2], and Path(__file__).parent.parent.
+CLIMBING_PATH = re.compile(r"(?<![\w.])(?:\.\./)*\.\.(?![\w.])[\w./-]*")
 CLIMBING_ARGUMENTS = re.compile(r"""(?:["']\.\.["']\s*[,/)]\s*)+""")
 PARENTS = re.compile(r"\.parents\[(\d+)\]")
+PARENT_CHAIN = re.compile(r"__file__\)(?:\.(?:resolve|absolute)\(\))?((?:\.parent\b)+)")
 
 
 def committed_files(root: Path, folder: Path) -> list[Path]:
@@ -55,6 +57,9 @@ def climbs(line: str) -> Iterator[tuple[str, str]]:
     for match in PARENTS.finditer(line):
         # parents[0] is the file's own folder, so parents[n] climbs n folders.
         yield match.group(), "../" * int(match.group(1))
+    for match in PARENT_CHAIN.finditer(line):
+        # Here too the first .parent is the file's own folder.
+        yield match.group(1), "../" * (match.group(1).count(".parent") - 1)
 
 
 def file_problems(root: Path, file: Path) -> Iterator[str]:
