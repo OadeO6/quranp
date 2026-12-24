@@ -130,6 +130,20 @@ async def too_deep(_: Job, __: Progress) -> dict[str, object]:
     return {"deep": deep}
 
 
+async def refers_to_itself(_: Job, __: Progress) -> dict[str, object]:
+    root: dict[str, object] = {}
+    root["children"] = [{"parent": root}, {"parent": root}]
+    return root
+
+
+async def huge_number(_: Job, __: Progress) -> dict[str, object]:
+    return {"n": 10**100}
+
+
+async def cant_be_formatted(_: Job, __: Progress) -> None:
+    raise SyntaxError("bad", ("rules.txt", 3, "7", "a b c"))  # type: ignore[arg-type]  # as some do
+
+
 async def leaves_the_program(_: Job, __: Progress) -> None:
     await asyncio.to_thread(sys.exit, 1)  # as command-line tools used as libraries do
 
@@ -157,6 +171,9 @@ async def not_a_mapping(_: Job, __: Progress) -> dict[str, object]:
         (not_a_mapping, "handler_error"),
         (half_made, "handler_error"),
         (too_deep, "handler_error"),
+        (refers_to_itself, "handler_error"),
+        (huge_number, "handler_error"),
+        (cant_be_formatted, "handler_error"),
         (leaves_the_program, "handler_error"),
         (panics, "handler_error"),
     ],
@@ -202,6 +219,26 @@ async def test_a_refused_end_is_said_more_simply() -> None:
         jobline.give("a")
         end = await jobline.finish_of("a")
     assert (end.outcome, end.retry) == (Outcome.FAILED, False)
+
+
+async def test_whatever_goes_wrong_on_the_way_the_end_is_told() -> None:
+    """Not only refusals: also errors nobody has thought of."""
+    jobline = ScriptedJobline(report_every=30)
+
+    async def handle(_: Job, progress: Progress) -> None:
+        progress.mark("x", 1, 1)
+
+    def fail(call: str, message: BaseModel) -> Exception | None:
+        said = message.model_dump_json()
+        marked = isinstance(message, Report) and any(a.marks for a in message.attempts)
+        return TypeError("odd") if marked or (call == "finish" and '"done"' in said) else None
+
+    jobline.trouble = fail
+    async with working(jobline, handle):
+        jobline.give("a")
+        end = await jobline.finish_of("a")
+    assert end.failure is not None
+    assert end.failure.reason == "result_refused"
 
 
 async def test_a_handler_that_stumbles_while_it_is_stopped_was_stopped() -> None:
@@ -656,6 +693,28 @@ async def test_a_long_outage_is_told_once_and_its_end(
         "no answer from Jobline",
         f"Jobline answers again: {away}",
     ]
+
+
+async def test_one_call_that_is_never_answered_is_told_among_others_that_are(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr("jobline_worker.worker._WARN_AFTER", 0.3)
+    jobline = ScriptedJobline()
+    jobline.trouble = lambda call, message: (
+        UnavailableError("away")
+        if call == "finish" and getattr(message, "job", "") == "stuck"
+        else None
+    )
+    with caplog.at_level(logging.WARNING, "jobline_worker"):
+        async with working(jobline, nothing):
+            jobline.give("stuck")
+            for number in range(12):
+                jobline.give(f"j{number}")
+                await jobline.finish_of(f"j{number}")
+                await asyncio.sleep(0.1)
+            assert [r.message for r in caplog.records if "no answer" in r.message]
+            jobline.trouble = lambda _call, _message: None
+            await jobline.finish_of("stuck")
 
 
 async def test_an_unanswered_call_is_repeated_less_and_less_often() -> None:

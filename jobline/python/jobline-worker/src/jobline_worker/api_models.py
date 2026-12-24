@@ -196,7 +196,7 @@ class Finish(BaseModel):
     """
     result: dict[str, Any] | None = None
     """
-    With `done`; at most 64 KiB, and nested at most 100 levels deep. Anything large is stored first and named here.
+    With `done`; at most 64 KiB, nested at most 100 levels deep, and without numbers of more than 100 digits. Anything large is stored first and named here.
     """
     failure: Failure | None = None
     retry: bool | None = True

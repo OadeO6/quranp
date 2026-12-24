@@ -23,6 +23,7 @@ import logging
 import os
 import signal
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from typing import Literal
 
 import httpx
@@ -35,6 +36,8 @@ from pydantic import BaseModel, ConfigDict
 
 from jobline_worker import Job, JobFailedError, Progress, Protocol, Worker
 from jobline_worker.api_models import Finish
+
+_LOG = logging.getLogger("pretend_worker")
 
 
 class Pretend(BaseModel):
@@ -120,6 +123,14 @@ class PretendHandler:
 
     async def __call__(self, job: Job, progress: Progress) -> Mapping[str, object]:
         """Run one job."""
+        # What really ran, for tests that don't want to take Jobline's word for it.
+        _LOG.info("run begins", extra={"job": job.id, "attempt": job.attempt})
+        try:
+            return await self._run(job, progress)
+        finally:
+            _LOG.info("run ends", extra={"job": job.id, "attempt": job.attempt})
+
+    async def _run(self, job: Job, progress: Progress) -> Mapping[str, object]:
         orders = Pretend.model_validate(job.input.get("pretend", {}))
         for number in range(1, orders.marks + 1):
             await asyncio.sleep(orders.seconds / orders.marks)
@@ -153,8 +164,8 @@ class JsonLines(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         """Write a line."""
-        line = {
-            "time": self.formatTime(record),
+        line: dict[str, object] = {
+            "time": datetime.fromtimestamp(record.created, UTC).isoformat(),
             "level": record.levelname.lower(),
             "logger": record.name,
             "msg": record.getMessage(),
@@ -162,6 +173,9 @@ class JsonLines(logging.Formatter):
         context = trace.get_current_span().get_span_context()
         if context.is_valid:
             line["trace_id"] = trace.format_trace_id(context.trace_id)
+        for name in ("job", "attempt"):
+            if name in record.__dict__:
+                line[name] = record.__dict__[name]
         if record.exc_info:
             line["exception"] = self.formatException(record.exc_info)
         return json.dumps(line)

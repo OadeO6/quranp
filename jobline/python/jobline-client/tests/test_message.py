@@ -34,7 +34,7 @@ def test_a_job_is_written_as_it_was_meant() -> None:
 
 
 def test_nesting_has_a_limit_that_both_sides_share() -> None:
-    body_of(job(input=nested(100), size=9e99))
+    body_of(job(input=nested(100) | {"n": 10**100 - 1}, size=9e99))
 
 
 def test_the_input_is_measured_as_it_is_sent() -> None:
@@ -53,6 +53,7 @@ def test_the_input_is_measured_as_it_is_sent() -> None:
         {"fairness_key": "a\0b"},
         {"size": float("inf")},
         {"size": 1e100},
+        {"input": {"a": [-(10**100)]}},
         {"input": nested(101)},
         {"input": {"a": float("nan")}},
         {"input": {"a": [{"b": (1, float("-inf"))}]}},

@@ -190,6 +190,35 @@ async def test_no_row_and_no_answer_stops_the_relay(
     assert all(row[1] for row in left)
 
 
+@pytest.mark.parametrize("status", [201, 503], ids=["delivered", "put off"])
+async def test_a_connection_that_goes_dead_during_a_delivery_stops_nobody(
+    project_database: str, monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    monkeypatch.setattr("jobline_client.relay._STEP_SECONDS", 0.5)
+    asked = 0
+
+    with silenceable(project_database) as (through, silence):
+
+        def answer(_: httpx.Request) -> httpx.Response:
+            nonlocal asked
+            asked += 1
+            if asked == 1:
+                silence()  # so that what became of it can't be noted
+                return httpx.Response(status, json={"id": "j_1"})
+            return httpx.Response(201, json={"id": "j_1"})
+
+        async with (
+            AsyncConnectionPool(through, min_size=1, open=False) as pool,
+            JoblineClient("http://jobline", "key", transport=httpx.MockTransport(answer)) as client,
+        ):
+            async with pool.connection() as connection:
+                await enqueue(connection, echo("a"))
+            relaying = asyncio.create_task(Relay(pool, client, lease=1).run())
+            await eventually("it is delivered again", lambda: asked >= 2, within=25)
+            relaying.cancel()
+            await asyncio.gather(relaying, return_exceptions=True)
+
+
 async def test_the_relay_outlives_connections_that_go_dead(
     project_database: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

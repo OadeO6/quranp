@@ -8,7 +8,6 @@ import asyncio
 import json
 import logging
 import traceback
-from collections.abc import Mapping
 from dataclasses import dataclass
 
 from jobline_worker.api_models import Failure, Finish, Outcome
@@ -20,6 +19,7 @@ _MAX_RESULT = 64 * 1024
 _MAX_MESSAGE = 10_000
 _MAX_REASON = 100
 _DEEPEST = 100
+_HUGE = 10**100
 
 
 @dataclass(frozen=True)
@@ -86,8 +86,7 @@ def ending_of(job: Job, work: asyncio.Task[Result], *, asked_to_stop: bool) -> E
             return failed(error.reason, error.message, retry=bool(error.retry))
         except Exception as unfit:  # noqa: BLE001  # and so can what is said about a failure
             error = unfit
-    # Cleaned for the log too: what a handler puts into an error can be anything.
-    details = _clean("".join(traceback.format_exception(error)))
+    details = _details(error)
     _LOG.error("the handler of %s failed on job %s:\n%s", job.kind, job.id, details)
     if asked_to_stop:
         return STOPPED  # it stumbled while it was cleaning up, which is no fault of the job
@@ -95,9 +94,7 @@ def ending_of(job: Job, work: asyncio.Task[Result], *, asked_to_stop: bool) -> E
 
 
 def _done(result: Result) -> Ending:
-    if _depth(result) > _DEEPEST:
-        message = f"the result is nested more than {_DEEPEST} levels deep"
-        raise ValueError(message)
+    # Written first: that refuses at once what refers to itself, and makes a plain tree of the rest.
     body = json.dumps(
         dict(result or {}), allow_nan=False, ensure_ascii=False, separators=(",", ":")
     )
@@ -105,24 +102,31 @@ def _done(result: Result) -> Ending:
         raise JobFailedError(
             "result_too_large", f"the result is over {_MAX_RESULT} bytes", retry=False
         )
-    return Ending(Outcome.DONE, result=json.loads(body))
+    sent = json.loads(body)
+    _check(sent, 1)
+    return Ending(Outcome.DONE, result=sent)
 
 
-def _depth(value: object) -> int:
-    """Count how deep a value is nested, without going much deeper than allowed."""
-    depth, level = 0, [value]
-    while level and depth <= _DEEPEST:
-        inner: list[object] = []
-        for one in level:
-            if isinstance(one, Mapping):
-                inner.append(None)  # an empty one is a level too
-                inner.extend(one.values())
-            elif isinstance(one, list | tuple):
-                inner.append(None)
-                inner.extend(one)
-        level = inner
-        depth += bool(level)
-    return depth
+def _check(value: object, depth: int) -> None:
+    """Refuse what the contract refuses, because whoever gets it couldn't read it."""
+    if isinstance(value, int) and abs(value) >= _HUGE:
+        message = "the result holds a number of more than 100 digits"
+        raise ValueError(message)
+    if not isinstance(value, dict | list):
+        return
+    if depth > _DEEPEST:
+        message = f"the result is nested more than {_DEEPEST} levels deep"
+        raise ValueError(message)
+    for inner in value.values() if isinstance(value, dict) else value:
+        _check(inner, depth + 1)
+
+
+def _details(error: BaseException) -> str:
+    # Cleaned for the log too: what a handler puts into an error can be anything.
+    try:
+        return _clean("".join(traceback.format_exception(error)))
+    except Exception:  # noqa: BLE001  # some errors can't even be formatted
+        return f"{type(error).__name__}: {_clean(error)}"
 
 
 def _clean(text: object) -> str:

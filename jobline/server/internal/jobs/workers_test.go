@@ -407,6 +407,38 @@ func TestChangesOfOneJobDontOverwriteEachOther(t *testing.T) {
 	}
 }
 
+func TestAReportOfSeveralJobsSavesTheMarksOfEach(t *testing.T) {
+	b := newBench(t)
+	h := b.worker("w", "echo")
+	report := worker.Report{Session: h.session}
+	want := make(map[string]float64)
+	for i := range 3 {
+		job, _ := b.enqueue(ask("echo", fmt.Sprintf("k%d", i), "h"))
+		h.start(h.takeOne())
+		var marks []worker.Mark
+		for n := range i + 1 {
+			marks = append(marks, worker.Mark{Number: n + 1, Doing: "x", Done: float64(10*i + n), Total: 100})
+		}
+		slices.Reverse(marks)
+		report.Attempts = append(report.Attempts, worker.AttemptReport{Job: job.Id, Attempt: 1, Marks: marks})
+		want[job.Id] = float64(10*i + i)
+	}
+	for range 2 {
+		if _, err := b.Report(t.Context(), h.name, report); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, done := range want {
+		if got := b.get(id); got.Progress == nil || got.Progress.Done != done {
+			t.Errorf("%s: %+v, and not %v done", id, got.Progress, done)
+		}
+	}
+	var saved int
+	if err := b.db.QueryRow(t.Context(), "SELECT count(*) FROM job_event WHERE kind = 'progress'").Scan(&saved); err != nil || saved != 6 {
+		t.Errorf("%d marks saved, %v", saved, err)
+	}
+}
+
 func TestAnotherWorkerCantTouchAnAttempt(t *testing.T) {
 	b := newBench(t)
 	owner, other := b.worker("owner", "echo"), b.worker("other", "echo")

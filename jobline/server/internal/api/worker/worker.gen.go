@@ -111,7 +111,7 @@ type Finish struct {
 	// Outcome `stopped`: ended early or never begun, because the worker was asked to stop it, is going away, or has no slot for it. Not for an attempt that failed or took too long.
 	Outcome FinishOutcome `json:"outcome"`
 
-	// Result With `done`; at most 64 KiB, and nested at most 100 levels deep. Anything large is stored first and named here.
+	// Result With `done`; at most 64 KiB, nested at most 100 levels deep, and without numbers of more than 100 digits. Anything large is stored first and named here.
 	Result *json.RawMessage `json:"result,omitempty"`
 
 	// Retry With `failed`; false when another try can't help, such as a broken input.

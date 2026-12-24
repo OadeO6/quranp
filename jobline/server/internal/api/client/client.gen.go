@@ -235,7 +235,7 @@ type NewJob struct {
 	// Holder Who needs the job, in the client's own words. It is told about the job in every event, and makes a repeated call recognisable.
 	Holder string `json:"holder"`
 
-	// Input Handed to the worker as it is; at most 64 KiB, and nested at most 100 levels deep.
+	// Input Handed to the worker as it is; at most 64 KiB, nested at most 100 levels deep, and without numbers of more than 100 digits.
 	Input json.RawMessage `json:"input"`
 
 	// Key What makes two jobs the same.

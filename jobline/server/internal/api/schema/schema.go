@@ -228,14 +228,18 @@ func readable(body []byte) error {
 
 // skip passes over the value of a free-form field, whatever it holds.
 //
-// Its nesting has a limit, because whoever gets it has one. A job that no worker
-// can read would block every worker it is offered to.
+// Its nesting and its numbers have a limit, because whoever gets it has one. A job
+// that no worker can read would block every worker it is offered to.
 func skip(decoder *jsontext.Decoder, field string) error {
 	const deepest = 100
 	outside := decoder.StackDepth()
 	for {
-		if _, err := decoder.ReadToken(); err != nil {
+		token, err := decoder.ReadToken()
+		if err != nil {
 			return errNotJSON
+		}
+		if token.Kind() == '0' && len(token.String()) > longestNumber {
+			return fmt.Errorf("/%s: holds a number of more than 100 digits", field)
 		}
 		switch depth := decoder.StackDepth() - outside; {
 		case depth > deepest:
@@ -246,9 +250,11 @@ func skip(decoder *jsontext.Decoder, field string) error {
 	}
 }
 
+// longestNumber is 100 digits and a sign.
+const longestNumber = 101
+
 func isUsualNumber(text string) bool {
-	const longest = 100
-	return len(text) <= longest && !hugeExponent.MatchString(text)
+	return len(text) <= longestNumber && !hugeExponent.MatchString(text)
 }
 
 // problems flattens the validator's tree to its leaves, which are the causes.

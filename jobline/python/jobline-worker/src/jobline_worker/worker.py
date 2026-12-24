@@ -72,14 +72,6 @@ class _Attempt:
         return self.job.id, self.job.attempt
 
 
-@dataclass
-class _Away:
-    """One kind of call isn't answered."""
-
-    since: float
-    warned: bool = False
-
-
 class _SessionOverError(Exception):
     """Jobline doesn't know this session any more."""
 
@@ -120,7 +112,6 @@ class Worker:
         """Set when there is something to report before its time."""
         self._room = asyncio.Event()
         """Set when a slot may have become free."""
-        self._away: dict[str, _Away] = {}
 
     def stop(self) -> None:
         """Take no new jobs, finish the running ones, and leave.
@@ -451,34 +442,30 @@ class Worker:
             attempt.conversation.cancel()
 
     async def _insist[T](self, name: str, call: Callable[[], Awaitable[T]]) -> T:
-        """Repeat a call until it is answered."""
-        wait = 0.1
+        """Repeat a call until it is answered.
+
+        Each call keeps its own time: one may stay without an answer while others like it get
+        theirs.
+        """
+        loop = asyncio.get_running_loop()
+        wait, first, warned = 0.1, loop.time(), False
         while True:
             try:
                 answer = await call()
             except UnavailableError as error:
-                self._note_away(name, error)
+                away = loop.time() - first
+                if away > _WARN_AFTER and not warned:
+                    warned = True
+                    _LOG.warning("no answer from Jobline for %.0f seconds: %s", away, error)
+                else:
+                    _LOG.info("Jobline doesn't answer, trying again: %s", error)
             except RefusedError as error:
                 if error.code == "session_over":
                     raise _SessionOverError from error
                 raise
             else:
-                if (away := self._away.pop(name, None)) and away.warned:
+                if warned:
                     _LOG.warning("Jobline answers again: %s", name)
                 return answer
             await asyncio.sleep(wait * random.uniform(0.5, 1))  # noqa: S311  # only spreads load
             wait = min(wait * 2, _LONGEST_WAIT)
-
-    def _note_away(self, name: str, error: UnavailableError) -> None:
-        """Log a call that wasn't answered.
-
-        Each kind of call for itself: something in between may cut off the long asks only.
-        """
-        now = asyncio.get_running_loop().time()
-        away = self._away.setdefault(name, _Away(now))
-        if now - away.since > _WARN_AFTER and not away.warned:
-            away.warned = True
-            seconds = now - away.since
-            _LOG.warning("no answer from Jobline for %.0f seconds: %s", seconds, error)
-        else:
-            _LOG.info("Jobline doesn't answer, trying again: %s", error)

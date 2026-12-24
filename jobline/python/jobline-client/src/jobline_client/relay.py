@@ -3,11 +3,14 @@
 import asyncio
 import logging
 import random
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import timedelta
 
 from opentelemetry import trace
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+from psycopg import AsyncConnection
 from psycopg import Error as DatabaseError
 from psycopg.rows import class_row
 from psycopg_pool import AsyncConnectionPool, PoolTimeout
@@ -21,7 +24,10 @@ _W3C = TraceContextTextMapPropagator()
 _AT_ONCE = 20
 _STEP_SECONDS = 10.0
 """For one use of the database. A connection that died without a word would otherwise stop the relay
-for as long as the network takes to notice, and no job would leave any more."""
+for as long as the network takes to notice, and no job would leave any more. The driver needs up to
+ten seconds more to let go of such a connection."""
+_POOL_SECONDS = 5.0
+"""For a free connection. If all are only busy, this runs out first, and the pool is left alone."""
 
 
 @dataclass(frozen=True)
@@ -83,11 +89,15 @@ class Relay:
                 raise end
         return ends.count(True)
 
+    @asynccontextmanager
+    async def _database(self) -> AsyncIterator[AsyncConnection]:
+        async with asyncio.timeout(_STEP_SECONDS), self._pool.connection(_POOL_SECONDS) as open_one:
+            yield open_one
+
     async def _take(self) -> list[_Row]:
         # The jobs are put off, not locked: no transaction stays open during a call.
         async with (
-            asyncio.timeout(_STEP_SECONDS),
-            self._pool.connection() as connection,
+            self._database() as connection,
             connection.cursor(row_factory=class_row(_Row)) as cursor,
         ):
             await cursor.execute(
@@ -121,7 +131,7 @@ class Relay:
                 await self._put_off(row, error)
                 return False
             span.set_attribute("jobline.job", job)
-        async with asyncio.timeout(_STEP_SECONDS), self._pool.connection() as connection:
+        async with self._database() as connection:
             await connection.execute("DELETE FROM job_outbox WHERE id = %s", (row.id,))
         return True
 
@@ -135,7 +145,7 @@ class Relay:
             row.id, row.tries, wait, error,
         )  # fmt: skip
         problem = f"{type(error).__name__}: {error}".replace("\0", "")[:1000]
-        async with asyncio.timeout(_STEP_SECONDS), self._pool.connection() as connection:
+        async with self._database() as connection:
             await connection.execute(
                 "UPDATE job_outbox SET next_try_at = now() + %s, last_error = %s WHERE id = %s",
                 (timedelta(seconds=wait), problem, row.id),

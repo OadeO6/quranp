@@ -8,6 +8,7 @@ from jobline_client.api_models import NewJob
 
 _MAX_INPUT = 64 * 1024
 _DEEPEST = 100
+_HUGE = 10**100
 
 
 class InvalidJobError(ValueError):
@@ -43,10 +44,13 @@ def _compact(value: object) -> str:
 
 
 def _check(value: object, depth: int) -> None:
-    """Refuse numbers JSON has no word for, and nesting that whoever gets the job can't read."""
+    """Refuse numbers JSON has no word for, and what whoever gets the job couldn't read."""
     if isinstance(value, float) and not math.isfinite(value):
         # It would arrive as null, which means something else.
         message = "the input holds a number that isn't finite"
+        raise InvalidJobError(message)
+    if isinstance(value, int) and abs(value) >= _HUGE:
+        message = "the input holds a number of more than 100 digits"
         raise InvalidJobError(message)
     inner: Iterable[object] = ()
     if isinstance(value, Mapping):
