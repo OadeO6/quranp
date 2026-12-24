@@ -23,6 +23,8 @@ If `just` stops with an unknown attribute, it is older than the pinned version: 
 | 18201 | Postgres, with the databases `quranp` and `jobline` |
 | 18202 | object storage (SeaweedFS, S3 API) |
 | 18203 | Jobline: `/healthz`, `/readyz`, `/metrics` and its API |
+| 18205 | Grafana, with `just dev-observed`: the dashboard, and every log line and trace |
+| 18206, 18207 | where programs send traces (OpenTelemetry over HTTP) and Docker sends logs, with `just dev-observed` |
 
 The development keys: `qo_dev_operator` for an operator, `jl_dev_backend` for a client of Jobline. A first look:
 

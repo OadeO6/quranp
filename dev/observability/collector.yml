@@ -1,0 +1,40 @@
+# Laid over the collector's own configuration in the image. Maps are merged, and
+# lists are replaced.
+
+receivers:
+  prometheus/programs:
+    config:
+      scrape_configs:
+        - job_name: quranp-backend
+          scrape_interval: 5s
+          static_configs: [{ targets: ["backend:8001"] }]
+        - job_name: jobline
+          scrape_interval: 5s
+          static_configs: [{ targets: ["jobline:8080"] }]
+  fluentforward:
+    endpoint: 0.0.0.0:8006
+
+processors:
+  # Every line of ours is one JSON object that names its trace.
+  transform/lines:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        statements:
+          - set(attributes["service.name"], attributes["fluent.tag"])
+          - merge_maps(cache, ParseJSON(body), "upsert") where IsMatch(body, "^\\{")
+          - set(trace_id.string, cache["trace_id"]) where cache["trace_id"] != nil
+          - set(span_id.string, cache["span_id"]) where cache["span_id"] != nil
+          - set(severity_text, ToUpperCase(cache["level"])) where cache["level"] != nil
+          - delete_matching_keys(attributes, "^(fluent.tag|container_id|source)$")
+  # Lines of several programs arrive together; each belongs to its own.
+  groupbyattrs/program:
+    keys: [service.name]
+
+service:
+  pipelines:
+    metrics:
+      receivers: [otlp, prometheus/programs]
+    logs:
+      receivers: [otlp, fluentforward]
+      processors: [transform/lines, groupbyattrs/program, batch]

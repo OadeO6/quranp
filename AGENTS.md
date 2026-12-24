@@ -8,6 +8,7 @@ For people and coding agents. The design is in [docs/](docs/README.md), the main
 |---|---|
 | `just setup` | once per clone: tools at their pinned versions, git hooks |
 | `just dev`, `just dev-down`, `just dev-reset` | start, stop, and stop and delete the local data |
+| `just dev-observed` | start with Grafana: logs, metrics and traces on port 18205 |
 | `just check` | everything CI runs; it must pass before a commit |
 | `just check-repository`, `check-jobline`, `check-backend` | one part of it |
 | `just codegen` | after changing a contract, Jobline's SQL or the public API |

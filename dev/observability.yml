@@ -1,0 +1,58 @@
+# Added to compose.yml by `just dev-observed`: Grafana with everything behind it,
+# and our programs telling it their logs, metrics and traces.
+#
+# It is a file of its own and not a compose profile, because our programs run
+# differently with it: without Grafana they would complain about it all the time.
+
+x-logs: &logs
+  driver: fluentd
+  options: &logs-options
+    # The Docker daemon sends the logs, so this is an address on the host. Only
+    # these containers' logs are sent, and `docker logs` still shows them too.
+    fluentd-address: 127.0.0.1:18207
+    fluentd-async: "true"
+
+services:
+  grafana:
+    image: grafana/otel-lgtm:0.44.0
+    command: ["--otelcol-config=file:/etc/quranp/collector.yml"]
+    environment:
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/quranp/dashboard.json
+    volumes:
+      - ./observability/collector.yml:/etc/quranp/collector.yml:ro
+      - ./observability/dashboard.json:/etc/quranp/dashboard.json:ro
+      - ./observability/dashboards.yml:/otel-lgtm/grafana/conf/provisioning/dashboards/quranp.yaml:ro
+    ports:
+      - "127.0.0.1:18205:3000" # Grafana
+      - "127.0.0.1:18206:4318" # OpenTelemetry over HTTP, for programs run by hand
+      - "127.0.0.1:18207:8006" # the logs of the containers
+    healthcheck:
+      interval: 10s
+      retries: 6
+      start_period: 90s
+      start_interval: 2s
+
+  jobline:
+    environment: &traces
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://grafana:4318
+    depends_on: &grafana
+      grafana: { condition: service_healthy }
+    logging:
+      <<: *logs
+      options: { <<: *logs-options, tag: jobline }
+
+  backend:
+    environment: *traces
+    depends_on: *grafana
+    logging:
+      <<: *logs
+      options: { <<: *logs-options, tag: quranp-backend }
+
+  pretend-worker:
+    environment: *traces
+    depends_on: *grafana
+    logging:
+      <<: *logs
+      options: { <<: *logs-options, tag: pretend-worker }

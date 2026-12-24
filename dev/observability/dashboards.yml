@@ -1,0 +1,6 @@
+apiVersion: 1
+
+providers:
+  - name: quranp
+    type: file
+    options: { path: /etc/quranp/dashboard.json }

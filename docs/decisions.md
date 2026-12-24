@@ -2,7 +2,7 @@
 
 One line per decision, with its main reason. The full record of each (the situation, every reason, the options turned down, what it costs, what would change our mind) is in [`origin-docs/decisions/`](../origin-docs/decisions/README.md): follow the number. Where a line here and the full record differ, **this line wins**: later decisions refined some of them.
 
-**Owner** decisions are changed only by the owner. **Engineering** decisions can be changed by whoever does the engineering, with a written reason. New decisions continue from 0087 and get a line here; a full write-up in `decisions/` only when one is hard to reverse and would surprise a reader.
+**Owner** decisions are changed only by the owner. **Engineering** decisions can be changed by whoever does the engineering, with a written reason. New decisions continue from 0088 and get a line here; a full write-up in `decisions/` only when one is hard to reverse and would surprise a reader.
 
 ## Scope and way of working
 
@@ -31,6 +31,7 @@ One line per decision, with its main reason. The full record of each (the situat
 | 0084 | **The backend listens on two ports.** One serves the public API; the other, never published, takes Jobline's events and shows the metrics. The relay that brings jobs to Jobline runs in the same program (2026-12-24) | what isn't for the outside can't be reached from there by a mistake in a proxy rule. Any number of relays may run, so it needs no program of its own | engineering |
 | 0085 | **The wiring file stands above the modules** (`wiring.py`), not in `platform/` as first drawn (2026-12-24) | it builds the services, so it knows every module, and `platform/` must know none; the border check would have needed an exception | engineering |
 | 0086 | **A video has at most one confirmed file of each kind**, and a file keeps the tag storage gave its content when it was confirmed (2026-12-24) | "its separate audio is used if there is one" needs one answer. An upload link works for a day, also after the confirmation, so whoever reads the file must be able to see that the content was exchanged | engineering |
+| 0087 | **Local observability is laid over the stack by a second compose file**, `just dev-observed`, not switched on by a compose profile (2026-12-24) | with it our programs run differently: they send traces, and Docker forwards their logs. With a profile they would try that also when nobody listens, and complain | engineering |
 | [0047](../origin-docs/decisions/0047-modular-services.md) | Separate systems with clear jobs, each in the language that suits it | each can be changed, replaced or scaled alone | owner |
 | [0016](../origin-docs/decisions/0016-knowledge-points-one-way.md) | Each part knows only the parts below it: business logic knows users, the job system jobs and workers, a worker engine processes, the engine audio | each part can be tested and replaced alone | engineering |
 | [0043](../origin-docs/decisions/0043-fastapi-thin-layer.md) | Python with FastAPI for *requests* | small interface; describes itself in OpenAPI for other languages | engineering |

@@ -10,6 +10,7 @@ export UV_LOCKED := "1"
 export BUILD := `git rev-parse --short HEAD`
 
 compose := "docker compose -f dev/compose.yml"
+observed := compose + " -f dev/observability.yml"
 golangci := "go tool -modfile=tools/go.mod golangci-lint"
 
 _default:
@@ -20,21 +21,26 @@ setup:
     tools/setup.sh {{ quote(just_executable()) }}
 
 # Start everything on this machine and wait until it is ready
-dev:
+dev: (_start compose)
+
+# The same with Grafana: logs, metrics and traces of all programs, on port 18205
+dev-observed: (_start observed)
+
+_start compose:
     {{ compose }} up --detach --wait postgres storage
     {{ compose }} run --rm storage-bucket
     {{ compose }} build
-    {{ compose }} run --rm jobline-prepare
-    {{ compose }} run --rm backend-prepare
-    {{ compose }} up --detach --wait
+    {{ compose }} run --rm --no-deps jobline-prepare
+    {{ compose }} run --rm --no-deps backend-prepare
+    {{ compose }} up --detach --wait --remove-orphans
 
 # Stop it; the local data stays
 dev-down:
-    {{ compose }} down
+    {{ observed }} down
 
 # Stop it and delete the local data
 dev-reset:
-    {{ compose }} down --volumes
+    {{ observed }} down --volumes
 
 # Everything CI runs
 [parallel]
@@ -99,6 +105,7 @@ _docs:
 
 _compose:
     {{ compose }} config --quiet
+    {{ observed }} config --quiet
 
 _jobline-lint:
     cd jobline/server && {{ golangci }} run --allow-serial-runners

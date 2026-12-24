@@ -211,7 +211,9 @@ checks/                  caption replay, scoring and blind reading, moved from t
 tests/                   across systems: the whole path through the real programs with the pretend worker; kill tests across programs; the upload checks against the R2 bucket `quranp-dev` (run by hand, rarely); the real-run checks after a deployment. Unit tests stay beside each package, and Jobline keeps its own tests inside jobline/
 
 dev/
-├─ compose.yml           Postgres, SeaweedFS (authentication on), Jobline, backend, pretend worker, later the extract worker; profile `observability` adds Grafana's all-in-one container for logs, metrics and traces
+├─ compose.yml           Postgres, SeaweedFS (authentication on), Jobline, backend, pretend worker; later the extract worker
+├─ observability.yml     laid over it by `just dev-observed`: Grafana's all-in-one container, and our programs sending it their logs, metrics and traces
+├─ observability/        what the collector does with them, and the dashboard
 ├─ seaweedfs/            the S3 identities file with development keys
 └─ samples/              a few short recordings and expected results for local runs
 
@@ -255,7 +257,7 @@ tools/                   setup, border checks, code generation (the docs check i
 | local running | Docker and Docker Compose | the same images locally and on the first server |
 | audio | **ffmpeg, one exact version pinned** in every image that extracts | the extractor version is part of the audio hash: an unnoticed upgrade would make known audio look new |
 | engine | PyTorch CPU and CUDA builds as conflicting extras with their own indexes (uv supports this); the model bundle manifest | one package for both machines without mixing builds |
-| observability | OpenTelemetry SDKs (Go and Python), Prometheus, Grafana | the standards Jobline promises; optional locally |
+| observability | OpenTelemetry SDKs (Go and Python), Prometheus format; on a development machine Grafana's all-in-one container (`grafana/otel-lgtm`: collector, Prometheus, Loki, Tempo, Grafana) | the standards Jobline promises; one container instead of five, and only when asked for. What production uses is a later choice |
 | later, for the GPU side | Modal's Python SDK, profile `second` only | not needed to start |
 | later, for hosting | Cloudflare in front of the API; **Tailscale** between the CPU nodes and Jobline ([0072](decisions.md#the-processor)) | only the API faces the internet |
 
