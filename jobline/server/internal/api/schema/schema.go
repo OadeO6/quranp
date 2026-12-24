@@ -8,10 +8,12 @@ package schema
 import (
 	"bytes"
 	"embed"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"io"
+	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -87,12 +89,12 @@ func (s *Set) Check(contract Contract, name string, body []byte) error {
 	if !ok {
 		return fmt.Errorf("the contract %s has no schema %s", contract, name)
 	}
+	if err := readable(body); err != nil {
+		return &InvalidError{Problems: []string{err.Error()}}
+	}
 	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(body))
 	if err != nil {
 		return &InvalidError{Problems: []string{"the body is not JSON"}}
-	}
-	if found := unreadable(value, ""); len(found) > 0 {
-		return &InvalidError{Problems: found}
 	}
 	if err := compiled.Validate(value); err != nil {
 		if invalid, ok := errors.AsType[*jsonschema.ValidationError](err); ok {
@@ -173,34 +175,53 @@ func schemaNames(document any) ([]string, error) {
 // freeForm are the fields whose content is the project's own.
 var freeForm = []string{"input", "result"}
 
-// unreadable finds what a schema lets through and the server would then read
-// wrongly or couldn't save:
+var (
+	fieldName    = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+	hugeExponent = regexp.MustCompile(`[eE][+-]?0*[1-9][0-9]{2,}$`)
+)
+
+// readable refuses what a schema lets through and the server would then read
+// wrongly or couldn't save. The strict reader refuses broken UTF-8 and names
+// given twice. This adds:
 //
-//   - a field name with capitals: Go matches names without regard to case, so
-//     such a field would overwrite the real one after the check;
-//   - a NUL character, which Postgres can't keep in a text.
-func unreadable(value any, place string) []string {
-	var found []string
-	switch value := value.(type) {
-	case map[string]any:
-		for name, inner := range value {
-			if name != strings.ToLower(name) {
-				found = append(found, place+"/"+name+": field names have no capitals")
-			}
-			if !slices.Contains(freeForm, name) {
-				found = append(found, unreadable(inner, place+"/"+name)...)
-			}
+//   - names that aren't plain lower case: Go matches names without regard to
+//     case, so "Size" would overwrite "size" after the check;
+//   - a NUL character, which Postgres can't keep in a text;
+//   - numbers with an exponent of hundreds, which neither the check nor Go's
+//     own numbers can hold.
+func readable(body []byte) error {
+	decoder := jsontext.NewDecoder(bytes.NewReader(body))
+	for {
+		token, err := decoder.ReadToken()
+		if errors.Is(err, io.EOF) {
+			return nil
 		}
-	case []any:
-		for i, inner := range value {
-			found = append(found, unreadable(inner, place+"/"+strconv.Itoa(i))...)
+		if err != nil {
+			return fmt.Errorf("the body is not JSON as it should be: %w", err)
 		}
-	case string:
-		if strings.ContainsRune(value, 0) {
-			found = append(found, place+": holds a NUL character")
+		if token.Kind() == '0' && hugeExponent.MatchString(token.String()) {
+			return fmt.Errorf("%s: this number is beyond all measure", decoder.StackPointer())
+		}
+		if token.Kind() != '"' {
+			continue
+		}
+		text := token.String()
+		// Inside an object, names and values take turns; a name comes first.
+		if kind, count := decoder.StackIndex(decoder.StackDepth()); kind == '{' && count%2 == 1 {
+			if !fieldName.MatchString(text) {
+				return fmt.Errorf("%s: field names are lower case letters, digits and _", decoder.StackPointer())
+			}
+			if slices.Contains(freeForm, text) {
+				if err := decoder.SkipValue(); err != nil {
+					return fmt.Errorf("the body is not JSON as it should be: %w", err)
+				}
+			}
+			continue
+		}
+		if strings.ContainsRune(text, 0) {
+			return fmt.Errorf("%s: holds a NUL character", decoder.StackPointer())
 		}
 	}
-	return found
 }
 
 // problems flattens the validator's tree to its leaves, which are the causes.

@@ -7,12 +7,13 @@ import (
 	"jobline/server/internal/access"
 	"jobline/server/internal/api/worker"
 	"jobline/server/internal/jobs"
-	"jobline/server/internal/store"
 )
 
 // Asker holds an ask open until there is work or the wait is over.
 type Asker interface {
-	Ask(ctx context.Context, session store.WorkerSession, free int, wait time.Duration) []worker.GivenJob
+	Ask(ctx context.Context, slots jobs.Slots, wait time.Duration) []worker.GivenJob
+	// Leave ends the open ask of a session.
+	Leave(worker, session string)
 }
 
 // workerSide answers the calls of worker.yaml.
@@ -37,17 +38,15 @@ func (w workerSide) Hello(ctx context.Context, call worker.HelloRequestObject) (
 }
 
 func (w workerSide) Ask(ctx context.Context, call worker.AskRequestObject) (worker.AskResponseObject, error) {
-	session, missed, err := w.jobs.Asking(ctx, callerName(ctx), *call.Body)
+	session, err := w.jobs.Asking(ctx, callerName(ctx), call.Body.Session)
 	if err != nil {
 		return nil, err
 	}
-	if len(missed) == 0 {
-		missed = w.asker.Ask(ctx, *session, call.Body.Free, w.askWait)
+	given := w.asker.Ask(ctx, jobs.Slots{Session: *session, Free: call.Body.Free, Holding: call.Body.Holding}, w.askWait)
+	if given == nil {
+		given = []worker.GivenJob{}
 	}
-	if missed == nil {
-		missed = []worker.GivenJob{}
-	}
-	return worker.Ask200JSONResponse{Jobs: missed}, nil
+	return worker.Ask200JSONResponse{Jobs: given}, nil
 }
 
 func (w workerSide) Started(ctx context.Context, call worker.StartedRequestObject) (worker.StartedResponseObject, error) {
@@ -65,5 +64,10 @@ func (w workerSide) Finish(ctx context.Context, call worker.FinishRequestObject)
 }
 
 func (w workerSide) Bye(ctx context.Context, call worker.ByeRequestObject) (worker.ByeResponseObject, error) {
-	return worker.Bye204Response{}, w.jobs.Bye(ctx, callerName(ctx), *call.Body)
+	name := callerName(ctx)
+	if err := w.jobs.Bye(ctx, name, *call.Body); err != nil {
+		return nil, err
+	}
+	w.asker.Leave(name, call.Body.Session)
+	return worker.Bye204Response{}, nil
 }

@@ -7,6 +7,22 @@ info:
     repeated: an attempt is known by its job and number, and the second time changes nothing.
 
 
+    **Messages.** JSON in UTF-8, at most 1 MiB. Field names are lower case letters, digits and `_`,
+    each once in an object; texts hold no NUL character. (What a project puts into `input` and
+    `result` may name its fields as it likes.) Optional fields are left out when they have no value,
+    never sent as null. A receiver ignores fields it doesn't know.
+
+
+    **Refusals** are RFC 9457 problems with a `code`. `unavailable`, `not_active` and `internal`, any
+    other answer of 500 and above, and no answer at all mean: repeat the call. Every other code is an
+    answer, and repeating the same call won't change it.
+
+
+    **Traces.** Every call may carry a W3C `traceparent` header. A worker continues the trace that came with
+    the job, and sends its own `traceparent` with `started` and `finish`, so that one search shows a
+    request's whole way.
+
+
     An attempt belongs to its worker until it is over: finished, or declared lost because the worker
     was silent, never started it, or didn't stop when asked. Only then can the job be given out
     again. From then on `started` and `report` answer `over` for it, and `finish` is refused with
@@ -20,10 +36,11 @@ info:
     brings it back, and it can ask for work again.
 
 
-    What an attempt's end means for the job:
+    What an attempt's end means for the job; when nobody needs the job any more, the last column counts,
+    whatever else is true:
 
 
-    | the worker says | nobody asked it to stop | asked: stuck, or over its time limit | asked: nobody needs the job |
+    | the worker says | nobody asked it to stop | asked: stuck, or over its time limit | nobody needs the job |
     |---|---|---|---|
     | `done` | done | done | cancelled |
     | `failed` | tried again after a wait, or failed after the last try or without `retry` | counts as a failed try | cancelled |
@@ -101,7 +118,7 @@ paths:
       summary: I am alive, and this is how far my attempts are
       description: >-
         A sign of life for the session, to be sent every `report_every_s` seconds even without any
-        attempt, and at once with a new mark. It names every attempt the worker is running, with or
+        attempt, and soon after a new mark. Marks that don't fit in one message come with the next. It names every attempt the worker is running, with or
         without new marks: the answer is how a worker hears that it should stop one.
       requestBody:
         required: true
@@ -121,7 +138,8 @@ paths:
       operationId: finish
       summary: An attempt ended
       description: >-
-        Repeat it until it is answered. The first `finish` of an attempt counts; a later one is
+        Repeat it until it is answered. A `finish` refused as `invalid`, for example with a result that
+        is too large, leaves the attempt as it is; follow it with one that says `failed`. The first `finish` of an attempt counts; a later one is
         answered the same and changes nothing. Refused with `attempt_over` when the attempt was
         declared lost before; its result then doesn't count.
       requestBody:
@@ -138,7 +156,7 @@ paths:
       operationId: bye
       summary: I am going away
       description: >-
-        No more work for this session. Attempts it still has are lost at once, so a worker first
+        No more work for this session, and an ask it still has open is ended. Attempts it still has are lost at once, so a worker first
         finishes them, or stops them and says `finish` with `stopped`.
       requestBody:
         required: true
@@ -169,7 +187,7 @@ components:
       required: [job, attempt]
       properties:
         job: { type: string }
-        attempt: { type: integer, minimum: 1 }
+        attempt: { type: integer, minimum: 1, maximum: 2147483647 }
 
     Verdict:
       type: string
@@ -183,7 +201,7 @@ components:
       required: [job, attempt, verdict]
       properties:
         job: { type: string }
-        attempt: { type: integer, minimum: 1 }
+        attempt: { type: integer, minimum: 1, maximum: 2147483647 }
         verdict: { $ref: '#/components/schemas/Verdict' }
 
     Hello:
@@ -197,8 +215,16 @@ components:
           items: { type: string }
           description: What it serves.
         slots: { type: integer, minimum: 1, maximum: 1000, description: How many jobs it runs at once. }
-        max_size: { type: number, format: double, minimum: 0, description: The largest job it takes. }
-        build: { type: string, minLength: 1, maxLength: 200, description: The build it runs. }
+        max_size:
+          type: number
+          format: double
+          minimum: 0
+          description: 'The largest job it takes, in placed pools. Direct pools don''t look at sizes.'
+        build:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: 'The build it runs. A placed pool may want one build only.'
 
     Welcome:
       type: object
@@ -233,11 +259,17 @@ components:
       required: [job, attempt, kind, pool, input]
       properties:
         job: { type: string }
-        attempt: { type: integer, minimum: 1 }
+        attempt: { type: integer, minimum: 1, maximum: 2147483647 }
         kind: { type: string }
         pool: { type: string }
         input: { type: object, additionalProperties: true, x-go-type: json.RawMessage }
-        time_limit_s: { type: number, format: double, exclusiveMinimum: 0, description: Counted from the start. }
+        time_limit_s:
+          type: number
+          format: double
+          exclusiveMinimum: 0
+          description: >-
+            How long it may run, counted from the start. Jobline keeps the time and asks the worker to
+            stop. A worker that gives up by itself for lack of time says `failed`.
         traceparent: { type: string, description: The trace of whoever asked for the job. }
 
     Started:
@@ -246,7 +278,7 @@ components:
       properties:
         session: { $ref: '#/components/schemas/Session' }
         job: { type: string }
-        attempt: { type: integer, minimum: 1 }
+        attempt: { type: integer, minimum: 1, maximum: 2147483647 }
 
     Report:
       type: object
@@ -264,7 +296,7 @@ components:
       required: [job, attempt, marks]
       properties:
         job: { type: string }
-        attempt: { type: integer, minimum: 1 }
+        attempt: { type: integer, minimum: 1, maximum: 2147483647 }
         marks:
           type: array
           items: { $ref: '#/components/schemas/Mark' }
@@ -277,6 +309,7 @@ components:
         number:
           type: integer
           minimum: 1
+          maximum: 2147483647
           description: Counts the marks of this attempt; one that arrives twice is stored once.
         doing: { type: string, minLength: 1, maxLength: 100 }
         done: { type: number, format: double, minimum: 0 }
@@ -299,12 +332,13 @@ components:
       properties:
         session: { $ref: '#/components/schemas/Session' }
         job: { type: string }
-        attempt: { type: integer, minimum: 1 }
+        attempt: { type: integer, minimum: 1, maximum: 2147483647 }
         outcome:
           type: string
           enum: [done, failed, stopped]
           description: >-
-            `stopped`: ended early, because the worker was asked to stop it or is going away.
+            `stopped`: ended early or never begun, because the worker was asked to stop it, is going
+            away, or has no slot for it. Not for an attempt that failed or took too long.
         result:
           type: object
           additionalProperties: true

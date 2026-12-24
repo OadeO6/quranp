@@ -28,7 +28,7 @@ class Problem(BaseModel):
 
 class ProblemCode(StrEnum):
     """
-    The codes in use.
+    The codes in use. An answer: `invalid` (the message or what it asks for is wrong), `unauthorized` (the key is unknown, withdrawn or for the other side), `job_not_found`, `attempt_over` (the attempt was declared lost), `session_over` (say `hello` with a new session). Try again: `not_active` (this copy is a spare), `unavailable` (the database can't be asked now), `internal` (a fault in Jobline).
     """
 
     INVALID = "invalid"
@@ -68,7 +68,7 @@ class Progress(BaseModel):
 
 class AttemptRef(BaseModel):
     job: str
-    attempt: Annotated[int, Field(ge=1)]
+    attempt: Annotated[int, Field(ge=1, le=2147483647)]
 
 
 class Verdict(StrEnum):
@@ -83,7 +83,7 @@ class Verdict(StrEnum):
 
 class AttemptVerdict(BaseModel):
     job: str
-    attempt: Annotated[int, Field(ge=1)]
+    attempt: Annotated[int, Field(ge=1, le=2147483647)]
     verdict: Verdict
 
 
@@ -102,11 +102,11 @@ class Hello(BaseModel):
     """
     max_size: Annotated[float | None, Field(ge=0.0)] = None
     """
-    The largest job it takes.
+    The largest job it takes, in placed pools. Direct pools don't look at sizes.
     """
     build: Annotated[str | None, Field(max_length=200, min_length=1)] = None
     """
-    The build it runs.
+    The build it runs. A placed pool may want one build only.
     """
 
 
@@ -132,13 +132,13 @@ class Ask(BaseModel):
 
 class GivenJob(BaseModel):
     job: str
-    attempt: Annotated[int, Field(ge=1)]
+    attempt: Annotated[int, Field(ge=1, le=2147483647)]
     kind: str
     pool: str
     input: dict[str, Any]
     time_limit_s: Annotated[float | None, Field(gt=0.0)] = None
     """
-    Counted from the start.
+    How long it may run, counted from the start. Jobline keeps the time and asks the worker to stop. A worker that gives up by itself for lack of time says `failed`.
     """
     traceparent: str | None = None
     """
@@ -152,11 +152,11 @@ class Started(BaseModel):
     A random string the program makes each time it starts, so a restarted worker is never mistaken for the one before it.
     """
     job: str
-    attempt: Annotated[int, Field(ge=1)]
+    attempt: Annotated[int, Field(ge=1, le=2147483647)]
 
 
 class Mark(BaseModel):
-    number: Annotated[int, Field(ge=1)]
+    number: Annotated[int, Field(ge=1, le=2147483647)]
     """
     Counts the marks of this attempt; one that arrives twice is stored once.
     """
@@ -175,7 +175,7 @@ class Verdicts(BaseModel):
 
 class Outcome(StrEnum):
     """
-    `stopped`: ended early, because the worker was asked to stop it or is going away.
+    `stopped`: ended early or never begun, because the worker was asked to stop it, is going away, or has no slot for it. Not for an attempt that failed or took too long.
     """
 
     DONE = "done"
@@ -189,10 +189,10 @@ class Finish(BaseModel):
     A random string the program makes each time it starts, so a restarted worker is never mistaken for the one before it.
     """
     job: str
-    attempt: Annotated[int, Field(ge=1)]
+    attempt: Annotated[int, Field(ge=1, le=2147483647)]
     outcome: Outcome
     """
-    `stopped`: ended early, because the worker was asked to stop it or is going away.
+    `stopped`: ended early or never begun, because the worker was asked to stop it, is going away, or has no slot for it. Not for an attempt that failed or took too long.
     """
     result: dict[str, Any] | None = None
     """
@@ -218,7 +218,7 @@ class Given(BaseModel):
 
 class AttemptReport(BaseModel):
     job: str
-    attempt: Annotated[int, Field(ge=1)]
+    attempt: Annotated[int, Field(ge=1, le=2147483647)]
     marks: list[Mark]
     """
     New marks, oldest first; also those of an earlier report that wasn't answered.

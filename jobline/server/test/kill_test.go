@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -66,6 +68,100 @@ func control(t *testing.T, container *postgres.PostgresContainer) (stop, start f
 				t.Fatal(err)
 			}
 		}
+}
+
+// silencer stands between Jobline and Postgres. Told to be silent, it passes
+// nothing on any more and closes nothing: so does a machine that vanished.
+type silencer struct {
+	address string
+	silent  atomic.Bool
+}
+
+func newSilencer(t *testing.T, target string) *silencer {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	s := &silencer{address: listener.Addr().String()}
+	pass := func(to, from net.Conn) {
+		buffer := make([]byte, 32<<10)
+		for {
+			n, err := from.Read(buffer)
+			for s.silent.Load() {
+				if t.Context().Err() != nil {
+					return
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			if err != nil {
+				to.Close()
+				return
+			}
+			if _, err := to.Write(buffer[:n]); err != nil {
+				return
+			}
+		}
+	}
+	go func() {
+		for {
+			from, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			to, err := net.Dial("tcp", target)
+			if err != nil {
+				from.Close()
+				continue
+			}
+			go pass(to, from)
+			go pass(from, to)
+		}
+	}()
+	return s
+}
+
+func TestADatabaseThatFallsSilentHoldsNobodyUp(t *testing.T) {
+	s := newSiteOnSharedPostgres(t)
+	database, err := url.Parse(s.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	between := newSilencer(t, database.Host)
+	database.Host = between.address
+	// Settings of the pool belong into the address, and mustn't confuse anybody.
+	query := database.Query()
+	query.Set("pool_max_conns", "3")
+	database.RawQuery = query.Encode()
+	s.database = database.String()
+
+	p := s.serve(freeAddress(t))
+	eventually(t, 10*time.Second, "ready", p.ready)
+	enqueue(t, p.address, "echo", "before")
+
+	between.silent.Store(true)
+	began := time.Now()
+	var calls sync.WaitGroup
+	for i := range 6 {
+		calls.Go(func() {
+			message := client.NewJob{Kind: "echo", Key: strconv.Itoa(i), Holder: "h", Input: json.RawMessage(`{}`)}
+			if status, err := post(t.Context(), p.address, "/v1/jobs", clientKey, message, nil); status != http.StatusServiceUnavailable {
+				t.Errorf("a call was answered %d, %v", status, err)
+			}
+		})
+	}
+	eventually(t, 5*time.Second, "readyz says no", func() bool {
+		status, body := p.get("/readyz", clientKey)
+		return status == http.StatusServiceUnavailable && strings.Contains(body, `"database":{"ok":false`)
+	})
+	calls.Wait()
+	if took := time.Since(began); took > 15*time.Second {
+		t.Errorf("the last call was held up for %s", took)
+	}
+	if took := p.stop(); took > 15*time.Second {
+		t.Errorf("stopping took %s", took)
+	}
 }
 
 func TestTheSpareTakesOverAndRunningJobsGoOn(t *testing.T) {
@@ -152,14 +248,24 @@ type chaosWorker struct {
 	ledger  *ledger
 	deaths  *atomic.Int32
 	silent  *atomic.Int32
+	repeats *atomic.Int32
 }
 
+// call makes a call until it is answered. Now and then the answer gets lost, so
+// that the call is made once more.
 func (w *chaosWorker) call(ctx context.Context, path string, message, into any) error {
+	if rand.IntN(12) == 0 {
+		w.repeats.Add(1)
+		if err := insist(ctx, w.address, "/v1/worker/"+path, workerKey, message, nil); ctx.Err() != nil {
+			return err
+		}
+	}
 	return insist(ctx, w.address, "/v1/worker/"+path, workerKey, message, into)
 }
 
-// live is one life of the worker: a session, until it dies or ctx ends.
-func (w *chaosWorker) live(ctx context.Context) {
+// live is one life of the worker: a session, until it dies or asks is over. Every
+// call it has begun by then still gets its answer.
+func (w *chaosWorker) live(ctx, asks context.Context) {
 	session := fmt.Sprintf("session-%016x", rand.Uint64())
 	if w.call(ctx, "hello", worker.Hello{Session: session, Pools: []string{w.pool}, Slots: 1}, nil) != nil {
 		return
@@ -181,9 +287,9 @@ func (w *chaosWorker) live(ctx context.Context) {
 		}
 	}()
 
-	for ctx.Err() == nil {
+	for asks.Err() == nil {
 		var given worker.Given
-		if w.call(ctx, "ask", worker.Ask{Session: session, Free: 1, Holding: []worker.AttemptRef{}}, &given) != nil {
+		if w.call(asks, "ask", worker.Ask{Session: session, Free: 1, Holding: []worker.AttemptRef{}}, &given) != nil {
 			return
 		}
 		for _, job := range given.Jobs {
@@ -216,9 +322,10 @@ func (w *chaosWorker) live(ctx context.Context) {
 	}
 }
 
-// Two copies of the server are killed at random, again and again, while jobs are
-// asked for, run by unreliable workers, and told about. At the end every job is
-// done exactly once, and the project knows it.
+// Two copies of the server are killed at random, again and again, or lose the
+// lock while they go on working, while jobs are asked for, run by unreliable
+// workers, and told about. At the end every job is done exactly once, and the
+// project knows it.
 func TestKillingAtRandomLosesNothingAndRunsNothingTwice(t *testing.T) {
 	s := newSiteOnSharedPostgres(t)
 	addresses := []string{freeAddress(t), freeAddress(t)}
@@ -229,7 +336,17 @@ func TestKillingAtRandomLosesNothingAndRunsNothingTwice(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 
-	var kills atomic.Int32
+	db := storetest.Open(t, s.database)
+	var kills, cuts atomic.Int32
+	// The active copy loses the lock but not its life. Until it notices, it and the
+	// spare are both at work.
+	cutLock := func() {
+		tag, err := db.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+			WHERE application_name = 'jobline-leader' AND datname = current_database()`)
+		if err == nil && tag.RowsAffected() > 0 {
+			cuts.Add(1)
+		}
+	}
 	chaos, calm := context.WithCancel(ctx)
 	defer calm()
 	var servers sync.WaitGroup
@@ -237,8 +354,15 @@ func TestKillingAtRandomLosesNothingAndRunsNothingTwice(t *testing.T) {
 		servers.Go(func() {
 			for chaos.Err() == nil {
 				p := s.serve(at)
+				life := 500*time.Millisecond + rand.N(2*time.Second)
+				if rand.IntN(3) == 0 {
+					life = 5 * time.Second // long enough to find workers silent
+				}
+				if rand.IntN(3) == 0 {
+					time.AfterFunc(life/2, cutLock)
+				}
 				select {
-				case <-time.After(500*time.Millisecond + rand.N(2*time.Second)):
+				case <-time.After(life):
 					kills.Add(1)
 				case <-chaos.Done():
 				}
@@ -267,14 +391,15 @@ func TestKillingAtRandomLosesNothingAndRunsNothingTwice(t *testing.T) {
 		})
 	}
 	book := &ledger{accepted: make(map[string][]int), began: make(map[string]int)}
-	var deaths, silent atomic.Int32
+	var deaths, silent, repeats atomic.Int32
+	asks, stopAsking := context.WithCancel(ctx)
+	defer stopAsking()
 	var working sync.WaitGroup
-	working.Go(func() { asking.Wait() })
 	for i := range 10 {
-		w := &chaosWorker{address: address, pool: []string{"echo", "slow"}[i%2], ledger: book, deaths: &deaths, silent: &silent}
+		w := &chaosWorker{address: address, pool: []string{"echo", "slow"}[i%2], ledger: book, deaths: &deaths, silent: &silent, repeats: &repeats}
 		working.Go(func() {
-			for ctx.Err() == nil {
-				w.live(ctx)
+			for asks.Err() == nil {
+				w.live(ctx, asks)
 			}
 		})
 	}
@@ -297,7 +422,7 @@ func TestKillingAtRandomLosesNothingAndRunsNothingTwice(t *testing.T) {
 		})
 		return true
 	})
-	cancel()
+	stopAsking()
 	working.Wait()
 	if total != callers*each {
 		t.Fatalf("%d of %d jobs were asked for", total, callers*each)
@@ -313,9 +438,9 @@ func TestKillingAtRandomLosesNothingAndRunsNothingTwice(t *testing.T) {
 			t.Errorf("the work of %s began %d times", attempt, times)
 		}
 	}
-	t.Logf("%d jobs in %d attempts; %d kills of a server, %d deaths and %d long silences of workers, %d late ends refused, %d repeated events",
-		total, attempts, kills.Load(), deaths.Load(), silent.Load(), book.refused, s.project.repeats)
-	if kills.Load() < 5 || deaths.Load() == 0 || silent.Load() == 0 || attempts == total {
+	t.Logf("%d jobs in %d attempts; %d kills of a server and %d cut locks; %d deaths and %d long silences of workers; %d calls and %d events repeated; %d late ends refused",
+		total, attempts, kills.Load(), cuts.Load(), deaths.Load(), silent.Load(), repeats.Load(), s.project.repeats, book.refused)
+	if kills.Load() < 5 || cuts.Load() == 0 || deaths.Load() == 0 || silent.Load() == 0 || repeats.Load() < 10 || attempts == total {
 		t.Error("too little went wrong for this test to prove anything")
 	}
 }

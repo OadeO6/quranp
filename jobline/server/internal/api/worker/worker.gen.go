@@ -108,7 +108,7 @@ type Finish struct {
 	Failure *externalRef0.Failure `json:"failure,omitempty"`
 	Job     string                `json:"job"`
 
-	// Outcome `stopped`: ended early, because the worker was asked to stop it or is going away.
+	// Outcome `stopped`: ended early or never begun, because the worker was asked to stop it, is going away, or has no slot for it. Not for an attempt that failed or took too long.
 	Outcome FinishOutcome `json:"outcome"`
 
 	// Result With `done`; at most 64 KiB. Anything large is stored first and named here.
@@ -121,7 +121,7 @@ type Finish struct {
 	Session Session `json:"session"`
 }
 
-// FinishOutcome `stopped`: ended early, because the worker was asked to stop it or is going away.
+// FinishOutcome `stopped`: ended early or never begun, because the worker was asked to stop it, is going away, or has no slot for it. Not for an attempt that failed or took too long.
 type FinishOutcome string
 
 // Given defines model for Given.
@@ -137,7 +137,7 @@ type GivenJob struct {
 	Kind    string          `json:"kind"`
 	Pool    string          `json:"pool"`
 
-	// TimeLimitS Counted from the start.
+	// TimeLimitS How long it may run, counted from the start. Jobline keeps the time and asks the worker to stop. A worker that gives up by itself for lack of time says `failed`.
 	TimeLimitS *float64 `json:"time_limit_s,omitempty"`
 
 	// Traceparent The trace of whoever asked for the job.
@@ -146,10 +146,10 @@ type GivenJob struct {
 
 // Hello defines model for Hello.
 type Hello struct {
-	// Build The build it runs.
+	// Build The build it runs. A placed pool may want one build only.
 	Build *string `json:"build,omitempty"`
 
-	// MaxSize The largest job it takes.
+	// MaxSize The largest job it takes, in placed pools. Direct pools don't look at sizes.
 	MaxSize *float64 `json:"max_size,omitempty"`
 
 	// Pools What it serves.

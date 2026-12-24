@@ -3,10 +3,25 @@ info:
   title: Jobline, the clients' side
   version: 0.1.0
   description: >-
-    What a project's services ask of Jobline. Every call may be repeated: the second time changes
-    nothing. Optional fields are left out when they have no value, never sent as null. A receiver
-    ignores fields it doesn't know. Text holds no NUL character. Every call may carry a W3C `traceparent` header; the one sent
-    with an enqueue stays with the job.
+    What a project's services ask of Jobline. Every call may be repeated: the second time does nothing
+    that the first one did. (Putting back many failed jobs goes on where the call before ended.)
+
+
+    **Messages.** JSON in UTF-8, at most 1 MiB. Field names are lower case letters, digits and `_`,
+    each once in an object; texts hold no NUL character. (What a project puts into `input` and
+    `result` may name its fields as it likes.) Optional fields are left out when they have no value,
+    never sent as null. A receiver ignores fields it doesn't know.
+
+
+    **Refusals** are RFC 9457 problems with a `code`. `unavailable`, `not_active` and `internal`, any
+    other answer of 500 and above, and no answer at all mean: repeat the call. Every other code is an
+    answer, and repeating the same call won't change it.
+
+
+    **Traces.** Every call may carry a W3C `traceparent` header. The one sent with the call that makes a job
+    stays with the job: all its attempts belong to that trace, and so do its events. A holder that
+    joins later hears where the job stands in its own trace, and of everything after that in the
+    trace of whoever asked first.
 security:
   - key: []
 paths:
@@ -76,7 +91,7 @@ paths:
       description: >-
         When the last holder lets go, a waiting job is cancelled, and a worker that has the job is
         asked to stop it. Whatever that worker then says, the job is cancelled, unless a new holder
-        came in the meantime.
+        came in the meantime. Letting go of a finished job only takes the holder off it.
       requestBody:
         required: true
         content:
@@ -99,7 +114,7 @@ paths:
       description: >-
         Its tries start again, and an expiry it had no longer counts. A job that isn't failed, or
         failed after `failed_until`, is returned as it is. If another job with the same kind and key
-        is active, the failed one stays failed.
+        is active, or nobody holds this one any more, it stays failed.
       requestBody:
         required: true
         content:
@@ -249,7 +264,9 @@ components:
         holders:
           type: array
           items: { type: string }
-          description: Who needs it now; without those who let go.
+          description: >-
+            Who needs it, without those who let go. For a finished job, who needed it at its end; those
+            who asked for its result later aren't listed.
         input: { type: object, additionalProperties: true, x-go-type: json.RawMessage }
         fairness_key: { type: string }
         size: { type: number, format: double }
@@ -339,8 +356,8 @@ components:
           type: array
           items: { type: string }
           description: >-
-            Still failed, because another job with the same kind and key is active or the kind may not
-            run in the pool asked for.
+            Still failed, because another job with the same kind and key is active, nobody holds it any
+            more, or the kind may not run in the pool asked for.
         next: { type: string, description: Absent when all were seen. }
 
     FailedPage:

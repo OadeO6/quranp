@@ -80,11 +80,10 @@ func start(job *store.JobActive, now time.Time) {
 
 // askToStop asks the worker to end the job. The attempt stays its own until it
 // has stopped, or the time to stop is over; only then can the job go on. A
-// worker that was asked before gets no more time.
+// worker that was asked before gets no more time, and the first reason stays.
 func askToStop(job *store.JobActive, reason store.StopReason, now time.Time) {
-	job.StopReason = &reason
-	if job.StopAskedAt == nil {
-		job.StopAskedAt = &now
+	if job.StopReason == nil {
+		job.StopReason, job.StopAskedAt = &reason, &now
 	}
 }
 
@@ -97,9 +96,10 @@ func wantAgain(job *store.JobActive) {
 }
 
 // end closes the current attempt and decides what becomes of the job. The table
-// it follows is in the workers' contract.
-func end(job *store.JobActive, rules config.Kind, ending Ending, now time.Time) Outcome {
-	outcome := judge(job, rules, ending)
+// it follows is in the workers' contract. needed says whether anybody still
+// needs the job.
+func end(job *store.JobActive, rules config.Kind, ending Ending, needed bool, now time.Time) Outcome {
+	outcome := judge(job, rules, ending, needed)
 	if ending.How == Lost {
 		outcome.Attempt = store.AttemptLost
 	}
@@ -118,10 +118,10 @@ func end(job *store.JobActive, rules config.Kind, ending Ending, now time.Time) 
 	return outcome
 }
 
-func judge(job *store.JobActive, rules config.Kind, ending Ending) Outcome {
+func judge(job *store.JobActive, rules config.Kind, ending Ending, needed bool) Outcome {
 	failure := ending.Failure
 	switch {
-	case job.StopReason != nil && *job.StopReason == store.StopReleased:
+	case !needed:
 		// Whatever the worker brought, nobody is waiting for it.
 		return Outcome{Attempt: store.AttemptCancelled, Job: store.Cancelled, Failure: &Failure{Reason: ReasonReleased}}
 	case ending.How == Finished:
@@ -174,15 +174,15 @@ const (
 
 // overdue says which time limit of a job has passed, if any.
 //
-// The limits on a worker's silence count from activeSince at the earliest: while
-// no server was active, a worker couldn't be heard, and that isn't its fault.
-func overdue(job *store.JobActive, rules config.Kind, now, activeSince time.Time) Overdue {
+// The limits on a worker's silence count from hearing at the earliest, since when
+// workers can be heard: before that, their silence isn't their fault.
+func overdue(job *store.JobActive, rules config.Kind, now, hearing time.Time) Overdue {
 	limits := rules.Limits
 	passed := func(since *time.Time, limit config.Duration) bool {
 		return since != nil && !now.Before(since.Add(limit.Std()))
 	}
 	silent := func(since *time.Time, limit config.Duration) bool {
-		return passed(since, limit) && passed(&activeSince, limit)
+		return passed(since, limit) && passed(&hearing, limit)
 	}
 	switch {
 	case job.State == store.Waiting:

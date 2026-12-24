@@ -25,6 +25,11 @@ import (
 //go:embed migrations/*.sql
 var migrations embed.FS
 
+// CallTimeout is the longest a call may work with the database. It is above what
+// Postgres allows a statement, so it only counts when Postgres can't be heard:
+// a connection that died without a word would otherwise hold the call for ever.
+const CallTimeout = 12 * time.Second
+
 // PartitionsAhead is how many months of partitions exist beyond the present
 // one, so that a server that can't create one has weeks to say so.
 const PartitionsAhead = 2
@@ -43,6 +48,7 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	parameters["lock_timeout"] = "5s"
 	parameters["idle_in_transaction_session_timeout"] = "10s"
 	settings.ConnConfig.ConnectTimeout = 5 * time.Second
+	settings.PingTimeout = 2 * time.Second
 	settings.AfterConnect = func(_ context.Context, conn *pgx.Conn) error {
 		conn.TypeMap().RegisterType(&pgtype.Type{
 			Name: "timestamptz", OID: pgtype.TimestamptzOID,
@@ -110,7 +116,7 @@ func EnsurePartitions(ctx context.Context, pool *pgxpool.Pool, now time.Time) er
 	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
 	for range PartitionsAhead + 1 {
 		next := month.AddDate(0, 1, 0)
-		for _, table := range []string{"job_history", "job_event"} {
+		for _, table := range []string{"job_history", "job_history_holder", "job_event"} {
 			statement := fmt.Sprintf(
 				"CREATE TABLE IF NOT EXISTS %s PARTITION OF %s FOR VALUES FROM ('%s') TO ('%s')",
 				table+month.Format("_2006_01"), table, month.Format(time.RFC3339), next.Format(time.RFC3339),
@@ -139,9 +145,16 @@ func Unavailable(err error) bool {
 
 // InTx runs do in one transaction: all of it is saved, or nothing.
 func InTx(ctx context.Context, pool *pgxpool.Pool, do func(*Queries) error) error {
-	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return do(New(tx)) })
-	if err != nil {
-		return fmt.Errorf("transaction: %w", err)
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return do(New(tx)) }) //nolint:wrapcheck // do's own error, or pgx's about the transaction
+}
+
+// Close closes the pool, but doesn't wait for ever for a connection that is
+// still in use.
+func Close(pool *pgxpool.Pool) {
+	closed := make(chan struct{})
+	go func() { defer close(closed); pool.Close() }()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
 	}
-	return nil
 }

@@ -126,7 +126,7 @@ type Job struct {
 	Failure     *externalRef0.Failure `json:"failure,omitempty"`
 	FairnessKey *string               `json:"fairness_key,omitempty"`
 
-	// Holders Who needs it now; without those who let go.
+	// Holders Who needs it, without those who let go. For a finished job, who needed it at its end; those who asked for its result later aren't listed.
 	Holders []string        `json:"holders"`
 	Id      string          `json:"id"`
 	Input   json.RawMessage `json:"input"`
@@ -262,7 +262,7 @@ type Reran struct {
 	// Jobs Put back in their queue.
 	Jobs []string `json:"jobs"`
 
-	// Left Still failed, because another job with the same kind and key is active or the kind may not run in the pool asked for.
+	// Left Still failed, because another job with the same kind and key is active, nobody holds it any more, or the kind may not run in the pool asked for.
 	Left []string `json:"left"`
 
 	// Next Absent when all were seen.

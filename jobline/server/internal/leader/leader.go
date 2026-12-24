@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
@@ -47,10 +48,13 @@ type Term func(ctx context.Context, ready func()) error
 
 // New returns a Leader that will use its own connection to a database.
 func New(url string, log *slog.Logger) (*Leader, error) {
-	settings, err := pgx.ParseConfig(url)
+	// The address may also hold settings of the pool, which only the pool's own
+	// reader takes out.
+	pool, err := pgxpool.ParseConfig(url)
 	if err != nil {
 		return nil, fmt.Errorf("read the database address: %w", err)
 	}
+	settings := pool.ConnConfig
 	settings.ConnectTimeout = checkTimeout
 	settings.RuntimeParams["application_name"] = "jobline-leader"
 	// If this machine vanishes without a word, Postgres notices within about 15

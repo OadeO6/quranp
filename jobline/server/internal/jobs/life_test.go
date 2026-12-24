@@ -51,7 +51,7 @@ func lost() Ending { return Ending{How: Lost, Failure: Failure{Reason: ReasonLos
 func TestAFailedTryWaitsLongerEachTimeUntilTheLast(t *testing.T) {
 	job := running()
 	for _, want := range []time.Duration{10 * time.Second, time.Minute} {
-		outcome := end(job, rules(), broke(true), noon)
+		outcome := end(job, rules(), broke(true), true, noon)
 		if outcome.Job != store.Waiting || outcome.Attempt != store.AttemptFailed || outcome.Failure.Reason != "bad" {
 			t.Fatalf("got %+v", outcome)
 		}
@@ -61,20 +61,20 @@ func TestAFailedTryWaitsLongerEachTimeUntilTheLast(t *testing.T) {
 		give(job, 7, noon)
 		start(job, noon)
 	}
-	if outcome := end(job, rules(), broke(true), noon); outcome.Job != store.Failed {
+	if outcome := end(job, rules(), broke(true), true, noon); outcome.Job != store.Failed {
 		t.Errorf("after the last try the job is %s", outcome.Job)
 	}
 }
 
 func TestAWorkerCanSayThatAnotherTryIsPointless(t *testing.T) {
-	if outcome := end(running(), rules(), broke(false), noon); outcome.Job != store.Failed {
+	if outcome := end(running(), rules(), broke(false), true, noon); outcome.Job != store.Failed {
 		t.Errorf("the job is %s", outcome.Job)
 	}
 }
 
 func TestTheFirstLostAttemptIsFreeAndGoesBackAtOnce(t *testing.T) {
 	job := running()
-	outcome := end(job, rules(), lost(), noon)
+	outcome := end(job, rules(), lost(), true, noon)
 	if outcome.Job != store.Waiting || outcome.Attempt != store.AttemptLost {
 		t.Fatalf("got %+v", outcome)
 	}
@@ -83,12 +83,12 @@ func TestTheFirstLostAttemptIsFreeAndGoesBackAtOnce(t *testing.T) {
 	}
 	for range 2 {
 		give(job, 7, noon)
-		if outcome = end(job, rules(), lost(), noon); outcome.Job != store.Waiting {
+		if outcome = end(job, rules(), lost(), true, noon); outcome.Job != store.Waiting {
 			t.Fatalf("got %+v", outcome)
 		}
 	}
 	give(job, 7, noon)
-	if outcome = end(job, rules(), lost(), noon); outcome.Job != store.Failed {
+	if outcome = end(job, rules(), lost(), true, noon); outcome.Job != store.Failed {
 		t.Errorf("a job that keeps losing its workers must end, but is %s", outcome.Job)
 	}
 }
@@ -97,7 +97,7 @@ func TestAJobGoesBackToTheQueueWithNothingLeftOfItsAttempt(t *testing.T) {
 	job := running()
 	job.LastMarkAt, job.LastMarkNumber, job.Progress = &noon, 4, []byte(`{}`)
 	askToStop(job, store.StopStuck, noon)
-	end(job, rules(), Ending{How: Stopped}, noon)
+	end(job, rules(), Ending{How: Stopped}, true, noon)
 	if job.SessionID != nil || job.GivenAt != nil || job.StartedAt != nil || job.LastMarkAt != nil ||
 		job.LastMarkNumber != 0 || job.Progress != nil || job.StopReason != nil || job.StopAskedAt != nil {
 		t.Errorf("something was left: %+v", job)
@@ -145,7 +145,8 @@ func TestWhatAnAttemptsEndMeans(t *testing.T) {
 			if test.asked != nil {
 				askToStop(job, *test.asked, noon)
 			}
-			outcome := end(job, rules(), test.ending, noon)
+			needed := test.asked == nil || *test.asked != released
+			outcome := end(job, rules(), test.ending, needed, noon)
 			if outcome.Attempt != test.attempt || outcome.Job != test.job {
 				t.Errorf("attempt %s, job %s; want %s, %s", outcome.Attempt, outcome.Job, test.attempt, test.job)
 			}
@@ -173,7 +174,7 @@ func TestAJobWantedAgainGoesOnAsIfNothingHappened(t *testing.T) {
 	job := running()
 	askToStop(job, store.StopReleased, noon)
 	wantAgain(job)
-	if outcome := end(job, rules(), Ending{How: Stopped}, noon); outcome.Job != store.Waiting || job.Tries != 0 {
+	if outcome := end(job, rules(), Ending{How: Stopped}, true, noon); outcome.Job != store.Waiting || job.Tries != 0 {
 		t.Errorf("a worker that had stopped already: %+v with %d tries", outcome, job.Tries)
 	}
 	stuck := running()
@@ -184,12 +185,18 @@ func TestAJobWantedAgainGoesOnAsIfNothingHappened(t *testing.T) {
 	}
 }
 
-func TestAskingAgainGivesNoMoreTime(t *testing.T) {
+func TestTheFirstReasonToStopStays(t *testing.T) {
 	job := running()
-	askToStop(job, store.StopStuck, noon)
+	askToStop(job, store.StopTimeLimit, noon)
 	askToStop(job, store.StopReleased, after(time.Hour))
-	if !job.StopAskedAt.Equal(noon) || *job.StopReason != store.StopReleased {
-		t.Errorf("got %s at %s", *job.StopReason, job.StopAskedAt)
+	if !job.StopAskedAt.Equal(noon) || *job.StopReason != store.StopTimeLimit {
+		t.Fatalf("got %s at %s", *job.StopReason, job.StopAskedAt)
+	}
+	// Released and wanted again, it is still over its time.
+	wantAgain(job)
+	outcome := end(job, rules(), Ending{How: Stopped}, true, noon)
+	if outcome.Attempt != store.AttemptStuck || job.Tries != 1 {
+		t.Errorf("got %+v after %d tries", outcome, job.Tries)
 	}
 }
 

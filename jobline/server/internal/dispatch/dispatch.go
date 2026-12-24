@@ -13,39 +13,48 @@ import (
 
 	"jobline/server/internal/api/worker"
 	"jobline/server/internal/jobs"
-	"jobline/server/internal/store"
 )
 
 // lookEvery is how often waiting asks are looked at without being woken: for
 // jobs whose next try has come, and in case a signal was lost.
 const lookEvery = time.Second
 
-// HandOut gives jobs of a pool to the sessions that ask for them.
-type HandOut func(ctx context.Context, pool string, asking []jobs.Slots) (jobs.Handout, error)
+// Source is where the jobs come from.
+type Source interface {
+	// Missed returns what was given to these sessions but never reached them.
+	Missed(ctx context.Context, asking []jobs.Slots) (jobs.Handout, error)
+	// HandOut gives jobs of a pool to the sessions that ask for them.
+	HandOut(ctx context.Context, pool string, asking []jobs.Slots) (jobs.Handout, error)
+}
 
 // Dispatcher answers asks.
 type Dispatcher struct {
-	handOut HandOut
-	took    func(pool string, d time.Duration)
-	log     *slog.Logger
-	wake    chan struct{}
+	took func(pool string, d time.Duration)
+	log  *slog.Logger
+	wake chan struct{}
 
 	// mu is held for a whole round, so an ask is either in the round or not.
 	mu     sync.Mutex
 	asks   []*ask // in the order they came
-	closed bool
+	rounds int
+	// paused says that this copy isn't active, closed that the server stops. In
+	// both cases an ask is answered at once, so that the worker asks elsewhere.
+	paused, closed bool
 }
 
 type ask struct {
-	session store.WorkerSession
-	free    int
-	jobs    []worker.GivenJob
+	jobs.Slots
+
+	// checked says that answers this session missed were looked for. After that,
+	// jobs are only given to it through this ask.
+	checked bool
+	given   []worker.GivenJob
 	answer  chan []worker.GivenJob
 }
 
 // New returns a Dispatcher. took is told how long each look for work took.
-func New(handOut HandOut, took func(pool string, d time.Duration), log *slog.Logger) *Dispatcher {
-	return &Dispatcher{handOut: handOut, took: took, log: log, wake: make(chan struct{}, 1)}
+func New(took func(pool string, d time.Duration), log *slog.Logger) *Dispatcher {
+	return &Dispatcher{took: took, log: log, wake: make(chan struct{}, 1)}
 }
 
 // JobsWaiting wakes the dispatcher. It never waits.
@@ -59,8 +68,8 @@ func (d *Dispatcher) JobsWaiting(string) {
 // Ask waits for work for a session's free slots, at most for a time. The answer
 // is empty when there was none, when the session asked again, or when the server
 // stops.
-func (d *Dispatcher) Ask(ctx context.Context, session store.WorkerSession, free int, wait time.Duration) []worker.GivenJob {
-	mine := &ask{session: session, free: free, answer: make(chan []worker.GivenJob, 1)}
+func (d *Dispatcher) Ask(ctx context.Context, slots jobs.Slots, wait time.Duration) []worker.GivenJob {
+	mine := &ask{Slots: slots, answer: make(chan []worker.GivenJob, 1)}
 	if !d.add(mine) {
 		return nil
 	}
@@ -86,18 +95,29 @@ func (d *Dispatcher) Ask(ctx context.Context, session store.WorkerSession, free 
 func (d *Dispatcher) add(mine *ask) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.closed {
+	if d.paused || d.closed {
 		return false
 	}
-	d.asks = slices.DeleteFunc(d.asks, func(other *ask) bool {
-		if other.session.ID != mine.session.ID {
-			return false
-		}
-		other.answer <- nil // one open ask for each session: the new one counts
-		return true
-	})
+	d.end(mine.Session.Worker, mine.Session.Session) // one open ask for each session: the new one counts
 	d.asks = append(d.asks, mine)
 	return true
+}
+
+// Leave ends the open ask of a session that said bye.
+func (d *Dispatcher) Leave(worker, session string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.end(worker, session)
+}
+
+func (d *Dispatcher) end(worker, session string) {
+	d.asks = slices.DeleteFunc(d.asks, func(a *ask) bool {
+		if a.Session.Worker != worker || a.Session.Session != session {
+			return false
+		}
+		a.answer <- nil
+		return true
+	})
 }
 
 func (d *Dispatcher) remove(mine *ask) {
@@ -106,8 +126,11 @@ func (d *Dispatcher) remove(mine *ask) {
 	d.asks = slices.DeleteFunc(d.asks, func(other *ask) bool { return other == mine })
 }
 
-// Run answers asks until ctx ends.
-func (d *Dispatcher) Run(ctx context.Context) {
+// Run answers asks with work from a source until ctx ends. After that open asks
+// are ended, and new ones answered with nothing, until it is called again.
+func (d *Dispatcher) Run(ctx context.Context, source Source) {
+	d.pause(false)
+	defer d.pause(true)
 	ticker := time.NewTicker(lookEvery)
 	defer ticker.Stop()
 	for {
@@ -117,57 +140,102 @@ func (d *Dispatcher) Run(ctx context.Context) {
 		case <-d.wake:
 		case <-ticker.C:
 		}
-		d.Round(ctx)
+		d.Round(ctx, source)
 	}
 }
 
 // Round looks once for work for everyone who asks.
-func (d *Dispatcher) Round(ctx context.Context) {
+func (d *Dispatcher) Round(ctx context.Context, source Source) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if !d.giveMissed(ctx, source) {
+		return
+	}
 	for _, pool := range d.pools() {
-		var asking []jobs.Slots
-		for _, a := range d.asks {
-			if a.free > 0 && slices.Contains(a.session.Pools, pool) {
-				asking = append(asking, jobs.Slots{Session: a.session, Free: a.free})
-			}
-		}
+		asking := d.asking(func(a *ask) bool { return a.Free > 0 && slices.Contains(a.Session.Pools, pool) })
 		if len(asking) == 0 {
 			continue
 		}
 		start := time.Now()
-		handout, err := d.handOut(ctx, pool, asking)
+		handout, err := source.HandOut(ctx, pool, asking)
 		if err != nil {
-			if ctx.Err() == nil {
-				d.log.WarnContext(ctx, "couldn't hand out jobs, trying again", "pool", pool, "error", err)
-			}
+			d.complain(ctx, "couldn't hand out jobs, trying again", err)
 			continue
 		}
 		d.took(pool, time.Since(start))
 		for _, a := range d.asks {
-			given := handout[a.session.ID]
-			a.jobs = append(a.jobs, given...)
-			a.free -= len(given)
+			given := handout[a.Session.ID]
+			a.given = append(a.given, given...)
+			a.Free -= len(given)
 		}
 	}
+	d.answer()
+}
+
+// giveMissed first gives new asks what an earlier answer didn't bring them, so
+// that it isn't given on top of what fills their slots.
+func (d *Dispatcher) giveMissed(ctx context.Context, source Source) bool {
+	unchecked := d.asking(func(a *ask) bool { return !a.checked })
+	if len(unchecked) == 0 {
+		return true
+	}
+	missed, err := source.Missed(ctx, unchecked)
+	if err != nil {
+		d.complain(ctx, "couldn't look for lost answers, trying again", err)
+		return false
+	}
+	for _, a := range d.asks {
+		if !a.checked {
+			a.checked, a.given = true, missed[a.Session.ID]
+		}
+	}
+	d.answer()
+	return true
+}
+
+// answer ends every ask that has been given something.
+func (d *Dispatcher) answer() {
 	d.asks = slices.DeleteFunc(d.asks, func(a *ask) bool {
-		if len(a.jobs) == 0 {
+		if len(a.given) == 0 {
 			return false
 		}
-		a.answer <- a.jobs
+		a.answer <- a.given
 		return true
 	})
 }
 
-// pools lists the pools anyone asks for, always in the same order.
+func (d *Dispatcher) asking(which func(*ask) bool) []jobs.Slots {
+	var slots []jobs.Slots
+	for _, a := range d.asks {
+		if which(a) {
+			slots = append(slots, a.Slots)
+		}
+	}
+	return slots
+}
+
+func (d *Dispatcher) complain(ctx context.Context, what string, err error) {
+	if ctx.Err() == nil {
+		d.log.WarnContext(ctx, what, "error", err) //nolint:sloglint // both messages are constants of this file
+	}
+}
+
+// pools lists the pools anyone asks for. Each round begins with the next of them,
+// or a worker that serves several would only ever get jobs of the first.
 func (d *Dispatcher) pools() []string {
 	asked := make(map[string]bool)
 	for _, a := range d.asks {
-		for _, pool := range a.session.Pools {
+		for _, pool := range a.Session.Pools {
 			asked[pool] = true
 		}
 	}
-	return slices.Sorted(maps.Keys(asked))
+	pools := slices.Sorted(maps.Keys(asked))
+	if len(pools) == 0 {
+		return nil
+	}
+	d.rounds++
+	first := d.rounds % len(pools)
+	return slices.Concat(pools[first:], pools[:first])
 }
 
 // Close answers every open ask with nothing, and every later one at once.
@@ -175,6 +243,19 @@ func (d *Dispatcher) Close() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.closed = true
+	d.endAll()
+}
+
+func (d *Dispatcher) pause(paused bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.paused = paused
+	if paused {
+		d.endAll()
+	}
+}
+
+func (d *Dispatcher) endAll() {
 	for _, a := range d.asks {
 		a.answer <- nil
 	}

@@ -184,6 +184,59 @@ func (q *Queries) ForgetOldTurns(ctx context.Context, before time.Time) error {
 	return err
 }
 
+const givenToSessions = `-- name: GivenToSessions :many
+SELECT id, public_id, kind, key, state, pool, fairness_key, size, input, traceparent, created_at, queued_at, expires_at, next_try_at, tries, lost_free_used, sequence, attempt, session_id, given_at, started_at, last_mark_at, last_mark_number, progress, stop_reason, stop_asked_at FROM job_active
+WHERE session_id = ANY ($1::bigint[]) AND state = 'given'
+ORDER BY id
+`
+
+func (q *Queries) GivenToSessions(ctx context.Context, sessionIds []int64) ([]JobActive, error) {
+	rows, err := q.db.Query(ctx, givenToSessions, sessionIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []JobActive{}
+	for rows.Next() {
+		var i JobActive
+		if err := rows.Scan(
+			&i.ID,
+			&i.PublicID,
+			&i.Kind,
+			&i.Key,
+			&i.State,
+			&i.Pool,
+			&i.FairnessKey,
+			&i.Size,
+			&i.Input,
+			&i.Traceparent,
+			&i.CreatedAt,
+			&i.QueuedAt,
+			&i.ExpiresAt,
+			&i.NextTryAt,
+			&i.Tries,
+			&i.LostFreeUsed,
+			&i.Sequence,
+			&i.Attempt,
+			&i.SessionID,
+			&i.GivenAt,
+			&i.StartedAt,
+			&i.LastMarkAt,
+			&i.LastMarkNumber,
+			&i.Progress,
+			&i.StopReason,
+			&i.StopAskedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const jobsOfSession = `-- name: JobsOfSession :many
 SELECT id, public_id, kind, key, state, pool, fairness_key, size, input, traceparent, created_at, queued_at, expires_at, next_try_at, tries, lost_free_used, sequence, attempt, session_id, given_at, started_at, last_mark_at, last_mark_number, progress, stop_reason, stop_asked_at FROM job_active WHERE session_id = $1 ORDER BY id
 `
@@ -237,9 +290,10 @@ func (q *Queries) JobsOfSession(ctx context.Context, sessionID *int64) ([]JobAct
 
 const jobsUnderTimeLimits = `-- name: JobsUnderTimeLimits :many
 SELECT public_id, kind, state, given_at, started_at, last_mark_at, stop_reason, stop_asked_at, expires_at
-FROM job_active
-WHERE state <> 'waiting' OR expires_at <= $1::timestamptz
-ORDER BY id
+FROM job_active WHERE session_id IS NOT NULL
+UNION ALL
+SELECT public_id, kind, state, given_at, started_at, last_mark_at, stop_reason, stop_asked_at, expires_at
+FROM job_active WHERE state = 'waiting' AND expires_at <= $1::timestamptz
 `
 
 type JobsUnderTimeLimitsRow struct {
@@ -254,7 +308,8 @@ type JobsUnderTimeLimitsRow struct {
 	ExpiresAt   *time.Time
 }
 
-// What the timers look at: every job a worker has, and those that expired.
+// What the timers look at: every job a worker has, and those that expired. Two
+// halves, so that each finds its rows by its own small index.
 func (q *Queries) JobsUnderTimeLimits(ctx context.Context, now time.Time) ([]JobsUnderTimeLimitsRow, error) {
 	rows, err := q.db.Query(ctx, jobsUnderTimeLimits, now)
 	if err != nil {
@@ -305,6 +360,34 @@ func (q *Queries) JobsWithoutLiveWorker(ctx context.Context) ([]string, error) {
 			return nil, err
 		}
 		items = append(items, public_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const liveSessions = `-- name: LiveSessions :many
+SELECT id FROM worker_session
+WHERE id = ANY ($1::bigint[]) AND state = 'live'
+ORDER BY id
+FOR SHARE
+`
+
+// Which of these still live. They can't say bye before this transaction ends.
+func (q *Queries) LiveSessions(ctx context.Context, ids []int64) ([]int64, error) {
+	rows, err := q.db.Query(ctx, liveSessions, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -366,7 +449,12 @@ func (q *Queries) LockActives(ctx context.Context, publicIds []string) ([]JobAct
 
 const loseSilentSessions = `-- name: LoseSilentSessions :many
 UPDATE worker_session SET state = 'lost'
-WHERE state = 'live' AND last_seen_at <= $1
+WHERE id IN (
+    SELECT silent.id FROM worker_session AS silent
+    WHERE silent.state = 'live' AND silent.last_seen_at <= $1
+    ORDER BY silent.id
+    FOR UPDATE
+)
 RETURNING id, worker, session, pools, slots, max_size, build, state, hello_at, last_seen_at
 `
 
@@ -509,7 +597,7 @@ func (q *Queries) TakeTurn(ctx context.Context, arg TakeTurnParams) error {
 }
 
 const turns = `-- name: Turns :many
-SELECT fairness_key, served FROM turn WHERE pool = $1 AND fairness_key = ANY ($2::text[])
+SELECT fairness_key, served, served_at FROM turn WHERE pool = $1 AND fairness_key = ANY ($2::text[])
 `
 
 type TurnsParams struct {
@@ -520,6 +608,7 @@ type TurnsParams struct {
 type TurnsRow struct {
 	FairnessKey string
 	Served      int64
+	ServedAt    time.Time
 }
 
 func (q *Queries) Turns(ctx context.Context, arg TurnsParams) ([]TurnsRow, error) {
@@ -531,7 +620,7 @@ func (q *Queries) Turns(ctx context.Context, arg TurnsParams) ([]TurnsRow, error
 	items := []TurnsRow{}
 	for rows.Next() {
 		var i TurnsRow
-		if err := rows.Scan(&i.FairnessKey, &i.Served); err != nil {
+		if err := rows.Scan(&i.FairnessKey, &i.Served, &i.ServedAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -543,7 +632,7 @@ func (q *Queries) Turns(ctx context.Context, arg TurnsParams) ([]TurnsRow, error
 }
 
 const waitingToBePlaced = `-- name: WaitingToBePlaced :many
-SELECT id, turn_key, size FROM (
+SELECT id, turn_key, queued_at, size FROM (
     SELECT id, queued_at, size,
         coalesce('key:' || fairness_key, 'job:' || id)::text AS turn_key,
         row_number() OVER (PARTITION BY coalesce('key:' || fairness_key, 'job:' || id) ORDER BY queued_at, id) AS nth
@@ -565,9 +654,10 @@ type WaitingToBePlacedParams struct {
 }
 
 type WaitingToBePlacedRow struct {
-	ID      int64
-	TurnKey string
-	Size    *float64
+	ID       int64
+	TurnKey  string
+	QueuedAt time.Time
+	Size     *float64
 }
 
 // For each fairness key its oldest jobs that some place could take. A key that
@@ -586,7 +676,12 @@ func (q *Queries) WaitingToBePlaced(ctx context.Context, arg WaitingToBePlacedPa
 	items := []WaitingToBePlacedRow{}
 	for rows.Next() {
 		var i WaitingToBePlacedRow
-		if err := rows.Scan(&i.ID, &i.TurnKey, &i.Size); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.TurnKey,
+			&i.QueuedAt,
+			&i.Size,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

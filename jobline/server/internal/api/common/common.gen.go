@@ -60,7 +60,7 @@ type Problem struct {
 	Type string `json:"type"`
 }
 
-// ProblemCode The codes in use.
+// ProblemCode The codes in use. An answer: `invalid` (the message or what it asks for is wrong), `unauthorized` (the key is unknown, withdrawn or for the other side), `job_not_found`, `attempt_over` (the attempt was declared lost), `session_over` (say `hello` with a new session). Try again: `not_active` (this copy is a spare), `unavailable` (the database can't be asked now), `internal` (a fault in Jobline).
 type ProblemCode string
 
 // Progress The latest progress mark.

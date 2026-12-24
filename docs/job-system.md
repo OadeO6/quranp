@@ -18,8 +18,8 @@ Our own system for all background work. **Jobline** is its working name; the fin
 | **pool** | a group of workers and the queue that feeds them | `cpu` and `gpu` for processing; one per background kind |
 | **slot** | room for one job on a worker | a *place*: an engine process, or a GPU of a Modal account |
 | **dispatch** | `placed`: one placer, exact order, for scarce and costly pools. `direct`: the first free worker takes the oldest job | `process` placed; background kinds direct |
-| **key** | the same key is the same job. Per kind: join a running job, reuse a finished one, or neither | see [contracts/data](contracts/data.md#the-key-that-prevents-double-work) |
-| **fairness key** | who takes turns: the key served longest ago goes first | the turn key, usually a user |
+| **key** | the same key is the same job. Per kind: only join a running job, or also reuse a finished one | see [contracts/data](contracts/data.md#the-key-that-prevents-double-work) |
+| **fairness key** | who takes turns: the key that has waited longest goes first, counted from its last turn or, if it never had one, from its oldest job | the turn key, usually a user |
 | **size** | how big a job is, in a unit the project chooses | seconds of audio |
 | **fit** | limits a worker declares, such as the largest size or a build; a job only goes where it fits | the longest recording; the current engine build |
 | **overflow rule** | jobs of pool A may move to pool B when A is overwhelmed and B is idle, within a budget of size per time window. A moved job becomes a job of B | CPU to GPU ([queues](queues.md#moving-cpu-jobs-to-the-gpu)) |

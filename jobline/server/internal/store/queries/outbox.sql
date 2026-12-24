@@ -1,19 +1,23 @@
 -- name: DueEvents :many
 -- The events of one job leave in their order: one waits until those before it
--- have arrived.
+-- have arrived. They are also put off together, so that while the receiver is
+-- away the events that can't leave yet aren't looked at again and again. busy
+-- are the jobs that have an event on its way.
 SELECT * FROM outbox
 WHERE next_try_at <= sqlc.arg(now)::timestamptz
+    AND NOT job_id = ANY (sqlc.arg(busy)::bigint[])
     AND NOT EXISTS (
         SELECT FROM outbox AS earlier WHERE earlier.job_id = outbox.job_id AND earlier.id < outbox.id
     )
-ORDER BY id
+ORDER BY next_try_at, id
 LIMIT sqlc.arg(at_most)::integer;
 
 -- name: EventArrived :exec
 DELETE FROM outbox WHERE id = $1;
 
 -- name: EventFailed :exec
-UPDATE outbox SET tries = tries + 1, next_try_at = $2 WHERE id = $1;
+UPDATE outbox SET next_try_at = $3, tries = tries + CASE WHEN id = $1 THEN 1 ELSE 0 END
+WHERE job_id = $2;
 
 -- name: OutboxState :one
 -- Without events, oldest is the time given.

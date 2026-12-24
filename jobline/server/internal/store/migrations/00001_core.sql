@@ -133,6 +133,16 @@ CREATE INDEX job_history_public_id ON job_history (public_id);
 CREATE INDEX job_history_key ON job_history (kind, key, finished_at DESC);
 CREATE INDEX job_history_failed ON job_history (finished_at DESC, id DESC) WHERE state = 'failed';
 
+-- Holders who asked for a job after it was done. A result that is reused often
+-- has many, so they aren't kept in the job's own row.
+CREATE TABLE job_history_holder (
+    job_id      bigint      NOT NULL,
+    finished_at timestamptz NOT NULL,
+    holder      text        NOT NULL,
+    since       timestamptz NOT NULL,
+    PRIMARY KEY (job_id, holder, finished_at)
+) PARTITION BY RANGE (finished_at);
+
 -- Everything that happened to each job.
 CREATE TABLE job_event (
     id          bigint      GENERATED ALWAYS AS IDENTITY,
@@ -159,7 +169,7 @@ CREATE TABLE outbox (
 ) WITH (fillfactor = 70, autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_threshold = 200);
 
 CREATE INDEX outbox_job ON outbox (job_id, id);
-CREATE INDEX outbox_due ON outbox (next_try_at);
+CREATE INDEX outbox_due ON outbox (next_try_at, id);
 
 -- When each fairness key of a placed pool was last served; higher is later.
 CREATE TABLE turn (
@@ -172,4 +182,4 @@ CREATE TABLE turn (
 
 -- +goose Down
 
-DROP TABLE turn, outbox, job_event, job_history, job_attempt, job_holder, job_active, worker_session, credential;
+DROP TABLE turn, outbox, job_event, job_history_holder, job_history, job_attempt, job_holder, job_active, worker_session, credential;

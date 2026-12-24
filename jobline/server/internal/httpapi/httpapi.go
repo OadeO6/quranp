@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 
@@ -58,21 +59,21 @@ func New(parts Parts) http.Handler {
 	mux.Handle("GET /metrics", d.Metrics.Handler())
 	client.HandlerWithOptions(
 		client.NewStrictHandlerWithOptions(clientSide{d.Jobs}, nil, client.StrictHTTPServerOptions{
-			RequestErrorHandlerFunc: d.badRequest, ResponseErrorHandlerFunc: d.failed,
+			RequestErrorHandlerFunc: d.unreadable, ResponseErrorHandlerFunc: d.failed,
 		}),
 		client.StdHTTPServerOptions{
 			BaseRouter: mux, ErrorHandlerFunc: d.badRequest,
 			// The last one is the outermost.
-			Middlewares: []client.MiddlewareFunc{d.checkBody, d.only(access.Client), d.whileActive, d.observe, d.trace},
+			Middlewares: []client.MiddlewareFunc{d.checkCall, d.only(access.Client), d.limit, d.whileActive, d.observe, d.trace},
 		},
 	)
 	worker.HandlerWithOptions(
 		worker.NewStrictHandlerWithOptions(workerSide{d.Jobs, d.Asker, d.AskWait}, nil, worker.StrictHTTPServerOptions{
-			RequestErrorHandlerFunc: d.badRequest, ResponseErrorHandlerFunc: d.failed,
+			RequestErrorHandlerFunc: d.unreadable, ResponseErrorHandlerFunc: d.failed,
 		}),
 		worker.StdHTTPServerOptions{
 			BaseRouter: mux, ErrorHandlerFunc: d.badRequest,
-			Middlewares: []worker.MiddlewareFunc{d.checkBody, d.only(access.Worker), d.whileActive, d.observe, d.trace},
+			Middlewares: []worker.MiddlewareFunc{d.checkCall, d.only(access.Worker), d.limit, d.whileActive, d.observe, d.trace},
 		},
 	)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
@@ -83,7 +84,9 @@ func New(parts Parts) http.Handler {
 
 // quiet are the calls that come all the time and say nothing by themselves:
 // they start no trace of their own and are logged only at debug level.
-var quiet = []string{"POST /v1/worker/ask", "POST /v1/worker/report"}
+var quiet = []string{askCall, "POST /v1/worker/report"}
+
+const askCall = "POST /v1/worker/ask"
 
 func (d *door) trace(next http.Handler) http.Handler {
 	return otelhttp.NewHandler(
@@ -133,6 +136,19 @@ func (d *door) whileActive(next http.Handler) http.Handler {
 	})
 }
 
+// limit makes sure that no call hangs, whatever happens to the database.
+func (d *door) limit(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		longest := store.CallTimeout
+		if r.Pattern == askCall {
+			longest += d.AskWait
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), longest)
+		defer cancel()
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
 type callerKey struct{}
 
 // only lets callers with one role through, and notes who it is.
@@ -178,9 +194,13 @@ func (d *door) mayKnow(r *http.Request) bool {
 	return err == nil && caller.Role == access.Client
 }
 
-// checkBody holds the body against the contract before anything reads it.
-func (d *door) checkBody(next http.Handler) http.Handler {
+// checkCall holds a call against the contract before anything reads it.
+func (d *door) checkCall(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !readableAddress(r) {
+			d.badRequest(w, r, errors.New("the address isn't UTF-8, or holds a NUL character"))
+			return
+		}
 		if r.Method != http.MethodPost {
 			next.ServeHTTP(w, r)
 			return
@@ -203,24 +223,42 @@ func (d *door) checkBody(next http.Handler) http.Handler {
 	})
 }
 
+// readableAddress says whether what the path and the query name could be the name
+// of anything: Postgres keeps neither broken UTF-8 nor NUL characters.
+func readableAddress(r *http.Request) bool {
+	readable := func(text string) bool { return utf8.ValidString(text) && !strings.ContainsRune(text, 0) }
+	for _, values := range r.URL.Query() {
+		if !readable(strings.Join(values, "")) {
+			return false
+		}
+	}
+	return readable(r.URL.Path)
+}
+
 func (d *door) badRequest(w http.ResponseWriter, _ *http.Request, err error) {
 	writeProblem(w, http.StatusBadRequest, common.Invalid, err.Error())
+}
+
+// unreadable answers a message that fits the contract but not Go's types.
+func (d *door) unreadable(w http.ResponseWriter, r *http.Request, err error) {
+	d.Log.InfoContext(r.Context(), "a message couldn't be read", "route", r.Pattern, "error", err)
+	writeProblem(w, http.StatusBadRequest, common.Invalid, "a value in the message is out of range")
 }
 
 // failed answers a call that went wrong inside. What isn't the caller's doing
 // is logged, and the caller only learns that it can try again.
 func (d *door) failed(w http.ResponseWriter, r *http.Request, err error) {
-	_, invalid := errors.AsType[*jobs.InvalidError](err)
+	invalid, ok := errors.AsType[*jobs.InvalidError](err)
 	switch {
-	case invalid:
-		writeProblem(w, http.StatusBadRequest, common.Invalid, err.Error())
+	case ok:
+		writeProblem(w, http.StatusBadRequest, common.Invalid, invalid.Message)
 	case errors.Is(err, jobs.ErrNotFound):
-		writeProblem(w, http.StatusNotFound, common.JobNotFound, err.Error())
+		writeProblem(w, http.StatusNotFound, common.JobNotFound, jobs.ErrNotFound.Error())
 	case errors.Is(err, jobs.ErrAttemptOver):
-		writeProblem(w, http.StatusConflict, common.AttemptOver, err.Error())
+		writeProblem(w, http.StatusConflict, common.AttemptOver, jobs.ErrAttemptOver.Error())
 	case errors.Is(err, jobs.ErrSessionOver):
-		writeProblem(w, http.StatusConflict, common.SessionOver, err.Error())
-	case r.Context().Err() != nil:
+		writeProblem(w, http.StatusConflict, common.SessionOver, jobs.ErrSessionOver.Error())
+	case errors.Is(r.Context().Err(), context.Canceled):
 		// The caller has gone; nobody reads this answer.
 		writeProblem(w, http.StatusServiceUnavailable, common.Unavailable, "")
 	case store.Unavailable(err):

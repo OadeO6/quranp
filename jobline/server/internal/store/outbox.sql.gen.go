@@ -60,22 +60,26 @@ func (q *Queries) CountWorkers(ctx context.Context) (int64, error) {
 const dueEvents = `-- name: DueEvents :many
 SELECT id, event_id, job_id, body, traceparent, created_at, tries, next_try_at FROM outbox
 WHERE next_try_at <= $1::timestamptz
+    AND NOT job_id = ANY ($2::bigint[])
     AND NOT EXISTS (
         SELECT FROM outbox AS earlier WHERE earlier.job_id = outbox.job_id AND earlier.id < outbox.id
     )
-ORDER BY id
-LIMIT $2::integer
+ORDER BY next_try_at, id
+LIMIT $3::integer
 `
 
 type DueEventsParams struct {
 	Now    time.Time
+	Busy   []int64
 	AtMost int
 }
 
 // The events of one job leave in their order: one waits until those before it
-// have arrived.
+// have arrived. They are also put off together, so that while the receiver is
+// away the events that can't leave yet aren't looked at again and again. busy
+// are the jobs that have an event on its way.
 func (q *Queries) DueEvents(ctx context.Context, arg DueEventsParams) ([]Outbox, error) {
-	rows, err := q.db.Query(ctx, dueEvents, arg.Now, arg.AtMost)
+	rows, err := q.db.Query(ctx, dueEvents, arg.Now, arg.Busy, arg.AtMost)
 	if err != nil {
 		return nil, err
 	}
@@ -113,16 +117,18 @@ func (q *Queries) EventArrived(ctx context.Context, id int64) error {
 }
 
 const eventFailed = `-- name: EventFailed :exec
-UPDATE outbox SET tries = tries + 1, next_try_at = $2 WHERE id = $1
+UPDATE outbox SET next_try_at = $3, tries = tries + CASE WHEN id = $1 THEN 1 ELSE 0 END
+WHERE job_id = $2
 `
 
 type EventFailedParams struct {
 	ID        int64
+	JobID     int64
 	NextTryAt time.Time
 }
 
 func (q *Queries) EventFailed(ctx context.Context, arg EventFailedParams) error {
-	_, err := q.db.Exec(ctx, eventFailed, arg.ID, arg.NextTryAt)
+	_, err := q.db.Exec(ctx, eventFailed, arg.ID, arg.JobID, arg.NextTryAt)
 	return err
 }
 

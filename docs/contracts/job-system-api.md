@@ -27,7 +27,7 @@ From Python the enqueue is `jobs.enqueue(tx, kind, key, holder, input, …)` ins
 
 ## Events out
 
-The job system sends each holder's project a CloudEvents 1.0 webhook, signed as Standard Webhooks describes ([0078](../decisions.md#the-job-system)), whenever a job changes state: `jobline.job_changed`, with the job ID, kind, key, the holders, from, to, the attempt, the failure, and the result when done. An event without `from` answers a new holder: this is where the job stands. Events are recorded with the change and repeated until received; each has an ID. The events of one job arrive in order, and each carries a number that grows with every change of that job.
+The job system sends each holder's project a CloudEvents 1.0 webhook, signed as Standard Webhooks describes ([0078](../decisions.md#the-job-system)), whenever a job changes state: `jobline.job_changed`, with the job ID, kind, key, the holders, from, to, the attempt, the failure, and the result when done. An event without `from` answers a new holder: this is where the job stands. All events of a job belong to the trace of whoever asked for it first; only that first answer to a later holder is in the holder's own trace. Events are recorded with the change and repeated until received; each has an ID. The events of one job arrive in order, and each carries a number that grows with every change of that job.
 
 ## What quranp sends
 

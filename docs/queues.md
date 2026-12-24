@@ -27,9 +27,10 @@ Each processing job arrives with its mode chosen by the caller. The queues know 
 
 ## Turns
 
-There are no lanes: every processing job in a queue is equal. **Turns go round between turn keys**, oldest job first within each key. If one person sends 50 recordings, someone who sends one afterwards gets the next turn instead of position 51.
+There are no lanes: every processing job in a queue is equal. **Turns go round between turn keys**, oldest job first within each key. If one person sends 50 recordings, someone who sends one afterwards waits for one turn of theirs at most, instead of being number 51.
 
 * **The turn key is the user's guest identity** (later their account), set by *requests* on every job. A client can't send its own, so nobody gets extra turns by inventing keys ([0069](decisions.md#the-three-systems)).
+* **A key waits since its last turn; a new one, since its job came** ([0083](decisions.md#queues-and-placing)). So someone new comes after those who were waiting already, and nobody waits for ever, however many new people arrive.
 * A job without a key, such as an operator's test, is its own key: first come, first served.
 * **A batch of our own**, such as redoing old results after an engine fix, gets its own turn key. It takes one turn at a time like any user, so a person waits at most one batch job longer.
 * **The cost:** someone with 50 recordings waits longer for the last one than with plain first come, first served.
@@ -40,7 +41,7 @@ When a place asks for work, the placer chooses:
 
 1. **Mode:** a CPU place gets CPU jobs; a GPU place gets GPU jobs, and moved CPU jobs when the move rules allow ([below](#moving-cpu-jobs-to-the-gpu)).
 2. **Fit:** the place runs the current engine build ([processor](processor.md#releasing-a-new-engine-build)) and can take a recording of this length (enough memory, F11).
-3. **Turn:** among turn keys with waiting jobs, the key served longest ago goes first.
+3. **Turn:** among turn keys with waiting jobs, the key that has waited longest for its turn goes first.
 4. **Within a key:** the oldest job.
 
 **Running containers first.** Inside one Modal account, Modal itself sends a call to a container that is still running and free. Across accounts, each GPU worker says, when it asks, whether its account had a call in the last few seconds and so probably still has a container up; such accounts get GPU jobs first. When the guess is wrong, a job waits about 7 s for a cold start (F6). Accepted for now ([not-now](not-now.md#choices-to-revisit)).

@@ -16,6 +16,9 @@ dev = [
   "ruff==0.17.8",
   "rust-just==1.60.0",
   "shellcheck-py==0.12.0.1",
+  "testcontainers[postgres]==4.16.0",
+  "pytest-asyncio==1.5.0",
+  "pytest-xdist==3.9.0",
 ]
 
 [tool.uv]
@@ -24,6 +27,12 @@ required-version = ">=0.13.6,<0.14"
 
 [tool.uv.workspace]
 members = ["jobline/python/*"]
+
+# Where the packages find each other here. It is said once, so that Jobline's
+# packages can leave as they are.
+[tool.uv.sources]
+jobline-client = { workspace = true }
+jobline-worker = { workspace = true }
 
 [tool.ruff]
 line-length = 100
@@ -40,14 +49,18 @@ select = [
 ]
 ignore = [
   "PLR0913",  # keyword arguments keep long parameter lists readable
+  "TRY301",   # raising where the problem is seen reads better than a helper for it
   "TRY003",   # a message at the raise says what happened where it happened
   "TC001", "TC002", "TC003",  # Pydantic and FastAPI need annotations at run time
 ]
 
 [tool.ruff.lint.per-file-ignores]
 "**/tests/**" = [
+  "T201",     # what a test measured is worth printing
+  "ASYNC110", # asking again until something is so is what many tests are about
   "INP001",   # test folders are not packages
   "PLR2004",  # expected numbers are clearest written where they are checked
+  "PT012",    # a transaction that must fail as a whole is more than one statement
   "S101",     # assert is how pytest checks
 ]
 "tools/*.py" = [
@@ -65,3 +78,5 @@ enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool", "po
 addopts = ["--import-mode=importlib", "--strict-markers", "--strict-config"]
 filterwarnings = ["error"]
 xfail_strict = true
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

@@ -1,0 +1,19 @@
+[project]
+name = "jobline-testing"
+version = "0.1.0"
+description = "A pretend worker, and a real Jobline for tests"
+requires-python = ">=3.12"
+dependencies = [
+  "jobline-worker",
+  "opentelemetry-api>=1.46,<2",
+  "opentelemetry-exporter-otlp-proto-http>=1.46,<2",
+  "opentelemetry-sdk>=1.46,<2",
+  "psycopg>=3.3,<4",
+]
+
+[project.scripts]
+jobline-pretend-worker = "jobline_testing.pretend:main"
+
+[build-system]
+requires = ["uv_build>=0.13.6,<0.14"]
+build-backend = "uv_build"

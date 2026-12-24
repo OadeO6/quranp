@@ -93,6 +93,13 @@ type JobHistory struct {
 	FinishedAt     time.Time
 }
 
+type JobHistoryHolder struct {
+	JobID      int64
+	FinishedAt time.Time
+	Holder     string
+	Since      time.Time
+}
+
 type JobHolder struct {
 	JobID      int64
 	Holder     string

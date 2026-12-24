@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,28 +21,32 @@ func TestAJobGoesThroughTheRealProgram(t *testing.T) {
 	eventually(t, 10*time.Second, "ready", p.ready)
 	hello(t, p.address, session, "echo")
 
-	// The worker asks first and is woken when the job comes.
+	// The worker asks first and is woken when the job comes. Without that the
+	// dispatcher would only look once a second, and five jobs would take five.
 	type answer struct {
 		given worker.Given
-		at    time.Time
 		err   error
 	}
-	asked := make(chan answer, 1)
-	go func() {
-		var a answer
-		_, a.err = post(t.Context(), p.address, "/v1/worker/ask", workerKey, worker.Ask{Session: session, Free: 1, Holding: []worker.AttemptRef{}}, &a.given)
-		a.at = time.Now()
-		asked <- a
-	}()
-	time.Sleep(300 * time.Millisecond)
-	before := time.Now()
-	job := enqueue(t, p.address, "echo", "a")
-	got := <-asked
-	if got.err != nil || len(got.given.Jobs) != 1 || got.given.Jobs[0].Job != job.Id {
-		t.Fatalf("asked and got %+v, %v", got.given, got.err)
+	var job client.Job
+	holding := []worker.AttemptRef{}
+	began := time.Now()
+	for i := range 5 {
+		asked := make(chan answer, 1)
+		go func() {
+			var a answer
+			_, a.err = post(t.Context(), p.address, "/v1/worker/ask", workerKey, worker.Ask{Session: session, Free: 1, Holding: holding}, &a.given)
+			asked <- a
+		}()
+		time.Sleep(100 * time.Millisecond)
+		job = enqueue(t, p.address, "echo", strconv.Itoa(i))
+		got := <-asked
+		if got.err != nil || len(got.given.Jobs) != 1 || got.given.Jobs[0].Job != job.Id {
+			t.Fatalf("asked and got %+v, %v", got.given, got.err)
+		}
+		holding = append(holding, worker.AttemptRef{Job: job.Id, Attempt: 1})
 	}
-	if took := got.at.Sub(before); took > 500*time.Millisecond {
-		t.Errorf("a waiting worker heard of the job after %s", took)
+	if took := time.Since(began); took > 3*time.Second {
+		t.Errorf("a waiting worker heard of five jobs one after another in %s", took)
 	}
 
 	ref := worker.Started{Session: session, Job: job.Id, Attempt: 1}
@@ -61,7 +66,7 @@ func TestAJobGoesThroughTheRealProgram(t *testing.T) {
 		t.Errorf("%d %s", status, body)
 	}
 	_, metrics := p.get("/metrics", "")
-	for _, name := range []string{`jobline_active 1`, `jobline_http_request_seconds_count{route="POST /v1/jobs",status="201"} 1`, `jobline_claim_seconds_count{pool="echo"}`, "jobline_db_connections_in_use"} {
+	for _, name := range []string{`jobline_active 1`, `jobline_http_request_seconds_count{route="POST /v1/jobs",status="201"} 5`, `jobline_claim_seconds_count{pool="echo"}`, "jobline_db_connections_in_use"} {
 		if !strings.Contains(metrics, name) {
 			t.Errorf("the metrics lack %s", name)
 		}
@@ -87,6 +92,12 @@ func TestWhoMayCallAndWhat(t *testing.T) {
 		{"a field missing", "/v1/jobs", clientKey, []byte(`{"kind":"echo"}`), 400, "invalid"},
 		{"a name in capitals", "/v1/jobs", clientKey, []byte(`{"kind":"echo","key":"a","holder":"h","input":{},"Key":"b"}`), 400, "invalid"},
 		{"a number too large to read", "/v1/worker/started", workerKey, []byte(`{"session":"` + session + `","job":"j","attempt":99999999999999999999}`), 400, "invalid"},
+		{"a number beyond all measure", "/v1/jobs", clientKey, []byte(`{"kind":"echo","key":"a","holder":"h","input":{},"size":1e99999999}`), 400, "invalid"},
+		{"a number next to nothing", "/v1/jobs", clientKey, []byte(`{"kind":"echo","key":"a","holder":"h","input":{},"size":1e-99999999}`), 400, "invalid"},
+		{"broken UTF-8 in the key", "/v1/jobs", clientKey, []byte("{\"kind\":\"echo\",\"key\":\"a\xff\",\"holder\":\"h\",\"input\":{}}"), 400, "invalid"},
+		{"broken UTF-8 in the input", "/v1/jobs", clientKey, []byte("{\"kind\":\"echo\",\"key\":\"a\",\"holder\":\"h\",\"input\":{\"x\":\"\xff\"}}"), 400, "invalid"},
+		{"NUL in the address", "/v1/jobs/a%00/release", clientKey, []byte(`{"holder":"h"}`), 400, "invalid"},
+		{"broken UTF-8 in the address", "/v1/jobs/%ff/release", clientKey, []byte(`{"holder":"h"}`), 400, "invalid"},
 		{"over a mebibyte", "/v1/jobs", clientKey, []byte(`{"kind":"` + strings.Repeat("x", 1<<20) + `"}`), 413, "invalid"},
 		{"an unknown kind", "/v1/jobs", clientKey, []byte(`{"kind":"nothing","key":"a","holder":"h","input":{}}`), 400, "invalid"},
 		{"an unknown job", "/v1/jobs/j_none/release", clientKey, []byte(`{"holder":"h"}`), 404, "job_not_found"},
@@ -101,6 +112,11 @@ func TestWhoMayCallAndWhat(t *testing.T) {
 				t.Errorf("got %d, %v", status, err)
 			}
 		})
+	}
+	for _, address := range []string{"/v1/jobs/%00", "/v1/jobs/%ff", "/v1/failed?kind=%00", "/v1/failed?reason=%ff", "/v1/failed?limit=501"} {
+		if status, body := p.get(address, clientKey); status != http.StatusBadRequest {
+			t.Errorf("%s was answered %d %s", address, status, body)
+		}
 	}
 	enqueue(t, p.address, "echo", "before")
 	s.command("keys", "withdraw", "client", "app")

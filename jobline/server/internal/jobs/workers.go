@@ -54,34 +54,14 @@ func (u *unit) see(ctx context.Context, name, session string) (*store.WorkerSess
 	return found, err
 }
 
-// Asking notes that a session asks for work. It returns the session, and the
-// attempts that were given to it before but never reached it.
-func (s *Service) Asking(ctx context.Context, name string, ask worker.Ask) (*store.WorkerSession, []worker.GivenJob, error) {
-	var session *store.WorkerSession
-	var missed []worker.GivenJob
+// Asking notes that a session asks for work, and returns the session.
+func (s *Service) Asking(ctx context.Context, name, session string) (*store.WorkerSession, error) {
+	var found *store.WorkerSession
 	err := s.change(ctx, func(u *unit) (err error) {
-		session, err = u.see(ctx, name, ask.Session)
-		if err != nil {
-			return err
-		}
-		jobs, err := u.JobsOfSession(ctx, &session.ID)
-		if err != nil {
-			return fmt.Errorf("list the session's jobs: %w", err)
-		}
-		for i := range jobs {
-			job := &jobs[i]
-			known := slices.Contains(ask.Holding, worker.AttemptRef{Job: job.PublicID, Attempt: job.Attempt})
-			if job.State == store.Given && !known {
-				message, err := s.givenMessage(job)
-				if err != nil {
-					return err
-				}
-				missed = append(missed, message)
-			}
-		}
-		return nil
+		found, err = u.see(ctx, name, session)
+		return err
 	})
-	return session, missed, err
+	return found, err
 }
 
 func (s *Service) givenMessage(job *store.JobActive) (worker.GivenJob, error) {
@@ -291,9 +271,14 @@ func (s *Service) endAttempt(ctx context.Context, u *unit, job *store.JobActive,
 	if err != nil {
 		return err
 	}
+	holders, err := u.Holders(ctx, job.ID)
+	if err != nil {
+		return fmt.Errorf("list the holders: %w", err)
+	}
+	needed, _ := split(holders)
 	// The attempt's row needs the times that end clears.
 	before := *job
-	outcome := end(job, rules, ending, u.now)
+	outcome := end(job, rules, ending, len(needed) > 0, u.now)
 	if err := u.saveAttempt(ctx, &before, name, outcome.Attempt, outcome.Failure); err != nil {
 		return err
 	}
@@ -379,10 +364,39 @@ func (u *unit) workerOf(ctx context.Context, job *store.JobActive) (string, erro
 	return attempts[len(attempts)-1].Worker, nil
 }
 
-// Sweep does what the time calls for: it notices lost workers, stuck jobs and
-// attempts that never started, and drops jobs that expired. activeSince is when
-// this server became active.
-func (s *Service) Sweep(ctx context.Context, activeSince time.Time) error {
+// Timers do what the time calls for, while this server is active.
+type Timers struct {
+	service *Service
+	// hearing is since when workers can be heard without a break.
+	hearing time.Time
+	last    time.Time
+}
+
+// longestPause is the longest time between two sweeps that still counts as
+// having listened all along.
+const longestPause = 5 * time.Second
+
+// NewTimers returns the timers of a server that becomes active now.
+func (s *Service) NewTimers() *Timers {
+	now := s.clock.Now()
+	return &Timers{service: s, hearing: now, last: now}
+}
+
+// Sweep looks at everything time limits apply to, and is to be called every
+// second or so. If it wasn't for longer, this program stood still and heard
+// nobody, so silence counts from now on.
+func (t *Timers) Sweep(ctx context.Context) error {
+	now := t.service.clock.Now()
+	if now.Sub(t.last) > longestPause {
+		t.hearing = now
+	}
+	t.last = now
+	return t.service.sweep(ctx, t.hearing)
+}
+
+// sweep notices lost workers, stuck jobs and attempts that never started, and
+// drops jobs that expired. hearing is since when workers can be heard.
+func (s *Service) sweep(ctx context.Context, hearing time.Time) error {
 	now := s.clock.Now()
 	queries := store.New(s.pool)
 	var problems []error
@@ -393,7 +407,7 @@ func (s *Service) Sweep(ctx context.Context, activeSince time.Time) error {
 		}
 	}
 
-	if lostAfter := s.config.Workers.LostAfter.Std(); now.Sub(activeSince) >= lostAfter {
+	if lostAfter := s.config.Workers.LostAfter.Std(); now.Sub(hearing) >= lostAfter {
 		if _, err := queries.LoseSilentSessions(ctx, now.Add(-lostAfter)); err != nil {
 			return fmt.Errorf("look for silent workers: %w", err)
 		}
@@ -420,15 +434,15 @@ func (s *Service) Sweep(ctx context.Context, activeSince time.Time) error {
 			State: row.State, GivenAt: row.GivenAt, StartedAt: row.StartedAt, LastMarkAt: row.LastMarkAt,
 			StopReason: row.StopReason, StopAskedAt: row.StopAskedAt, ExpiresAt: row.ExpiresAt,
 		}
-		if overdue(job, rules, now, activeSince) != NothingDue {
-			attend(row.PublicID, s.enforce(ctx, row.PublicID, activeSince))
+		if overdue(job, rules, now, hearing) != NothingDue {
+			attend(row.PublicID, s.enforce(ctx, row.PublicID, hearing))
 		}
 	}
 	return errors.Join(problems...)
 }
 
 // enforce looks at a job again, now locked, and does what its time limit asks.
-func (s *Service) enforce(ctx context.Context, id string, activeSince time.Time) error {
+func (s *Service) enforce(ctx context.Context, id string, hearing time.Time) error {
 	return s.change(ctx, func(u *unit) error {
 		job, err := u.lockWithKey(ctx, id)
 		if err != nil || job == nil {
@@ -438,7 +452,7 @@ func (s *Service) enforce(ctx context.Context, id string, activeSince time.Time)
 		if err != nil {
 			return err
 		}
-		switch overdue(job, rules, u.now, activeSince) {
+		switch overdue(job, rules, u.now, hearing) {
 		case StopStuck:
 			return u.requestStop(ctx, job, store.StopStuck)
 		case StopTooLong:

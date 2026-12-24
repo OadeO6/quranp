@@ -85,53 +85,30 @@ func (q *Queries) AddHolder(ctx context.Context, arg AddHolderParams) error {
 	return err
 }
 
-const addHolderToHistory = `-- name: AddHolderToHistory :one
-UPDATE job_history SET holders = array_append(holders, $3::text), sequence = sequence + 1
-WHERE id = $1 AND finished_at = $2
-RETURNING id, public_id, kind, key, state, pool, fairness_key, size, input, result, failure_reason, failure_message, progress, holders, released, attempts, attempt, sequence, traceparent, created_at, queued_at, given_at, started_at, finished_at
+const addLateHolder = `-- name: AddLateHolder :exec
+INSERT INTO job_history_holder (job_id, finished_at, holder, since) VALUES ($1, $2, $3, $4)
 `
 
-type AddHolderToHistoryParams struct {
-	ID         int64
+type AddLateHolderParams struct {
+	JobID      int64
 	FinishedAt time.Time
 	Holder     string
+	Since      time.Time
 }
 
-func (q *Queries) AddHolderToHistory(ctx context.Context, arg AddHolderToHistoryParams) (JobHistory, error) {
-	row := q.db.QueryRow(ctx, addHolderToHistory, arg.ID, arg.FinishedAt, arg.Holder)
-	var i JobHistory
-	err := row.Scan(
-		&i.ID,
-		&i.PublicID,
-		&i.Kind,
-		&i.Key,
-		&i.State,
-		&i.Pool,
-		&i.FairnessKey,
-		&i.Size,
-		&i.Input,
-		&i.Result,
-		&i.FailureReason,
-		&i.FailureMessage,
-		&i.Progress,
-		&i.Holders,
-		&i.Released,
-		&i.Attempts,
-		&i.Attempt,
-		&i.Sequence,
-		&i.Traceparent,
-		&i.CreatedAt,
-		&i.QueuedAt,
-		&i.GivenAt,
-		&i.StartedAt,
-		&i.FinishedAt,
+func (q *Queries) AddLateHolder(ctx context.Context, arg AddLateHolderParams) error {
+	_, err := q.db.Exec(ctx, addLateHolder,
+		arg.JobID,
+		arg.FinishedAt,
+		arg.Holder,
+		arg.Since,
 	)
-	return i, err
+	return err
 }
 
 const addToOutbox = `-- name: AddToOutbox :exec
 INSERT INTO outbox (event_id, job_id, body, traceparent, created_at, next_try_at)
-VALUES ($1, $2, $3, $4, $5, $5)
+VALUES ($1, $2, $3, $4, $5, greatest($5, (SELECT max(next_try_at) FROM outbox WHERE job_id = $2)))
 `
 
 type AddToOutboxParams struct {
@@ -142,6 +119,7 @@ type AddToOutboxParams struct {
 	CreatedAt   time.Time
 }
 
+// Behind an event of the same job that was put off, it is put off too.
 func (q *Queries) AddToOutbox(ctx context.Context, arg AddToOutboxParams) error {
 	_, err := q.db.Exec(ctx, addToOutbox,
 		arg.EventID,
@@ -187,6 +165,22 @@ func (q *Queries) Attempts(ctx context.Context, jobID int64) ([]JobAttempt, erro
 	return items, nil
 }
 
+const countReuse = `-- name: CountReuse :one
+UPDATE job_history SET sequence = sequence + 1 WHERE id = $1 AND finished_at = $2 RETURNING sequence
+`
+
+type CountReuseParams struct {
+	ID         int64
+	FinishedAt time.Time
+}
+
+func (q *Queries) CountReuse(ctx context.Context, arg CountReuseParams) (int, error) {
+	row := q.db.QueryRow(ctx, countReuse, arg.ID, arg.FinishedAt)
+	var sequence int
+	err := row.Scan(&sequence)
+	return sequence, err
+}
+
 const deleteActive = `-- name: DeleteActive :exec
 DELETE FROM job_active WHERE id = $1
 `
@@ -196,7 +190,7 @@ func (q *Queries) DeleteActive(ctx context.Context, id int64) error {
 	return err
 }
 
-const deleteHistory = `-- name: DeleteHistory :execrows
+const deleteHistory = `-- name: DeleteHistory :exec
 DELETE FROM job_history WHERE id = $1 AND finished_at = $2
 `
 
@@ -205,12 +199,9 @@ type DeleteHistoryParams struct {
 	FinishedAt time.Time
 }
 
-func (q *Queries) DeleteHistory(ctx context.Context, arg DeleteHistoryParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteHistory, arg.ID, arg.FinishedAt)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+func (q *Queries) DeleteHistory(ctx context.Context, arg DeleteHistoryParams) error {
+	_, err := q.db.Exec(ctx, deleteHistory, arg.ID, arg.FinishedAt)
+	return err
 }
 
 const events = `-- name: Events :many
@@ -364,7 +355,14 @@ func (q *Queries) FindHistory(ctx context.Context, publicID string) (JobHistory,
 
 const findHistoryHeldBy = `-- name: FindHistoryHeldBy :one
 SELECT id, public_id, kind, key, state, pool, fairness_key, size, input, result, failure_reason, failure_message, progress, holders, released, attempts, attempt, sequence, traceparent, created_at, queued_at, given_at, started_at, finished_at FROM job_history
-WHERE kind = $1 AND key = $2 AND $3::text = ANY (holders || released)
+WHERE kind = $1 AND key = $2 AND (
+    $3::text = ANY (holders || released)
+    OR EXISTS (
+        SELECT FROM job_history_holder AS late
+        WHERE late.job_id = job_history.id AND late.finished_at = job_history.finished_at
+            AND late.holder = $3::text
+    )
+)
 ORDER BY finished_at DESC, id DESC
 LIMIT 1
 `
@@ -570,6 +568,26 @@ func (q *Queries) InsertHistory(ctx context.Context, arg InsertHistoryParams) er
 		arg.FinishedAt,
 	)
 	return err
+}
+
+const keyOf = `-- name: KeyOf :one
+SELECT kind, key FROM job_active WHERE job_active.public_id = $1
+UNION ALL
+SELECT kind, key FROM job_history WHERE job_history.public_id = $1
+LIMIT 1
+`
+
+type KeyOfRow struct {
+	Kind string
+	Key  string
+}
+
+// In one statement, so that a job on its way in or out of the history is found.
+func (q *Queries) KeyOf(ctx context.Context, publicID string) (KeyOfRow, error) {
+	row := q.db.QueryRow(ctx, keyOf, publicID)
+	var i KeyOfRow
+	err := row.Scan(&i.Kind, &i.Key)
+	return i, err
 }
 
 const listFailed = `-- name: ListFailed :many
@@ -827,6 +845,27 @@ type ReleaseHolderParams struct {
 
 func (q *Queries) ReleaseHolder(ctx context.Context, arg ReleaseHolderParams) (int64, error) {
 	result, err := q.db.Exec(ctx, releaseHolder, arg.JobID, arg.Holder, arg.ReleasedAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const releaseHolderFromHistory = `-- name: ReleaseHolderFromHistory :execrows
+UPDATE job_history SET
+    holders = array_remove(holders, $3::text),
+    released = array_append(released, $3::text)
+WHERE id = $1 AND finished_at = $2 AND $3::text = ANY (holders)
+`
+
+type ReleaseHolderFromHistoryParams struct {
+	ID         int64
+	FinishedAt time.Time
+	Holder     string
+}
+
+func (q *Queries) ReleaseHolderFromHistory(ctx context.Context, arg ReleaseHolderFromHistoryParams) (int64, error) {
+	result, err := q.db.Exec(ctx, releaseHolderFromHistory, arg.ID, arg.FinishedAt, arg.Holder)
 	if err != nil {
 		return 0, err
 	}

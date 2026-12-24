@@ -88,7 +88,7 @@ _jobline-server:
 
 _jobline-python:
     for package in jobline/python/*/; do uv run mypy "$package"; done
-    uv run pytest -q jobline/python
+    uv run pytest -q --numprocesses 3 jobline/python/*/
 
 _jobline-alone:
     uv run tools/check_jobline_alone.sh

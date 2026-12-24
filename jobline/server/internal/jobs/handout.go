@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"jobline/server/internal/api/worker"
@@ -19,10 +20,40 @@ const forEachTurn = 100
 type Slots struct {
 	Session store.WorkerSession
 	Free    int
+	// Holding are the attempts the worker knows it has.
+	Holding []worker.AttemptRef
 }
 
 // Handout is what each session gets, by the session's ID.
 type Handout map[int64][]worker.GivenJob
+
+// Missed returns the attempts that were given to these sessions before, haven't
+// started, and aren't among those the workers know: their answer got lost.
+func (s *Service) Missed(ctx context.Context, asking []Slots) (Handout, error) {
+	holding := make(map[int64][]worker.AttemptRef, len(asking))
+	ids := make([]int64, 0, len(asking))
+	for _, a := range asking {
+		ids = append(ids, a.Session.ID)
+		holding[a.Session.ID] = a.Holding
+	}
+	given, err := store.New(s.pool).GivenToSessions(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("look for lost answers: %w", err)
+	}
+	missed := make(Handout)
+	for i := range given {
+		job := &given[i]
+		if slices.Contains(holding[*job.SessionID], worker.AttemptRef{Job: job.PublicID, Attempt: job.Attempt}) {
+			continue
+		}
+		message, err := s.givenMessage(job)
+		if err != nil {
+			return nil, err
+		}
+		missed[*job.SessionID] = append(missed[*job.SessionID], message)
+	}
+	return missed, nil
+}
 
 // HandOut gives waiting jobs of a pool to the sessions that ask, in the order
 // they asked, and saves it. A job that is handed out belongs to its session from
@@ -30,6 +61,18 @@ type Handout map[int64][]worker.GivenJob
 func (s *Service) HandOut(ctx context.Context, pool string, asking []Slots) (Handout, error) {
 	handout := make(Handout)
 	err := s.change(ctx, func(u *unit) error {
+		ids := make([]int64, 0, len(asking))
+		for _, a := range asking {
+			ids = append(ids, a.Session.ID)
+		}
+		live, err := u.LiveSessions(ctx, ids)
+		if err != nil {
+			return fmt.Errorf("look at the sessions: %w", err)
+		}
+		asking := slices.DeleteFunc(slices.Clone(asking), func(a Slots) bool { return !slices.Contains(live, a.Session.ID) })
+		if len(asking) == 0 {
+			return nil
+		}
 		if s.config.Pools[pool].Dispatch == config.Placed {
 			return s.place(ctx, u, pool, asking, handout)
 		}
@@ -79,6 +122,10 @@ func (s *Service) place(ctx context.Context, u *unit, pool string, asking []Slot
 		}
 		places = append(places, place)
 	}
+	places = placer.Running(s.config.Pools[pool].Build, places)
+	if len(places) == 0 {
+		return nil
+	}
 	rows, err := u.WaitingToBePlaced(ctx, store.WaitingToBePlacedParams{
 		Pool: pool, Now: u.now, Largest: largest(places), ForEachKey: forEachTurn,
 	})
@@ -91,7 +138,7 @@ func (s *Service) place(ctx context.Context, u *unit, pool string, asking []Slot
 	waiting := make([]placer.Job, 0, len(rows))
 	var turns []string
 	for _, row := range rows {
-		job := placer.Job{ID: row.ID, Turn: row.TurnKey}
+		job := placer.Job{ID: row.ID, Turn: row.TurnKey, QueuedAt: row.QueuedAt}
 		if row.Size != nil {
 			job.Size = *row.Size
 		}
@@ -102,12 +149,12 @@ func (s *Service) place(ctx context.Context, u *unit, pool string, asking []Slot
 	if err != nil {
 		return fmt.Errorf("look up the turns: %w", err)
 	}
-	served := make(map[string]int64, len(servedRows))
+	served := make(map[string]placer.Served, len(servedRows))
 	for _, row := range servedRows {
-		served[row.FairnessKey] = row.Served
+		served[row.FairnessKey] = placer.Served{At: row.ServedAt, Order: row.Served}
 	}
 
-	choices := placer.Choose(waiting, places, served, s.config.Pools[pool].Build)
+	choices := placer.Choose(waiting, places, served, u.now)
 	ids := make([]int64, 0, len(choices))
 	for _, choice := range choices {
 		ids = append(ids, choice.Job)

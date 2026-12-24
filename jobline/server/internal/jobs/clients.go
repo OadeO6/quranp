@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -53,9 +54,17 @@ func (s *Service) Enqueue(ctx context.Context, wanted client.NewJob) (job client
 		if err != nil {
 			return err
 		}
+		// What this holder got before comes first. Joining a job that somebody else
+		// asked for since then would hold it for a holder that never wanted it.
 		if active != nil {
-			job, err = u.join(ctx, active, wanted, rules)
-			return err
+			known, err := u.knows(ctx, active, wanted.Holder)
+			if err != nil {
+				return err
+			}
+			if known {
+				job, err = u.activeMessage(ctx, active)
+				return err
+			}
 		}
 		before, err := optional(u.FindHistoryHeldBy(ctx, store.FindHistoryHeldByParams{Kind: wanted.Kind, Key: wanted.Key, Holder: wanted.Holder}))
 		if err != nil {
@@ -63,6 +72,10 @@ func (s *Service) Enqueue(ctx context.Context, wanted client.NewJob) (job client
 		}
 		if before != nil {
 			job, err = finishedMessage(before)
+			return err
+		}
+		if active != nil {
+			job, err = u.join(ctx, active, wanted, rules)
 			return err
 		}
 		if rules.SameKey == config.Reuse {
@@ -114,16 +127,17 @@ func (u *unit) make(ctx context.Context, wanted client.NewJob, pool string) (cli
 	return u.activeMessage(ctx, &job)
 }
 
-// join gives an active job one more holder. For a holder it knows, nothing
-// changes.
-func (u *unit) join(ctx context.Context, job *store.JobActive, wanted client.NewJob, rules config.Kind) (client.Job, error) {
+// knows says whether a holder ever asked for an active job.
+func (u *unit) knows(ctx context.Context, job *store.JobActive, name string) (bool, error) {
 	holders, err := u.Holders(ctx, job.ID)
 	if err != nil {
-		return client.Job{}, fmt.Errorf("list the holders: %w", err)
+		return false, fmt.Errorf("list the holders: %w", err)
 	}
-	if containsHolder(holders, wanted.Holder) {
-		return u.activeMessage(ctx, job)
-	}
+	return slices.ContainsFunc(holders, func(holder store.JobHolder) bool { return holder.Holder == name }), nil
+}
+
+// join gives an active job one more holder.
+func (u *unit) join(ctx context.Context, job *store.JobActive, wanted client.NewJob, rules config.Kind) (client.Job, error) {
 	wantAgain(job)
 	job.ExpiresAt = laterExpiry(job.ExpiresAt, wanted.ExpiresAt)
 	if wanted.Pool != nil && job.State == store.Waiting && rules.AllowsMove(job.Pool, *wanted.Pool) {
@@ -160,24 +174,28 @@ func (u *unit) welcome(ctx context.Context, job *store.JobActive, holder, how st
 	return u.tell(ctx, n)
 }
 
-// reuse gives a finished job one more holder, who hears of its result.
+// reuse gives a done job one more holder, who hears of its result.
 func (u *unit) reuse(ctx context.Context, done *store.JobHistory, holder string) (client.Job, error) {
-	job, err := u.AddHolderToHistory(ctx, store.AddHolderToHistoryParams{ID: done.ID, FinishedAt: done.FinishedAt, Holder: holder})
+	err := u.AddLateHolder(ctx, store.AddLateHolderParams{JobID: done.ID, FinishedAt: done.FinishedAt, Holder: holder, Since: u.now})
 	if err != nil {
 		return client.Job{}, fmt.Errorf("save the holder: %w", err)
 	}
-	if err := u.note(ctx, job.ID, job.Attempt, "reused", map[string]any{"holder": holder}); err != nil {
+	sequence, err := u.CountReuse(ctx, store.CountReuseParams{ID: done.ID, FinishedAt: done.FinishedAt})
+	if err != nil {
+		return client.Job{}, fmt.Errorf("count the reuse: %w", err)
+	}
+	if err := u.note(ctx, done.ID, done.Attempt, "reused", map[string]any{"holder": holder}); err != nil {
 		return client.Job{}, err
 	}
 	err = u.tell(ctx, news{
-		job: job.ID, publicID: job.PublicID, kind: job.Kind, key: job.Key, holders: []string{holder},
-		sequence: job.Sequence, to: job.State, attempt: job.Attempt, result: job.Result,
+		job: done.ID, publicID: done.PublicID, kind: done.Kind, key: done.Key, holders: []string{holder},
+		sequence: sequence, to: done.State, attempt: done.Attempt, result: done.Result,
 		traceparent: telemetry.Traceparent(ctx),
 	})
 	if err != nil {
 		return client.Job{}, err
 	}
-	return finishedMessage(&job)
+	return finishedMessage(done)
 }
 
 // laterExpiry returns the later of two expiries, where none is the latest.
@@ -224,17 +242,40 @@ func (s *Service) Release(ctx context.Context, id, holder string) (client.Job, e
 		if err != nil {
 			return err
 		}
-		if active == nil {
-			job, err = u.finishedJob(ctx, id)
-			return err
+		if active != nil {
+			err = u.letGo(ctx, active, holder)
+		} else {
+			err = u.letGoOfFinished(ctx, id, holder)
 		}
-		if err := u.letGo(ctx, active, holder); err != nil {
+		if err != nil {
 			return err
 		}
 		job, err = u.jobMessage(ctx, id)
 		return err
 	})
 	return job, err
+}
+
+// letGoOfFinished takes a holder off a finished job, so that nobody runs it
+// again for them. The job's key must be locked.
+func (u *unit) letGoOfFinished(ctx context.Context, id, holder string) error {
+	finished, err := optional(u.FindHistory(ctx, id))
+	if err != nil {
+		return err
+	}
+	if finished == nil {
+		return ErrNotFound
+	}
+	released, err := u.ReleaseHolderFromHistory(ctx, store.ReleaseHolderFromHistoryParams{
+		ID: finished.ID, FinishedAt: finished.FinishedAt, Holder: holder,
+	})
+	if err != nil {
+		return fmt.Errorf("release the holder: %w", err)
+	}
+	if released == 0 {
+		return nil
+	}
+	return u.note(ctx, finished.ID, finished.Attempt, "released", map[string]any{"holder": holder})
 }
 
 func (u *unit) letGo(ctx context.Context, job *store.JobActive, holder string) error {
@@ -270,14 +311,18 @@ func (u *unit) requestStop(ctx context.Context, job *store.JobActive, reason sto
 	return u.save(ctx, job)
 }
 
-// lockWithKey locks an active job and its key, in the order everything does. It
-// returns nil when the job isn't active.
+// lockWithKey locks a job's key and, if the job is active, the job, in the order
+// everything does. It returns nil when the job is finished. While the key is
+// locked the job stays where it is.
 func (u *unit) lockWithKey(ctx context.Context, id string) (*store.JobActive, error) {
-	seen, err := optional(u.FindActive(ctx, id))
-	if seen == nil || err != nil {
+	key, err := optional(u.KeyOf(ctx, id))
+	if err != nil {
 		return nil, err
 	}
-	if err := u.LockKey(ctx, store.LockKeyParams{Kind: seen.Kind, Key: seen.Key}); err != nil {
+	if key == nil {
+		return nil, ErrNotFound
+	}
+	if err := u.LockKey(ctx, store.LockKeyParams{Kind: key.Kind, Key: key.Key}); err != nil {
 		return nil, fmt.Errorf("lock the key: %w", err)
 	}
 	return optional(u.LockActive(ctx, id))
@@ -336,11 +381,15 @@ func (s *Service) RerunFailed(ctx context.Context, call client.RerunMany) (clien
 }
 
 func (s *Service) rerun(ctx context.Context, u *unit, id, by string, until time.Time, toPool *string) (bool, error) {
+	active, err := u.lockWithKey(ctx, id)
+	if active != nil || err != nil {
+		return false, err
+	}
 	failed, err := optional(u.FindHistory(ctx, id))
 	if err != nil {
 		return false, err
 	}
-	if failed == nil || failed.State != store.Failed || failed.FinishedAt.After(until) {
+	if failed == nil || failed.State != store.Failed || failed.FinishedAt.After(until) || len(failed.Holders) == 0 {
 		return false, nil
 	}
 	rules, err := s.rules(failed.Kind)
@@ -354,20 +403,12 @@ func (s *Service) rerun(ctx context.Context, u *unit, id, by string, until time.
 	if !rules.AllowsPool(pool) {
 		return false, invalidf("kind %s doesn't run in pool %s", failed.Kind, pool)
 	}
-
-	if err := u.LockKey(ctx, store.LockKeyParams{Kind: failed.Kind, Key: failed.Key}); err != nil {
-		return false, fmt.Errorf("lock the key: %w", err)
-	}
 	other, err := optional(u.LockActiveByKey(ctx, store.LockActiveByKeyParams{Kind: failed.Kind, Key: failed.Key}))
 	if other != nil || err != nil {
 		return false, err
 	}
-	taken, err := u.DeleteHistory(ctx, store.DeleteHistoryParams{ID: failed.ID, FinishedAt: failed.FinishedAt})
-	if err != nil {
+	if err := u.DeleteHistory(ctx, store.DeleteHistoryParams{ID: failed.ID, FinishedAt: failed.FinishedAt}); err != nil {
 		return false, fmt.Errorf("take the job out of the history: %w", err)
-	}
-	if taken == 0 {
-		return false, nil // another call was faster, and the job has finished again since
 	}
 	return true, u.revive(ctx, failed, pool, by)
 }

@@ -85,7 +85,7 @@ func serve(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	defer pool.Close()
+	defer store.Close(pool)
 	lock, err := leader.New(url, log)
 	if err != nil {
 		return err
@@ -93,13 +93,8 @@ func serve(ctx context.Context) (err error) {
 
 	metrics := telemetry.NewMetrics(pool, lock.Active)
 	deliverer := events.NewDeliverer(pool, settings.Events, eventsURL, secret, clock.Real{}, log)
-	// The service signals the dispatcher, and the dispatcher hands out through the
-	// service.
-	var service *jobs.Service
-	dispatcher := dispatch.New(func(ctx context.Context, pool string, asking []jobs.Slots) (jobs.Handout, error) {
-		return service.HandOut(ctx, pool, asking)
-	}, metrics.Claim, log)
-	service = jobs.NewService(pool, settings, clock.Real{}, signals{dispatcher, deliverer})
+	dispatcher := dispatch.New(metrics.Claim, log)
+	service := jobs.NewService(pool, settings, clock.Real{}, signals{dispatcher, deliverer})
 	server := &http.Server{
 		Handler: httpapi.New(httpapi.Parts{
 			Jobs: service, Asker: dispatcher, AskWait: settings.Workers.AskWait.Std(), Keys: access.NewKeys(pool, clock.Real{}), Schemas: schemas,
@@ -160,7 +155,7 @@ type term struct {
 }
 
 func (t *term) lead(ctx context.Context, ready func()) error {
-	since := clock.Real{}.Now()
+	timers := t.service.NewTimers()
 	if err := store.CheckMigrated(ctx, t.pool); err != nil {
 		return err
 	}
@@ -174,11 +169,11 @@ func (t *term) lead(ctx context.Context, ready func()) error {
 	defer t.metrics.Forget()
 
 	var loops sync.WaitGroup
-	loops.Go(func() { t.dispatcher.Run(ctx) })
+	loops.Go(func() { t.dispatcher.Run(ctx, t.service) })
 	loops.Go(func() { t.deliverer.Run(ctx) })
 	loops.Go(func() {
 		t.every(ctx, sweepEvery, "timers", func(ctx context.Context) error {
-			err := t.service.Sweep(ctx, since)
+			err := timers.Sweep(ctx)
 			t.metrics.Sweep(err)
 			return err
 		})

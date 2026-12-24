@@ -12,11 +12,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
@@ -100,80 +101,82 @@ func (d *Deliverer) EventsWaiting() {
 	}
 }
 
-// Run delivers events until ctx ends.
+// Run delivers events until ctx ends. Each of the places for an event on its way
+// is filled again as soon as it is free, so one that hangs holds up only the
+// events of its own job.
 func (d *Deliverer) Run(ctx context.Context) {
 	ticker := time.NewTicker(lookEvery)
 	defer ticker.Stop()
+	onTheirWay := make(map[int64]bool) // by job
+	done := make(chan int64)
 	for {
+		if err := d.send(ctx, onTheirWay, done); err != nil && ctx.Err() == nil {
+			d.log.WarnContext(ctx, "couldn't look at the outbox, trying again", "error", err)
+		}
 		select {
 		case <-ctx.Done():
+			for range onTheirWay {
+				<-done
+			}
 			return
+		case job := <-done:
+			delete(onTheirWay, job)
 		case <-d.wake:
 		case <-ticker.C:
 		}
-		for {
-			sent, err := d.Round(ctx)
-			if err != nil && ctx.Err() == nil {
-				d.log.WarnContext(ctx, "couldn't work on the outbox, trying again", "error", err)
-			}
-			if sent == 0 || err != nil {
-				break
-			}
-		}
 	}
 }
 
-// Round sends the events that are due, at most one for each job, and returns how
-// many arrived.
-func (d *Deliverer) Round(ctx context.Context) (arrived int, err error) {
-	due, err := store.New(d.db).DueEvents(ctx, store.DueEventsParams{Now: d.clock.Now(), AtMost: atOnce})
+// send starts as many events that are due as there are free places.
+func (d *Deliverer) send(ctx context.Context, onTheirWay map[int64]bool, done chan<- int64) error {
+	free := atOnce - len(onTheirWay)
+	if free == 0 {
+		return nil
+	}
+	// Never nil, which Postgres would take for "unknown" and find nothing.
+	busy := slices.AppendSeq([]int64{}, maps.Keys(onTheirWay))
+	due, err := store.New(d.db).DueEvents(ctx, store.DueEventsParams{Now: d.clock.Now(), Busy: busy, AtMost: free})
 	if err != nil {
-		return 0, fmt.Errorf("look for due events: %w", err)
+		return fmt.Errorf("look for due events: %w", err)
 	}
-	var (
-		wait     sync.WaitGroup
-		mu       sync.Mutex
-		problems []error
-	)
 	for _, event := range due {
-		wait.Go(func() {
-			ok, err := d.deliver(ctx, event)
-			mu.Lock()
-			defer mu.Unlock()
-			if ok {
-				arrived++
+		onTheirWay[event.JobID] = true
+		go func() {
+			if err := d.deliver(ctx, event); err != nil && ctx.Err() == nil {
+				d.log.WarnContext(ctx, "couldn't note what became of an event; it is sent again", "event", event.EventID, "error", err)
 			}
-			problems = append(problems, err)
-		})
+			done <- event.JobID
+		}()
 	}
-	wait.Wait()
-	return arrived, errors.Join(problems...)
+	return nil
 }
 
-func (d *Deliverer) deliver(ctx context.Context, event store.Outbox) (arrived bool, err error) {
+// deliver sends one event, and notes whether it arrived or when to try again.
+func (d *Deliverer) deliver(ctx context.Context, event store.Outbox) error {
 	if event.Traceparent != nil {
 		ctx = telemetry.Continue(ctx, *event.Traceparent)
 	}
 	queries := store.New(d.db)
-	sendErr := d.send(ctx, event)
-	if sendErr == nil {
+	problem := d.post(ctx, event)
+	if problem == nil {
 		if err := queries.EventArrived(ctx, event.ID); err != nil {
-			return false, fmt.Errorf("take an event off the outbox: %w", err)
+			return fmt.Errorf("take an event off the outbox: %w", err)
 		}
-		return true, nil
+		return nil
 	}
 	if ctx.Err() != nil {
-		return false, nil //nolint:nilerr // the server is stopping: this says nothing about the receiver
+		return nil //nolint:nilerr // the server is stopping: this says nothing about the receiver
 	}
 	wait := d.waitAfter(event.Tries + 1)
-	d.log.WarnContext(ctx, "an event didn't arrive", "event", event.EventID, "tries", event.Tries+1, "next_in", wait.String(), "error", sendErr)
-	if err := queries.EventFailed(ctx, store.EventFailedParams{ID: event.ID, NextTryAt: d.clock.Now().Add(wait)}); err != nil {
-		return false, fmt.Errorf("put an event off: %w", err)
+	d.log.WarnContext(ctx, "an event didn't arrive", "event", event.EventID, "tries", event.Tries+1, "next_in", wait.String(), "error", problem)
+	err := queries.EventFailed(ctx, store.EventFailedParams{ID: event.ID, JobID: event.JobID, NextTryAt: d.clock.Now().Add(wait)})
+	if err != nil {
+		return fmt.Errorf("put an event off: %w", err)
 	}
-	return false, nil
+	return nil
 }
 
-func (d *Deliverer) send(ctx context.Context, event store.Outbox) error {
+func (d *Deliverer) post(ctx context.Context, event store.Outbox) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, d.url, bytes.NewReader(event.Body))
 	if err != nil {
 		return fmt.Errorf("make the call: %w", err)

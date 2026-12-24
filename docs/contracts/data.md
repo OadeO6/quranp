@@ -32,6 +32,7 @@ The layout itself is code: the numbered migrations in `jobline/server/internal/s
 | `job_holder` | active job and holder | since when it needs the job, and when it let go; kept, so that a late repeat of its enqueue is recognised |
 | `job_attempt` | try of an active job | worker, state, times, failure |
 | `job_history` | finished job, whole; partitioned by month | the same, with its end state, result or failure, holders and attempts. A finished job leaves the three tables above |
+| `job_history_holder` | holder who asked for a job after it was done; partitioned by month | kept apart, because a result that is reused often has many |
 | `job_event` | thing that happened; partitioned by month | job, attempt, kind, time, data |
 | `worker_session` | start of a worker program | the worker's name, what it serves, build, places, last seen, live, lost or gone |
 | `credential` | client or worker | name, role, hash of its key, withdrawn or not |

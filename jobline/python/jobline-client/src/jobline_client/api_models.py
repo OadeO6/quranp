@@ -28,7 +28,7 @@ class Problem(BaseModel):
 
 class ProblemCode(StrEnum):
     """
-    The codes in use.
+    The codes in use. An answer: `invalid` (the message or what it asks for is wrong), `unauthorized` (the key is unknown, withdrawn or for the other side), `job_not_found`, `attempt_over` (the attempt was declared lost), `session_over` (say `hello` with a new session). Try again: `not_active` (this copy is a spare), `unavailable` (the database can't be asked now), `internal` (a fault in Jobline).
     """
 
     INVALID = "invalid"
@@ -178,7 +178,7 @@ class Reran(BaseModel):
     """
     left: list[str]
     """
-    Still failed, because another job with the same kind and key is active or the kind may not run in the pool asked for.
+    Still failed, because another job with the same kind and key is active, nobody holds it any more, or the kind may not run in the pool asked for.
     """
     next: str | None = None
     """
@@ -226,7 +226,7 @@ class Job(BaseModel):
     pool: str
     holders: list[str]
     """
-    Who needs it now; without those who let go.
+    Who needs it, without those who let go. For a finished job, who needed it at its end; those who asked for its result later aren't listed.
     """
     input: dict[str, Any]
     fairness_key: str | None = None

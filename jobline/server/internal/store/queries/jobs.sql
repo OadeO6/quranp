@@ -24,6 +24,13 @@ INSERT INTO job_active (
 )
 RETURNING *;
 
+-- name: KeyOf :one
+-- In one statement, so that a job on its way in or out of the history is found.
+SELECT kind, key FROM job_active WHERE job_active.public_id = $1
+UNION ALL
+SELECT kind, key FROM job_history WHERE job_history.public_id = $1
+LIMIT 1;
+
 -- name: FindActive :one
 SELECT * FROM job_active WHERE public_id = $1;
 
@@ -80,7 +87,14 @@ SELECT * FROM job_history WHERE public_id = $1;
 
 -- name: FindHistoryHeldBy :one
 SELECT * FROM job_history
-WHERE kind = $1 AND key = $2 AND sqlc.arg(holder)::text = ANY (holders || released)
+WHERE kind = $1 AND key = $2 AND (
+    sqlc.arg(holder)::text = ANY (holders || released)
+    OR EXISTS (
+        SELECT FROM job_history_holder AS late
+        WHERE late.job_id = job_history.id AND late.finished_at = job_history.finished_at
+            AND late.holder = sqlc.arg(holder)::text
+    )
+)
 ORDER BY finished_at DESC, id DESC
 LIMIT 1;
 
@@ -90,12 +104,19 @@ WHERE kind = $1 AND key = $2 AND state = 'done'
 ORDER BY finished_at DESC, id DESC
 LIMIT 1;
 
--- name: AddHolderToHistory :one
-UPDATE job_history SET holders = array_append(holders, sqlc.arg(holder)::text), sequence = sequence + 1
-WHERE id = $1 AND finished_at = $2
-RETURNING *;
+-- name: AddLateHolder :exec
+INSERT INTO job_history_holder (job_id, finished_at, holder, since) VALUES ($1, $2, $3, $4);
 
--- name: DeleteHistory :execrows
+-- name: CountReuse :one
+UPDATE job_history SET sequence = sequence + 1 WHERE id = $1 AND finished_at = $2 RETURNING sequence;
+
+-- name: ReleaseHolderFromHistory :execrows
+UPDATE job_history SET
+    holders = array_remove(holders, sqlc.arg(holder)::text),
+    released = array_append(released, sqlc.arg(holder)::text)
+WHERE id = $1 AND finished_at = $2 AND sqlc.arg(holder)::text = ANY (holders);
+
+-- name: DeleteHistory :exec
 DELETE FROM job_history WHERE id = $1 AND finished_at = $2;
 
 -- name: ListFailed :many
@@ -135,8 +156,9 @@ INSERT INTO job_event (job_id, attempt, kind, at, data) VALUES ($1, $2, $3, $4, 
 SELECT * FROM job_event WHERE job_id = $1 ORDER BY id;
 
 -- name: AddToOutbox :exec
+-- Behind an event of the same job that was put off, it is put off too.
 INSERT INTO outbox (event_id, job_id, body, traceparent, created_at, next_try_at)
-VALUES ($1, $2, $3, $4, $5, $5);
+VALUES ($1, $2, $3, $4, $5, greatest($5, (SELECT max(next_try_at) FROM outbox WHERE job_id = $2)));
 
 -- name: ActiveKindsAndPools :many
 -- What the configuration must still know.

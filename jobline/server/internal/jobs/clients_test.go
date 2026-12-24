@@ -41,8 +41,8 @@ type bench struct {
 	db    *pgxpool.Pool
 	clock *clock.Simulated
 	woken signals
-	// started is when this server became active.
-	started time.Time
+	// timers are those of a server that was active from the beginning.
+	timers *jobs.Timers
 }
 
 type signals struct {
@@ -75,8 +75,8 @@ func newBench(t *testing.T) *bench {
 	if err := store.EnsurePartitions(t.Context(), b.db, b.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
-	b.started = b.clock.Now()
 	b.Service = jobs.NewService(b.db, parsed, b.clock, &b.woken)
+	b.timers = b.NewTimers()
 	return b
 }
 

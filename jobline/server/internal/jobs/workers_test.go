@@ -1,18 +1,24 @@
 package jobs_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
 
 	"jobline/server/internal/api/client"
 	"jobline/server/internal/api/common"
 	"jobline/server/internal/api/worker"
 	"jobline/server/internal/jobs"
+	"jobline/server/internal/telemetry"
 )
 
 // hand is a worker as the server sees it: a name and a session.
@@ -40,15 +46,20 @@ func (h *hand) hello() {
 // take asks for work the way the HTTP side and the dispatcher do together.
 func (h *hand) take(free int, holding ...worker.AttemptRef) []worker.GivenJob {
 	h.b.t.Helper()
-	session, missed, err := h.b.Asking(h.b.t.Context(), h.name, worker.Ask{Session: h.session, Free: free, Holding: holding})
+	session, err := h.b.Asking(h.b.t.Context(), h.name, h.session)
 	if err != nil {
 		h.b.t.Fatal(err)
 	}
-	if len(missed) > 0 {
-		return missed
+	asking := []jobs.Slots{{Session: *session, Free: free, Holding: holding}}
+	missed, err := h.b.Missed(h.b.t.Context(), asking)
+	if err != nil {
+		h.b.t.Fatal(err)
+	}
+	if given := missed[session.ID]; len(given) > 0 {
+		return given
 	}
 	for _, pool := range h.pools {
-		handout, err := h.b.HandOut(h.b.t.Context(), pool, []jobs.Slots{{Session: *session, Free: free}})
+		handout, err := h.b.HandOut(h.b.t.Context(), pool, asking)
 		if err != nil {
 			h.b.t.Fatal(err)
 		}
@@ -118,7 +129,7 @@ func (b *bench) pass(d time.Duration, alive ...*hand) {
 				b.t.Fatal(err)
 			}
 		}
-		if err := b.Sweep(b.t.Context(), b.started); err != nil {
+		if err := b.timers.Sweep(b.t.Context()); err != nil {
 			b.t.Fatal(err)
 		}
 	}
@@ -300,6 +311,102 @@ func TestAWorkersOwnOldAttemptIsOverToo(t *testing.T) {
 	h.mustFinish(next, worker.Done)
 }
 
+// A worker is only silent if somebody listened.
+func TestNoWorkerIsLostWhileNobodyListened(t *testing.T) {
+	b := newBench(t)
+	h := b.worker("w", "slow")
+	wanted := ask("render", "a", "h")
+	wanted.Pool = new("slow")
+	job, _ := b.enqueue(wanted)
+	h.start(h.takeOne())
+	still := func(when string) {
+		t.Helper()
+		if got := b.get(job.Id); got.State != client.Running {
+			t.Fatalf("%s the job is %s", when, got.State)
+		}
+	}
+	// Another copy becomes active, long after the last sign of life.
+	b.clock.Advance(20 * time.Second)
+	b.timers = b.NewTimers()
+	b.pass(29 * time.Second)
+	still("29 seconds after the start")
+	// This one stands still for a while, as a stopped process does.
+	b.clock.Advance(20 * time.Second)
+	b.pass(29 * time.Second)
+	still("29 seconds after it woke up")
+	b.pass(2 * time.Second)
+	if got := b.get(job.Id); got.State != client.Waiting {
+		t.Errorf("after 30 seconds of silence it is %s", got.State)
+	}
+}
+
+func TestAWorkerThatComesBackAtTheLastMomentKeepsItsJob(t *testing.T) {
+	b := newBench(t)
+	h := b.worker("w", "echo")
+	job, _ := b.enqueue(ask("echo", "a", "h"))
+	given := h.takeOne()
+	h.start(given)
+	// The timers saw it lost, and it reports before they come to its job.
+	if _, err := b.db.Exec(t.Context(), "UPDATE worker_session SET state = 'lost'"); err != nil {
+		t.Fatal(err)
+	}
+	h.report(given)
+	if err := jobs.LoseWithoutWorker(b.Service, t.Context(), job.Id); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.get(job.Id); got.State != client.Running {
+		t.Errorf("it is %s", got.State)
+	}
+	h.mustFinish(given, worker.Done)
+}
+
+// The two changes meet at the same job at the same moment. One of them has to
+// see what the other did.
+func TestChangesOfOneJobDontOverwriteEachOther(t *testing.T) {
+	b := newBench(t)
+	h := b.worker("w", "echo")
+	at := func(do ...func()) {
+		var together sync.WaitGroup
+		for _, one := range do {
+			together.Go(one)
+		}
+		together.Wait()
+	}
+	for i := range 60 {
+		job, _ := b.enqueue(ask("echo", fmt.Sprintf("start%d", i), "h"))
+		given := h.takeOne()
+		b.pass(29*time.Second, h)
+		b.clock.Advance(time.Second)
+		var verdict worker.Verdict
+		at(func() { verdict = h.start(given) }, func() {
+			if err := b.timers.Sweep(t.Context()); err != nil {
+				t.Error(err)
+			}
+		})
+		got := b.get(job.Id)
+		if started := got.State == client.Running; started != (verdict == worker.GoOn) {
+			t.Fatalf("the worker was told %s, and the job is %s", verdict, got.State)
+		}
+		b.release(job.Id, "h")
+		if verdict == worker.GoOn {
+			h.mustFinish(given, worker.Stopped)
+		}
+	}
+	for i := range 60 {
+		job, _ := b.enqueue(ask("echo", fmt.Sprintf("mark%d", i), "h"))
+		given := h.takeOne()
+		h.start(given)
+		at(
+			func() { h.report(given, worker.Mark{Number: 1, Doing: "x", Done: 1, Total: 2}) },
+			func() { b.release(job.Id, "h") },
+		)
+		if got := b.get(job.Id); !got.Stopping || got.Progress == nil {
+			t.Fatalf("a release and a mark at once left %+v", got)
+		}
+		h.mustFinish(given, worker.Stopped)
+	}
+}
+
 func TestAnotherWorkerCantTouchAnAttempt(t *testing.T) {
 	b := newBench(t)
 	owner, other := b.worker("owner", "echo"), b.worker("other", "echo")
@@ -420,7 +527,7 @@ func TestAWorkerThatSaysByeLosesItsJobsAtOnce(t *testing.T) {
 	if got := other.takeOne(); got.Attempt != 2 {
 		t.Errorf("got %+v", got)
 	}
-	_, _, err := b.Asking(t.Context(), h.name, worker.Ask{Session: h.session, Free: 1})
+	_, err := b.Asking(t.Context(), h.name, h.session)
 	if !errors.Is(err, jobs.ErrSessionOver) {
 		t.Errorf("asking after bye: %v", err)
 	}
@@ -458,6 +565,69 @@ func TestReleaseStopsARunningJobUnlessSomebodyWantsItAgain(t *testing.T) {
 	}
 	if told := b.lastTold(); !slices.Equal(told.Holders, []string{"h2"}) || told.Result != nil {
 		t.Errorf("told %+v", told)
+	}
+}
+
+// An ask is still open when its session says bye.
+func TestASessionThatSaidByeGetsNothing(t *testing.T) {
+	b := newBench(t)
+	h := b.worker("w", "echo")
+	session, err := b.Asking(t.Context(), h.name, h.session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Bye(t.Context(), h.name, worker.Bye{Session: h.session}); err != nil {
+		t.Fatal(err)
+	}
+	b.enqueue(ask("echo", "a", "h"))
+	handout, err := b.HandOut(t.Context(), "echo", []jobs.Slots{{Session: *session, Free: 1}})
+	if err != nil || len(handout) != 0 {
+		t.Errorf("got %+v, %v", handout, err)
+	}
+}
+
+// The first holder's repeat comes late, when somebody else's job has the key.
+func TestALateRepeatDoesntJoinSomebodyElsesJob(t *testing.T) {
+	ends := map[string]func(b *bench, h *hand, job client.Job){
+		"failed":   func(_ *bench, h *hand, _ client.Job) { h.mustFinish(h.takeOne(), worker.Failed) },
+		"done":     func(_ *bench, h *hand, _ client.Job) { h.mustFinish(h.takeOne(), worker.Done) },
+		"released": func(b *bench, _ *hand, job client.Job) { b.release(job.Id, "h1") },
+	}
+	for name, end := range ends {
+		t.Run(name, func(t *testing.T) {
+			b := newBench(t)
+			h := b.worker("w", "echo")
+			first, _ := b.enqueue(ask("mail", "a", "h1"))
+			end(b, h, first)
+			second, made := b.enqueue(ask("mail", "a", "h2"))
+			if !made {
+				t.Fatal("the second holder should get a job of its own")
+			}
+			if late, made := b.enqueue(ask("mail", "a", "h1")); made || late.Id != first.Id {
+				t.Errorf("the late repeat got %s, not %s", late.Id, first.Id)
+			}
+			if got := b.get(second.Id); !slices.Equal(got.Holders, []string{"h2"}) {
+				t.Errorf("the second job is held by %v", got.Holders)
+			}
+		})
+	}
+}
+
+func TestAFailedJobNobodyHoldsIsntRerun(t *testing.T) {
+	b := newBench(t)
+	h := b.worker("w", "echo")
+	failed := fail(b, h, "a")
+	for range 2 {
+		if got := b.release(failed.Id, "h1"); len(got.Holders) != 0 || got.State != client.Failed {
+			t.Errorf("after letting go: %+v", got)
+		}
+	}
+	if again, made := b.enqueue(ask("echo", "a", "h1")); made || again.Id != failed.Id {
+		t.Error("a holder that let go of a finished job was forgotten")
+	}
+	answer, err := b.RerunFailed(t.Context(), client.RerunMany{By: "ada", FailedUntil: b.clock.Now()})
+	if err != nil || len(answer.Jobs) != 0 || !slices.Equal(answer.Left, []string{failed.Id}) {
+		t.Errorf("got %+v, %v", answer, err)
 	}
 }
 
@@ -643,12 +813,14 @@ func TestPlacedPoolsTakeTurnsAcrossRounds(t *testing.T) {
 	keyOf := func(job worker.GivenJob) string { return b.get(job.Job).Key }
 	var order []string
 	order = append(order, keyOf(h.takeOne()))
+	b.clock.Advance(time.Millisecond)
 	put("one0", "one")
 	put("one1", "one")
 	for range 5 {
 		order = append(order, keyOf(h.take(1, h.holding()...)[0]))
 	}
-	want := []string{"many0", "one0", "many1", "one1", "many2", "many3"}
+	// "one" came after "many" had its first turn: one more for "many", then turns.
+	want := []string{"many0", "many1", "one0", "many2", "one1", "many3"}
 	if !slices.Equal(order, want) {
 		t.Errorf("got %v, want %v", order, want)
 	}
@@ -687,5 +859,138 @@ func TestTheConfigurationMustKnowTheActiveJobs(t *testing.T) {
 	}
 	if err := b.CheckConfig(t.Context()); err == nil {
 		t.Error("a job of an unknown kind went unnoticed")
+	}
+}
+
+// A result that is reused often mustn't grow with every holder, and still knows
+// each of them.
+func TestLateHoldersAreKnownButNotListed(t *testing.T) {
+	b := newBench(t)
+	h := b.worker("w", "echo")
+	job, _ := b.enqueue(ask("echo", "a", "h1"))
+	h.mustFinish(h.takeOne(), worker.Done)
+	for _, news := range []int{5, 0} { // the second time they are known
+		before := len(b.told())
+		for i := range 5 {
+			got, made := b.enqueue(ask("echo", "a", fmt.Sprintf("late%d", i)))
+			if made || got.Id != job.Id || !slices.Equal(got.Holders, []string{"h1"}) {
+				t.Fatalf("got %+v", got)
+			}
+		}
+		if told := len(b.told()) - before; told != news {
+			t.Errorf("%d events, want %d", told, news)
+		}
+	}
+	if last := b.lastTold(); last.Sequence != 8 || !slices.Equal(last.Holders, []string{"late4"}) {
+		t.Errorf("told %+v", last)
+	}
+}
+
+// While a job goes in and out of the history, everybody who looks for it finds
+// it, and a release isn't lost.
+func TestAJobIsFoundWhileItMoves(t *testing.T) {
+	b := newBench(t)
+	h := b.worker("w", "echo")
+	failed := fail(b, h, "a")
+	b.enqueue(ask("echo", "b", "h1"))
+	h.mustFinish(h.takeOne(), worker.Failed)
+
+	stop := make(chan struct{})
+	var looking sync.WaitGroup
+	var looks atomic.Int64
+	for range 4 {
+		looking.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if _, err := b.Get(t.Context(), failed.Id); err != nil {
+					t.Errorf("get: %v", err)
+					return
+				}
+				if _, err := b.Release(t.Context(), failed.Id, "stranger"); err != nil {
+					t.Errorf("release: %v", err)
+					return
+				}
+				looks.Add(1)
+			}
+		})
+	}
+	for range 60 {
+		if _, err := b.Rerun(t.Context(), failed.Id, client.Rerun{By: "ada", FailedUntil: b.clock.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		// A claim passes over a job that somebody has locked at that moment, and
+		// the dispatcher asks again.
+		given := h.take(1)
+		for ; len(given) == 0; given = h.take(1) {
+			time.Sleep(time.Millisecond)
+		}
+		h.mustFinish(given[0], worker.Failed)
+	}
+	close(stop)
+	looking.Wait()
+	if got := b.get(failed.Id); len(got.Attempts) != 61 || looks.Load() < 60 {
+		t.Errorf("%d attempts, looked %d times", len(got.Attempts), looks.Load())
+	}
+}
+
+func traceIDOf(traceparent string) string {
+	return trace.SpanContextFromContext(telemetry.Continue(context.Background(), traceparent)).TraceID().String()
+}
+
+func TestEventsStayInTheTraceOfWhoeverAsked(t *testing.T) {
+	b := newBench(t)
+	h := b.worker("w", "echo")
+	tracer := sdktrace.NewTracerProvider().Tracer("test")
+	asking, span := tracer.Start(t.Context(), "a request")
+	asked := span.SpanContext().TraceID().String()
+	job, _, err := b.Enqueue(asking, ask("echo", "a", "h1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	given := h.takeOne()
+	if given.Traceparent == nil || traceIDOf(*given.Traceparent) != asked {
+		t.Errorf("the worker was given the trace %v", given.Traceparent)
+	}
+	h.start(given)           // by a worker without tracing
+	b.pass(30 * time.Second) // and ended by a timer
+	other, _ := tracer.Start(t.Context(), "another request")
+	if _, _, err := b.Enqueue(other, ask("echo", "a", "h2")); err != nil {
+		t.Fatal(err)
+	}
+	h.mustFinish(h.takeOne(), worker.Done)
+
+	rows, err := b.db.Query(t.Context(), "SELECT body FROM outbox ORDER BY id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	seen := 0
+	for rows.Next() {
+		var body []byte
+		if err := rows.Scan(&body); err != nil {
+			t.Fatal(err)
+		}
+		var event client.JobChangedEvent
+		if err := json.Unmarshal(body, &event); err != nil {
+			t.Fatal(err)
+		}
+		want := asked
+		if slices.Equal(event.Data.Holders, []string{"h2"}) {
+			want = trace.SpanContextFromContext(other).TraceID().String()
+		}
+		if event.Traceparent == nil || traceIDOf(*event.Traceparent) != want {
+			t.Errorf("the event %s for %v is in the trace %v, not %s", event.Data.To, event.Data.Holders, event.Traceparent, want)
+		}
+		seen++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.get(job.Id); seen != 7 || got.State != client.Done {
+		t.Errorf("%d events of a job that is %s", seen, got.State)
 	}
 }

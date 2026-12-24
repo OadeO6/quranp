@@ -29,10 +29,14 @@ fi
 
 (cd "$alone/server" && go build ./... && go vet ./...)
 
-# The libraries are imported from the copy, not from the workspace's installation.
-PYTHONPATH=$(printf '%s:' "$alone"/python/*/src)
-export PYTHONPATH PYTHONDONTWRITEBYTECODE=1
-for package in "$alone"/python/*/; do
-  (cd "$package" && python -m pytest -q --import-mode=importlib -p no:cacheprovider)
-done
+# The libraries are installed from the copy, with nothing but what they declare
+# themselves. The tests that need a running Jobline are run where it is.
+python="$work/venv/bin/python"
+uv venv --quiet --python 3.12 "$work/venv"
+VIRTUAL_ENV="$work/venv" uv pip install --quiet "$alone/python/jobline-client" "$alone/python/jobline-worker" \
+  "$alone/python/jobline-testing"
+"$python" -c "import jobline_client, jobline_worker, jobline_testing.kit, jobline_testing.pretend"
+VIRTUAL_ENV="$work/venv" uv pip install --quiet "$alone/python/jobline-client[sqlalchemy]" pytest pytest-asyncio
+"$python" -c "import jobline_client.sqlalchemy"
+(cd "$alone/python" && "$python" -m pytest -q -p no:cacheprovider jobline-client jobline-worker)
 echo "jobline stands alone, and its generated code is up to date"

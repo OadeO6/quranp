@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -342,9 +341,4 @@ func attemptMessages(attempts []store.JobAttempt) []client.Attempt {
 		messages = append(messages, message)
 	}
 	return messages
-}
-
-// containsHolder says whether a holder ever asked for the job.
-func containsHolder(holders []store.JobHolder, name string) bool {
-	return slices.ContainsFunc(holders, func(holder store.JobHolder) bool { return holder.Holder == name })
 }
