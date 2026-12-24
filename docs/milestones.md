@@ -4,7 +4,7 @@ A milestone is a goal that can be seen working, with the slices of [work-plan](w
 
 ## Milestone 1: the foundation, connected, and Jobline's solid core
 
-Agreed with the owner on 2026-12-24. It replaces two larger drafts ([where to start](notes/2026-12-23-where-to-start.md)). Handed to the building session with [this brief](notes/2026-12-24-milestone-1-handover.md).
+Agreed with the owner on 2026-12-24. It replaces two larger drafts ([where to start](notes/2026-12-23-where-to-start.md)). Handed to the building session with [this brief](notes/2026-12-24-milestone-1-handover.md). Progress: [the log](notes/2026-12-24-milestone-1-log.md).
 
 **The goal:** the whole foundation in place: every technology we rely on set up, the backend's abstraction layers built and connected, the groundwork for logs, metrics and traces, two health endpoints, and Jobline's core built as the base for everything after it. At the end we have a **fully working backend skeleton** and a **working job system**, proven by tests, with no product features beyond the two small modules that prove the layers. No engine, no GPU, nothing facing the internet.
 
