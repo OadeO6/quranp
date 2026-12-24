@@ -29,6 +29,34 @@ Kept by the building session as it goes, one section per part: what was built, h
 
 **Review 3:** nothing that matters is left. **Part 1 is done.**
 
+## Part 2: Jobline's contracts and code generation
+
+**Built:** OpenAPI 3.1 for the clients' and the workers' side, a JSON Schema for the configuration, example messages that both languages must accept or refuse, `codegen.sh`, and a check that copies `jobline/` to an empty folder, generates the code again and tests it there. oapi-codegen 2.9.0 copes with OpenAPI 3.1; ogen wasn't needed.
+
+**Verified:** planted drift, a message without an example, an undeclared Python dependency and a cut-off description each fail the check.
+
+**Review 1** (3 blockers, 16 should fix, 8 minor). The blockers were sentences in the contract that lose jobs or run them twice: joining a job that is being stopped, `force` against repeated calls, and joining a job that expires. From it came decisions [0076, 0077 and 0079](../decisions.md#the-job-system), the table of what an attempt's end means, and the end of `force`.
+
+**Review 2** (1 blocker, 6 should fix, 8 minor, all fixed): a late repeat of an enqueue could join somebody else's job; a session that said `bye` still got work; two overlapping asks could get more jobs than slots; the message rules, the meaning of each refusal and the size limit were missing.
+
+## Parts 3 and 4: the Jobline server
+
+Built together, because the client's and the worker's side change the same rows; reviewed apart.
+
+**Built:** the Postgres layout; the rules of a job's life as plain functions; one transaction for each operation, with the event that reports it; the lock with its spare; direct claims and the placer; open asks woken in memory; the timers; signed events; keys, health, metrics, logs and traces; the program and its image.
+
+**Verified**
+
+* The rules line by line against the contract's table, on a simulated clock.
+* The real program against a real Postgres: a database that stops, and one that falls silent without closing anything; a spare that takes over with a job running.
+* The kill test: two copies killed or cut off from their lock at random, workers that die, fall silent and repeat calls. 160 jobs in each run: every one done once, told once, and never two attempts at a time.
+* **The tests themselves:** 29 faults were planted one at a time in a copy, such as a claim without its row lock or a lock that isn't one. 26 were caught at once. Two showed gaps and got tests of their own: an old attempt of the same worker, and a read that isn't one moment in time. The last, lost answers not being given again, is caught by the dispatcher's test and not by the kill test, which is right: the job is late then, not lost.
+* About 90 whole jobs a second on this machine while it was busy (F41).
+
+**Review of part 3** (no blocker, 6 should fix, 6 minor, all fixed): some broken messages got a 500 or a dropped connection; a database that falls silent held calls and the shutdown for ever; a release could miss a job that was being rerun; a result reused often grew with every holder.
+
+**Review of part 4** (no blocker, 10 should fix, 3 minor, all fixed): a worker of several pools only got jobs of the first; a copy that lost the lock kept its open asks; turns could starve somebody who came back ([0083](../decisions.md#queues-and-placing)); one hanging event delayed all others; the kill test didn't lose answers and didn't cut the lock; the signature was only tested against itself.
+
 ## Things to know
 
 * **A remote exists that this session didn't create.** At 12:33:54 UTC the private GitHub repository `OadeO6/quranp` was created, and at 12:34:12 the first four commits were pushed to it from this machine. No command of this session or its reviewers did that. The brief leaves remotes and pushes to the owner, so nothing was changed or pushed since; the owner is asked whether it was meant.

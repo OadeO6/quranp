@@ -937,6 +937,46 @@ func TestAJobIsFoundWhileItMoves(t *testing.T) {
 	}
 }
 
+// A read looks among the active jobs first and then in the history. Here the job
+// goes from the history to the active ones exactly in between.
+func TestAReadIsOneMomentInTime(t *testing.T) {
+	b := newBench(t)
+	h := b.worker("w", "echo")
+	failed := fail(b, h, "a")
+	move, err := b.db.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer move.Rollback(context.WithoutCancel(t.Context())) //nolint:errcheck // done already when all goes well
+	do := func(statement string) {
+		t.Helper()
+		if _, err := move.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	do("LOCK TABLE job_history IN ACCESS EXCLUSIVE MODE")
+	read := make(chan error, 1)
+	go func() {
+		_, err := b.Get(t.Context(), failed.Id)
+		read <- err
+	}()
+	for waiting := false; !waiting; time.Sleep(time.Millisecond) {
+		err := b.db.QueryRow(t.Context(), "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND relation = 'job_history'::regclass)").Scan(&waiting)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	do(`INSERT INTO job_active (public_id, kind, key, state, pool, input, created_at, queued_at)
+		SELECT public_id, kind, key, 'waiting', pool, input, created_at, queued_at FROM job_history`)
+	do("DELETE FROM job_history")
+	if err := move.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-read; err != nil {
+		t.Errorf("a job that exists all the time: %v", err)
+	}
+}
+
 func traceIDOf(traceparent string) string {
 	return trace.SpanContextFromContext(telemetry.Continue(context.Background(), traceparent)).TraceID().String()
 }
