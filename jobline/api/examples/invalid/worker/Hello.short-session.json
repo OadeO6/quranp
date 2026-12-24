@@ -1,0 +1,7 @@
+{
+  "session": "short",
+  "pools": [
+    "echo"
+  ],
+  "slots": 1
+}

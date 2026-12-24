@@ -1,0 +1,157 @@
+// Package schema checks JSON messages against Jobline's OpenAPI contracts.
+//
+// A schema in OpenAPI 3.1 is plain JSON Schema 2020-12, so the contracts
+// themselves are the check: a limit written there holds without being repeated
+// in code.
+package schema
+
+import (
+	"bytes"
+	"embed"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
+	"go.yaml.in/yaml/v3"
+	"golang.org/x/text/language"
+	"golang.org/x/text/message"
+)
+
+//go:embed common.yaml client.yaml worker.yaml
+var contracts embed.FS
+
+// Contract is one of the contract files.
+type Contract string
+
+// The contract files.
+const (
+	Common Contract = "common"
+	Client Contract = "client"
+	Worker Contract = "worker"
+)
+
+// A Set holds the schemas of all contracts, compiled.
+type Set struct {
+	schemas map[string]*jsonschema.Schema
+}
+
+// Load compiles every schema of every contract. It fails only when a contract
+// itself is broken.
+func Load() (*Set, error) {
+	compiler := jsonschema.NewCompiler()
+	compiler.DefaultDraft(jsonschema.Draft2020)
+	compiler.AssertFormat()
+
+	names := make(map[Contract][]string)
+	for _, contract := range []Contract{Common, Client, Worker} {
+		document, err := read(contract)
+		if err != nil {
+			return nil, err
+		}
+		if err := compiler.AddResource(url(contract), document); err != nil {
+			return nil, fmt.Errorf("add contract %s: %w", contract, err)
+		}
+		names[contract], err = schemaNames(document)
+		if err != nil {
+			return nil, fmt.Errorf("contract %s: %w", contract, err)
+		}
+	}
+
+	set := &Set{schemas: make(map[string]*jsonschema.Schema)}
+	for contract, schemas := range names {
+		for _, name := range schemas {
+			compiled, err := compiler.Compile(url(contract) + "#/components/schemas/" + name)
+			if err != nil {
+				return nil, fmt.Errorf("compile schema %s of %s: %w", name, contract, err)
+			}
+			set.schemas[id(contract, name)] = compiled
+		}
+	}
+	return set, nil
+}
+
+// Check says what is wrong with a message, or nil when it fits its schema.
+func (s *Set) Check(contract Contract, name string, body []byte) error {
+	compiled, ok := s.schemas[id(contract, name)]
+	if !ok {
+		return fmt.Errorf("the contract %s has no schema %s", contract, name)
+	}
+	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(body))
+	if err != nil {
+		return &InvalidError{Problems: []string{"the body is not JSON"}}
+	}
+	if err := compiled.Validate(value); err != nil {
+		if invalid, ok := errors.AsType[*jsonschema.ValidationError](err); ok {
+			return &InvalidError{Problems: problems(invalid)}
+		}
+		return fmt.Errorf("check a message against %s of %s: %w", name, contract, err)
+	}
+	return nil
+}
+
+// Names lists the schemas of a contract.
+func (s *Set) Names(contract Contract) []string {
+	var names []string
+	for key := range s.schemas {
+		if name, ok := strings.CutPrefix(key, string(contract)+"/"); ok {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// InvalidError is a message that doesn't fit its schema.
+type InvalidError struct {
+	// Problems names each wrong place and what is wrong there.
+	Problems []string
+}
+
+func (e *InvalidError) Error() string {
+	return strings.Join(e.Problems, "; ")
+}
+
+func read(contract Contract) (any, error) {
+	raw, err := contracts.ReadFile(string(contract) + ".yaml")
+	if err != nil {
+		return nil, fmt.Errorf("read contract %s: %w", contract, err)
+	}
+	var document any
+	if err := yaml.Unmarshal(raw, &document); err != nil {
+		return nil, fmt.Errorf("parse contract %s: %w", contract, err)
+	}
+	return document, nil
+}
+
+func schemaNames(document any) ([]string, error) {
+	root, _ := document.(map[string]any)
+	components, _ := root["components"].(map[string]any)
+	schemas, ok := components["schemas"].(map[string]any)
+	if !ok {
+		return nil, errors.New("it has no components.schemas")
+	}
+	names := make([]string, 0, len(schemas))
+	for name := range schemas {
+		names = append(names, name)
+	}
+	return names, nil
+}
+
+// problems flattens the validator's tree to its leaves, which are the causes.
+func problems(err *jsonschema.ValidationError) []string {
+	if len(err.Causes) == 0 {
+		place := "/" + strings.Join(err.InstanceLocation, "/")
+		what := err.ErrorKind.LocalizedString(message.NewPrinter(language.English))
+		return []string{place + ": " + what}
+	}
+	var all []string
+	for _, cause := range err.Causes {
+		all = append(all, problems(cause)...)
+	}
+	return all
+}
+
+// url is where the compiler knows a contract by; it is never fetched.
+func url(contract Contract) string { return "contract:///" + string(contract) + ".yaml" }
+
+func id(contract Contract, name string) string { return string(contract) + "/" + name }

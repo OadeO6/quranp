@@ -1,0 +1,73 @@
+openapi: 3.1.0
+info:
+  title: Jobline, what both sides share
+  version: 0.1.0
+paths: {}
+components:
+  securitySchemes:
+    key:
+      type: http
+      scheme: bearer
+      description: A key of its own for each client and each worker; it can be withdrawn alone.
+
+  responses:
+    Problem:
+      description: The call was refused or failed; `code` says why.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+
+  schemas:
+    Problem:
+      description: An RFC 9457 problem. Programs decide by `code`, never by the texts.
+      type: object
+      required: [type, title, status, code]
+      properties:
+        type: { type: string, description: Always `about:blank`; `code` carries the meaning. }
+        title: { type: string }
+        status: { type: integer }
+        code:
+          type: string
+          description: >-
+            One of `ProblemCode`. Left open, because new codes may be added; treat an unknown one by
+            its HTTP status.
+        detail: { type: string }
+
+    ProblemCode:
+      type: string
+      description: The codes in use.
+      enum:
+        - invalid
+        - unauthorized
+        - job_not_found
+        - attempt_over
+        - session_over
+        - not_active
+        - unavailable
+        - internal
+
+    Failure:
+      description: Why an attempt or a job failed.
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: >-
+            A short code. The worker chooses its own; Jobline itself uses `lost`, `not_started`,
+            `stuck`, `time_limit`, `expired` and `released`.
+        message:
+          type: string
+          maxLength: 10000
+          description: Details for a person.
+
+    Progress:
+      description: The latest progress mark.
+      type: object
+      required: [doing, done, total]
+      properties:
+        doing: { type: string, minLength: 1, maxLength: 100 }
+        done: { type: number, format: double, minimum: 0 }
+        total: { type: number, format: double, minimum: 0 }

@@ -1,0 +1,42 @@
+{
+  "jobs": [
+    {
+      "id": "j_1",
+      "kind": "echo",
+      "key": "k1",
+      "state": "failed",
+      "pool": "echo",
+      "holders": [
+        "h1"
+      ],
+      "input": {},
+      "stopping": false,
+      "attempts": [
+        {
+          "number": 1,
+          "worker": "w1",
+          "state": "failed",
+          "given_at": "2026-12-24T10:00:01.250123Z",
+          "started_at": "2026-12-24T10:00:01.250123Z",
+          "ended_at": "2026-12-24T10:00:02.250123Z",
+          "failure": {
+            "reason": "not_audio",
+            "message": "no audio stream"
+          }
+        }
+      ],
+      "times": {
+        "created_at": "2026-12-24T10:00:00.250123Z",
+        "queued_at": "2026-12-24T10:00:00.250123Z",
+        "given_at": "2026-12-24T10:00:01.250123Z",
+        "started_at": "2026-12-24T10:00:01.250123Z",
+        "finished_at": "2026-12-24T10:00:02.250123Z"
+      },
+      "failure": {
+        "reason": "not_audio",
+        "message": "no audio stream"
+      }
+    }
+  ],
+  "next": "b3BhcXVl"
+}

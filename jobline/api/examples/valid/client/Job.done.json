@@ -1,0 +1,54 @@
+{
+  "id": "j_7k2m9q",
+  "kind": "process",
+  "key": "sha256:ab12|waqf=0",
+  "state": "done",
+  "pool": "gpu",
+  "holders": [
+    "r_5521",
+    "r_5522"
+  ],
+  "input": {
+    "audio": "working-audio/ab12.flac",
+    "samples": 9007199254740993
+  },
+  "fairness_key": "g_81",
+  "size": 61.5,
+  "stopping": false,
+  "progress": {
+    "doing": "storing",
+    "done": 4,
+    "total": 4
+  },
+  "result": {
+    "place": "processed/j_7k2m9q/2"
+  },
+  "attempts": [
+    {
+      "number": 1,
+      "worker": "cpu-node-1",
+      "state": "lost",
+      "given_at": "2026-12-24T10:00:01.250123Z",
+      "started_at": "2026-12-24T10:00:02.250123Z",
+      "ended_at": "2026-12-24T10:00:05.250123Z",
+      "failure": {
+        "reason": "lost"
+      }
+    },
+    {
+      "number": 2,
+      "worker": "gpu-a",
+      "state": "done",
+      "given_at": "2026-12-24T10:00:05.250123Z",
+      "started_at": "2026-12-24T10:00:06.250123Z",
+      "ended_at": "2026-12-24T10:00:09.250123Z"
+    }
+  ],
+  "times": {
+    "created_at": "2026-12-24T10:00:00.250123Z",
+    "queued_at": "2026-12-24T10:00:00.250123Z",
+    "given_at": "2026-12-24T10:00:05.250123Z",
+    "started_at": "2026-12-24T10:00:06.250123Z",
+    "finished_at": "2026-12-24T10:00:09.250123Z"
+  }
+}

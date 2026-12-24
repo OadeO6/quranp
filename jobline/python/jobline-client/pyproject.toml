@@ -1,0 +1,10 @@
+[project]
+name = "jobline-client"
+version = "0.1.0"
+description = "Ask Jobline for jobs from inside your own database transaction"
+requires-python = ">=3.12"
+dependencies = ["pydantic>=2.14,<3"]
+
+[build-system]
+requires = ["uv_build>=0.13.6,<0.14"]
+build-backend = "uv_build"

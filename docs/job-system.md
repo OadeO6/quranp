@@ -35,8 +35,8 @@ Our own system for all background work. **Jobline** is its working name; the fin
 | for | standard |
 |---|---|
 | its API and the worker protocol | HTTP and JSON, described in **OpenAPI 3.1**, so a client can be generated for any language ([contracts/job-system-api](contracts/job-system-api.md), [contracts/worker-protocol](contracts/worker-protocol.md)) |
-| asking twice safely | the `Idempotency-Key` header, and job keys |
-| telling others about changes | webhooks in the **CloudEvents 1.0** format, signed, repeated until received |
+| asking twice safely | job keys, and the holder every enqueue names ([0076](decisions.md#the-job-system)) |
+| telling others about changes | webhooks in the **CloudEvents 1.0** format, signed as **Standard Webhooks** describes ([0078](decisions.md#the-job-system)), repeated until received |
 | following one request through everything | **W3C Trace Context** (`traceparent`); traces with **OpenTelemetry** |
 | metrics | **Prometheus** format, shown in Grafana |
 | configuration | one file declaring kinds, pools and rules, checked against a schema at start |
@@ -69,7 +69,7 @@ Postgres has known limits as a queue. The systems that run on it at scale (Hatch
 | one active server, one placer | a Postgres advisory lock. Spares wait for it and take over if the active one stops |
 | a waiting worker hears of new work at once | its `ask` is held open (long polling), and the active server wakes it in its own memory |
 | a try later | the job's `next try at`; a failed try sets it further ahead each time |
-| a lost worker | its jobs go back to waiting after its signs of life stop |
+| a lost worker | its jobs go back to waiting after its signs of life stop. From then on its attempt is over: whatever it still reports about it is refused ([0077](decisions.md#the-job-system)) |
 
 **One placer, for placed kinds.** Only the active server hands out placed jobs, one decision after another, whenever something changes: a job arrives, a slot asks for work, an attempt ends, a timer fires. Fair turns and the overflow budget are therefore exact, and there are no races between placers. One decision takes a few milliseconds; we expect a few jobs a second at most. **Direct kinds** don't use the placer: a worker asks for the kinds it serves and gets the oldest job whose time has come.
 

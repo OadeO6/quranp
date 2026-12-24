@@ -1,0 +1,25 @@
+{
+  "specversion": "1.0",
+  "id": "e_01",
+  "source": "jobline",
+  "type": "jobline.job_changed",
+  "subject": "j_1",
+  "time": "2026-12-24T10:00:09.250123Z",
+  "datacontenttype": "application/json",
+  "data": {
+    "job": "j_1",
+    "kind": "echo",
+    "key": "k1",
+    "holders": [
+      "h1"
+    ],
+    "sequence": 3,
+    "from": "running",
+    "to": "failed",
+    "attempt": 1,
+    "failure": {
+      "reason": "not_audio",
+      "message": "no audio stream"
+    }
+  }
+}

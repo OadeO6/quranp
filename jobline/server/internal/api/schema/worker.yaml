@@ -1,0 +1,288 @@
+openapi: 3.1.0
+info:
+  title: Jobline, the workers' side
+  version: 0.1.0
+  description: >-
+    How a program that runs jobs plugs into Jobline. The worker makes every call. Every call may be
+    repeated: an attempt is known by its job and number, and the second time changes nothing.
+
+
+    An attempt belongs to its worker until it is over: finished, or declared lost because the worker
+    was silent, never started it, or didn't stop when asked. From then on every call about it is
+    answered `over` (or refused with `attempt_over`), whatever the worker did meanwhile, and only
+    then can the job be given out again.
+security:
+  - key: []
+paths:
+  /v1/worker/hello:
+    post:
+      operationId: hello
+      summary: I am here
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Hello' }
+      responses:
+        '200':
+          description: Welcome, and how often to call.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Welcome' }
+        default: { $ref: './common.yaml#/components/responses/Problem' }
+
+  /v1/worker/ask:
+    post:
+      operationId: ask
+      summary: I have free slots
+      description: >-
+        Held open until there is work or the wait is over; then the list is empty. An attempt that
+        was given to this session before, hasn't started and isn't in `holding` is in the answer
+        again, so nothing is stranded when an answer gets lost.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Ask' }
+      responses:
+        '200':
+          description: The jobs to run, at most one for each free slot.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Given' }
+        default: { $ref: './common.yaml#/components/responses/Problem' }
+
+  /v1/worker/started:
+    post:
+      operationId: started
+      summary: An attempt is running
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Started' }
+      responses:
+        '200':
+          description: What to do with it.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AttemptVerdict' }
+        default: { $ref: './common.yaml#/components/responses/Problem' }
+
+  /v1/worker/report:
+    post:
+      operationId: report
+      summary: I am alive, and this is how far my attempts are
+      description: >-
+        A sign of life for the session, to be sent every `report_every_s` seconds even without any
+        attempt, and at once with a new mark.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Report' }
+      responses:
+        '200':
+          description: What to do with each attempt named in the report.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Verdicts' }
+        default: { $ref: './common.yaml#/components/responses/Problem' }
+
+  /v1/worker/finish:
+    post:
+      operationId: finish
+      summary: An attempt ended
+      description: >-
+        Repeat it until it is answered. Refused with `attempt_over` when the attempt was over
+        already for another reason; the result then doesn't count.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Finish' }
+      responses:
+        '204': { description: Recorded, now or by an earlier call. }
+        default: { $ref: './common.yaml#/components/responses/Problem' }
+
+  /v1/worker/bye:
+    post:
+      operationId: bye
+      summary: I am going away
+      description: >-
+        No more work for this session. Attempts it still has are lost at once, so a worker finishes
+        or stops them first.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Bye' }
+      responses:
+        '204': { description: Recorded. }
+        default: { $ref: './common.yaml#/components/responses/Problem' }
+
+components:
+  securitySchemes:
+    key: { $ref: './common.yaml#/components/securitySchemes/key' }
+
+  schemas:
+    Session:
+      type: string
+      minLength: 16
+      maxLength: 64
+      description: >-
+        A random string the program makes each time it starts, so a restarted worker is never
+        mistaken for the one before it.
+
+    AttemptRef:
+      type: object
+      required: [job, attempt]
+      properties:
+        job: { type: string }
+        attempt: { type: integer, minimum: 1 }
+
+    Verdict:
+      type: string
+      description: >-
+        `go_on`; `stop`: end it, then say so with `finish`; `over`: it no longer belongs to this
+        worker, drop it and report nothing more about it.
+      enum: [go_on, stop, over]
+
+    AttemptVerdict:
+      type: object
+      required: [job, attempt, verdict]
+      properties:
+        job: { type: string }
+        attempt: { type: integer, minimum: 1 }
+        verdict: { $ref: '#/components/schemas/Verdict' }
+
+    Hello:
+      type: object
+      required: [session, pools, slots]
+      properties:
+        session: { $ref: '#/components/schemas/Session' }
+        pools:
+          type: array
+          minItems: 1
+          items: { type: string }
+          description: What it serves.
+        slots: { type: integer, minimum: 1, maximum: 1000, description: How many jobs it runs at once. }
+        max_size: { type: number, format: double, minimum: 0, description: The largest job it takes. }
+        build: { type: string, minLength: 1, maxLength: 200, description: The build it runs. }
+
+    Welcome:
+      type: object
+      required: [report_every_s, ask_wait_s]
+      properties:
+        report_every_s: { type: number, format: double, exclusiveMinimum: 0 }
+        ask_wait_s:
+          type: number
+          format: double
+          exclusiveMinimum: 0
+          description: How long an ask may be held open; the worker's own time limit must be longer.
+
+    Ask:
+      type: object
+      required: [session, free, holding]
+      properties:
+        session: { $ref: '#/components/schemas/Session' }
+        free: { type: integer, minimum: 1, maximum: 1000 }
+        holding:
+          type: array
+          items: { $ref: '#/components/schemas/AttemptRef' }
+          description: Every attempt the worker has now.
+
+    Given:
+      type: object
+      required: [jobs]
+      properties:
+        jobs: { type: array, items: { $ref: '#/components/schemas/GivenJob' } }
+
+    GivenJob:
+      type: object
+      required: [job, attempt, kind, pool, input]
+      properties:
+        job: { type: string }
+        attempt: { type: integer, minimum: 1 }
+        kind: { type: string }
+        pool: { type: string }
+        input: { type: object, additionalProperties: true, x-go-type: json.RawMessage }
+        time_limit_s: { type: number, format: double, exclusiveMinimum: 0, description: Counted from the start. }
+        traceparent: { type: string, description: The trace of whoever asked for the job. }
+
+    Started:
+      type: object
+      required: [session, job, attempt]
+      properties:
+        session: { $ref: '#/components/schemas/Session' }
+        job: { type: string }
+        attempt: { type: integer, minimum: 1 }
+
+    Report:
+      type: object
+      required: [session, attempts]
+      properties:
+        session: { $ref: '#/components/schemas/Session' }
+        attempts: { type: array, items: { $ref: '#/components/schemas/AttemptReport' } }
+
+    AttemptReport:
+      type: object
+      required: [job, attempt, marks]
+      properties:
+        job: { type: string }
+        attempt: { type: integer, minimum: 1 }
+        marks:
+          type: array
+          items: { $ref: '#/components/schemas/Mark' }
+          description: New marks, oldest first; also those of an earlier report that wasn't answered.
+
+    Mark:
+      type: object
+      required: [number, doing, done, total]
+      properties:
+        number:
+          type: integer
+          minimum: 1
+          description: Counts the marks of this attempt; one that arrives twice is stored once.
+        doing: { type: string, minLength: 1, maxLength: 100 }
+        done: { type: number, format: double, minimum: 0 }
+        total: { type: number, format: double, minimum: 0 }
+        seconds:
+          type: number
+          format: double
+          minimum: 0
+          description: Spent on the part before, measured by the worker's own clock.
+
+    Verdicts:
+      type: object
+      required: [attempts]
+      properties:
+        attempts: { type: array, items: { $ref: '#/components/schemas/AttemptVerdict' } }
+
+    Finish:
+      type: object
+      required: [session, job, attempt, outcome]
+      properties:
+        session: { $ref: '#/components/schemas/Session' }
+        job: { type: string }
+        attempt: { type: integer, minimum: 1 }
+        outcome:
+          type: string
+          enum: [done, failed, stopped]
+          description: '`stopped`: it was asked to stop, and did.'
+        result:
+          type: object
+          additionalProperties: true
+          x-go-type: json.RawMessage
+          description: With `done`; at most 64 KiB. Anything large is stored first and named here.
+        failure: { $ref: './common.yaml#/components/schemas/Failure' }
+        retry:
+          type: boolean
+          default: true
+          description: With `failed`; false when another try can't help, such as a broken input.
+
+    Bye:
+      type: object
+      required: [session]
+      properties:
+        session: { $ref: '#/components/schemas/Session' }

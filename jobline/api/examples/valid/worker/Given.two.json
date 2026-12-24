@@ -1,0 +1,23 @@
+{
+  "jobs": [
+    {
+      "job": "j_1",
+      "attempt": 1,
+      "kind": "echo",
+      "pool": "echo",
+      "input": {}
+    },
+    {
+      "job": "j_7k2m9q",
+      "attempt": 2,
+      "kind": "process",
+      "pool": "gpu",
+      "input": {
+        "audio": "working-audio/ab12.flac",
+        "samples": 9007199254740993
+      },
+      "time_limit_s": 320.5,
+      "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+    }
+  ]
+}

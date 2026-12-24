@@ -74,8 +74,10 @@ engine/
 ```
 jobline/
 ├─ README.md  CHANGELOG.md   its own versions
+├─ codegen.sh                generates the Go and Python code from api/
 ├─ api/                      OpenAPI 3.1: client.yaml (enqueue, get, release, failed, rerun), worker.yaml (the worker protocol)
 │                            config.schema.json: what a project's configuration may say
+│                            examples/: messages both sides must accept, and messages both must refuse
 ├─ server/                   Go module
 │   ├─ cmd/jobline/          the program
 │   ├─ internal/
@@ -220,7 +222,8 @@ tools/                   setup, border checks, code generation (the docs check i
 | the public API | **the FastAPI code first**; the OpenAPI it produces is committed to `contracts/api/` | the front end generates its client from the committed file |
 
 * **Why two ways.** Jobline is written in Go and used from Python, so its contract must be the source both sides are generated from. The public API is served only by FastAPI, which produces an exact OpenAPI by itself; writing it twice would only add a chance to disagree.
-* **CI fails** when generated code is out of date with its source, when the backend's API differs from the committed file, or when a change to the public API would break existing clients.
+* **The contract is also the check at the door.** An OpenAPI 3.1 schema is plain JSON Schema, so Jobline's server checks every message against the contract itself; a limit is written once.
+* **CI fails** when generated code is out of date with its source (checked on a copy of `jobline/` alone in an empty folder, which also shows that it can leave), when the backend's API differs from the committed file, or when a change to the public API would break existing clients.
 * **Generated code is committed**, so reading and reviewing it needs no tools.
 
 ## The tools that matter for the foundations
@@ -258,5 +261,5 @@ tools/                   setup, border checks, code generation (the docs check i
 
 ## To verify when setting up
 
-* oapi-codegen's OpenAPI 3.1 support is described as initial; generate Jobline's server from the first draft of its spec early, and switch to ogen if something needed is missing.
+* ~~oapi-codegen's OpenAPI 3.1 support~~: checked on 2026-12-24 with version 2.9.0. It generates the types, the routes and the strict server interface from our two contracts. It doesn't check limits such as a longest length; the contract's own schemas do that.
 * That one `uv.lock` holds the engine's pinned versions together with the backend's; if it can't, the engine gets a lock of its own.

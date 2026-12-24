@@ -1,0 +1,9 @@
+{
+  "by": "operator:ada",
+  "failed_from": "2026-12-24T10:00:00.250123Z",
+  "failed_until": "2026-12-24T10:00:09.250123Z",
+  "kind": "process",
+  "reason": "gpu_unavailable",
+  "pool": "gpu",
+  "to_pool": "cpu"
+}

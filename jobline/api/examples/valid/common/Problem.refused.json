@@ -1,0 +1,7 @@
+{
+  "type": "about:blank",
+  "title": "Conflict",
+  "status": 409,
+  "code": "attempt_over",
+  "detail": "attempt 1 of j_1 was declared lost"
+}

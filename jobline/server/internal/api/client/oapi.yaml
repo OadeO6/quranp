@@ -1,0 +1,10 @@
+# How the code of this package is generated from jobline/api/client.yaml.
+package: client
+generate:
+  models: true
+  std-http-server: true
+  strict-server: true
+import-mapping:
+  ./common.yaml: jobline/server/internal/api/common
+output-options:
+  skip-prune: true

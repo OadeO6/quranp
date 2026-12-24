@@ -1,0 +1,14 @@
+{
+  "session": "s_4f9d2c7b1e8a4d60",
+  "free": 1,
+  "holding": [
+    {
+      "job": "j_1",
+      "attempt": 1
+    },
+    {
+      "job": "j_2",
+      "attempt": 3
+    }
+  ]
+}

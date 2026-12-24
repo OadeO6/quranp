@@ -22,10 +22,14 @@ dev = [
 package = false
 required-version = ">=0.13.6,<0.14"
 
+[tool.uv.workspace]
+members = ["jobline/python/*"]
+
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-extend-exclude = ["docs", "origin-docs"]
+src = ["jobline/python/*/src"]
+extend-exclude = ["docs", "origin-docs", "api_models.py"]  # the last is generated
 
 [tool.ruff.lint]
 select = [

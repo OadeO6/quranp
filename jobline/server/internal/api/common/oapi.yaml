@@ -1,0 +1,6 @@
+# How the code of this package is generated from jobline/api/common.yaml.
+package: common
+generate:
+  models: true
+output-options:
+  skip-prune: true

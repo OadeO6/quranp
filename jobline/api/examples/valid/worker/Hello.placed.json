@@ -1,0 +1,9 @@
+{
+  "session": "s_4f9d2c7b1e8a4d60",
+  "pools": [
+    "cpu"
+  ],
+  "slots": 2,
+  "max_size": 3600.5,
+  "build": "b_2026-12-24"
+}

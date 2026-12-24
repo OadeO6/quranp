@@ -1,0 +1,360 @@
+openapi: 3.1.0
+info:
+  title: Jobline, the clients' side
+  version: 0.1.0
+  description: >-
+    What a project's services ask of Jobline. Every call may be repeated: the second time changes
+    nothing. Optional fields are left out when they have no value, never sent as null. A receiver
+    ignores fields it doesn't know. Every call may carry a W3C `traceparent` header; the one sent
+    with an enqueue stays with the job.
+security:
+  - key: []
+paths:
+  /v1/jobs:
+    post:
+      operationId: enqueueJob
+      summary: Ask for a job
+      description: >-
+        The same kind and key is the same job. If it is waiting or running, the caller joins it; if
+        it is done and the kind reuses results, the caller gets the finished job. A holder that
+        already asked for this kind and key gets the job it got then, whatever became of it, so
+        repeating a call whose answer was lost never starts anything.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NewJob' }
+      responses:
+        '200':
+          description: The job existed already.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+        '201':
+          description: A new job was made.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+        default: { $ref: './common.yaml#/components/responses/Problem' }
+
+  /v1/jobs/{job}:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+    get:
+      operationId: getJob
+      summary: How a job is doing
+      responses:
+        '200':
+          description: The job, waiting, running or finished.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+        default: { $ref: './common.yaml#/components/responses/Problem' }
+
+  /v1/jobs/{job}/release:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+    post:
+      operationId: releaseJob
+      summary: A holder no longer needs a job
+      description: >-
+        When the last holder lets go, a waiting job is cancelled and a running one is asked to stop.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Release' }
+      responses:
+        '200':
+          description: The job after the release.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+        default: { $ref: './common.yaml#/components/responses/Problem' }
+
+  /v1/jobs/{job}/rerun:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+    post:
+      operationId: rerunJob
+      summary: Put a failed job back in its queue
+      description: >-
+        Its tries start again. A job that isn't failed, or failed after `failed_until`, is returned
+        as it is. If another job with the same kind and key is active, the failed one stays failed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Rerun' }
+      responses:
+        '200':
+          description: The job after the call.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+        default: { $ref: './common.yaml#/components/responses/Problem' }
+
+  /v1/failed:
+    get:
+      operationId: listFailed
+      summary: The failed jobs, latest first
+      parameters:
+        - { name: kind, in: query, schema: { type: string } }
+        - { name: reason, in: query, schema: { type: string } }
+        - { name: pool, in: query, schema: { type: string } }
+        - { name: failed_from, in: query, schema: { type: string, format: date-time } }
+        - { name: failed_until, in: query, schema: { type: string, format: date-time } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+        - name: cursor
+          in: query
+          description: The `next` of the page before.
+          schema: { type: string }
+      responses:
+        '200':
+          description: One page.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FailedPage' }
+        default: { $ref: './common.yaml#/components/responses/Problem' }
+
+  /v1/failed/rerun:
+    post:
+      operationId: rerunFailed
+      summary: Put every failed job that matches back in its queue
+      description: >-
+        Takes the oldest failures first, up to a limit for each call; `more` says to call again.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RerunMany' }
+      responses:
+        '200':
+          description: What was put back.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Reran' }
+        default: { $ref: './common.yaml#/components/responses/Problem' }
+
+webhooks:
+  jobChanged:
+    post:
+      operationId: jobChanged
+      summary: A job changed state
+      description: >-
+        A CloudEvents 1.0 event in the structured JSON form, signed as Standard Webhooks describes
+        (`webhook-id`, `webhook-timestamp`, `webhook-signature`). It is repeated, with growing waits,
+        until the receiver answers 2xx, so the same `id` can arrive more than once. The events of
+        one job arrive in order.
+      requestBody:
+        required: true
+        content:
+          application/cloudevents+json:
+            schema: { $ref: '#/components/schemas/JobChangedEvent' }
+      responses:
+        '204': { description: Received and stored. }
+
+components:
+  securitySchemes:
+    key: { $ref: './common.yaml#/components/securitySchemes/key' }
+
+  parameters:
+    JobId:
+      name: job
+      in: path
+      required: true
+      schema: { type: string }
+
+  schemas:
+    JobState:
+      type: string
+      enum: [waiting, given, running, done, failed, cancelled]
+
+    NewJob:
+      type: object
+      required: [kind, key, holder, input]
+      properties:
+        kind: { type: string, minLength: 1, maxLength: 100 }
+        key:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: What makes two jobs the same.
+        holder:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: >-
+            Who needs the job, in the client's own words. It is told about the job in every event,
+            and makes a repeated call recognisable.
+        input:
+          type: object
+          additionalProperties: true
+          x-go-type: json.RawMessage
+          description: Handed to the worker as it is; at most 64 KiB.
+        pool:
+          type: string
+          description: Needed only when the kind may run in more than one pool.
+        fairness_key:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: For placed pools, who takes turns. A job without one is its own key.
+        size:
+          type: number
+          format: double
+          minimum: 0
+          description: For placed pools, how big the job is, in the unit the project chose.
+        expires_at:
+          type: string
+          format: date-time
+          description: Not started by then, the job is dropped.
+        force:
+          type: boolean
+          default: false
+          description: >-
+            Make a new job even if one with this key exists. The older one and its result stay.
+
+    Job:
+      type: object
+      required: [id, kind, key, state, pool, holders, input, attempts, times, stopping]
+      properties:
+        id: { type: string }
+        kind: { type: string }
+        key: { type: string }
+        state: { $ref: '#/components/schemas/JobState' }
+        pool: { type: string }
+        holders: { type: array, items: { type: string } }
+        input: { type: object, additionalProperties: true, x-go-type: json.RawMessage }
+        fairness_key: { type: string }
+        size: { type: number, format: double }
+        stopping: { type: boolean, description: A worker was asked to stop it. }
+        next_try_at:
+          type: string
+          format: date-time
+          description: A waiting job that failed a try is not handed out before this.
+        progress: { $ref: './common.yaml#/components/schemas/Progress' }
+        result:
+          type: object
+          additionalProperties: true
+          x-go-type: json.RawMessage
+          description: What the worker returned; large results are stored elsewhere and named here.
+        failure: { $ref: './common.yaml#/components/schemas/Failure' }
+        attempts:
+          type: array
+          description: Every try so far, oldest first.
+          items: { $ref: '#/components/schemas/Attempt' }
+        times: { $ref: '#/components/schemas/JobTimes' }
+
+    Attempt:
+      type: object
+      required: [number, worker, state, given_at]
+      properties:
+        number: { type: integer, minimum: 1 }
+        worker: { type: string }
+        state: { $ref: '#/components/schemas/AttemptState' }
+        given_at: { type: string, format: date-time }
+        started_at: { type: string, format: date-time }
+        ended_at: { type: string, format: date-time }
+        failure: { $ref: './common.yaml#/components/schemas/Failure' }
+
+    AttemptState:
+      type: string
+      enum: [given, running, done, failed, lost, stuck, cancelled]
+
+    JobTimes:
+      type: object
+      required: [created_at, queued_at]
+      properties:
+        created_at: { type: string, format: date-time }
+        queued_at: { type: string, format: date-time, description: Later than created after a rerun. }
+        given_at: { type: string, format: date-time }
+        started_at: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time }
+
+    Release:
+      type: object
+      required: [holder]
+      properties:
+        holder: { type: string, minLength: 1, maxLength: 200 }
+
+    Rerun:
+      type: object
+      required: [by, failed_until]
+      properties:
+        by: { type: string, minLength: 1, maxLength: 200, description: Who asked; kept on record. }
+        failed_until:
+          type: string
+          format: date-time
+          description: >-
+            Only a failure up to this moment, usually the job's `finished_at`. A repeated call then
+            leaves alone a job that has been rerun and failed again.
+        pool: { type: string, description: Another pool, if the kind may run there. }
+
+    RerunMany:
+      type: object
+      required: [by, failed_until]
+      properties:
+        by: { type: string, minLength: 1, maxLength: 200 }
+        failed_until: { type: string, format: date-time }
+        failed_from: { type: string, format: date-time }
+        kind: { type: string }
+        reason: { type: string }
+        pool: { type: string }
+        to_pool: { type: string, description: Another pool, for all of them. }
+
+    Reran:
+      type: object
+      required: [jobs, left, more]
+      properties:
+        jobs: { type: array, items: { type: string }, description: Put back in their queue. }
+        left:
+          type: array
+          items: { type: string }
+          description: >-
+            Still failed, because another job with the same kind and key is active or the kind may not
+            run in the pool asked for.
+        more: { type: boolean }
+
+    FailedPage:
+      type: object
+      required: [jobs]
+      properties:
+        jobs: { type: array, items: { $ref: '#/components/schemas/Job' } }
+        next: { type: string, description: Absent on the last page. }
+
+    JobChangedEvent:
+      type: object
+      required: [specversion, id, source, type, subject, time, datacontenttype, data]
+      properties:
+        specversion: { type: string, const: '1.0' }
+        id: { type: string, description: The same for every repeat of this event. }
+        source: { type: string }
+        type: { type: string, const: jobline.job_changed }
+        subject: { type: string, description: The job's ID. }
+        time: { type: string, format: date-time }
+        datacontenttype: { type: string, const: application/json }
+        traceparent: { type: string, description: CloudEvents' distributed tracing extension. }
+        data: { $ref: '#/components/schemas/JobChanged' }
+
+    JobChanged:
+      type: object
+      required: [job, kind, key, holders, sequence, from, to, attempt]
+      properties:
+        job: { type: string }
+        kind: { type: string }
+        key: { type: string }
+        holders: { type: array, items: { type: string } }
+        sequence:
+          type: integer
+          minimum: 1
+          description: Counts this job's changes; a higher one is later.
+        from: { $ref: '#/components/schemas/JobState' }
+        to: { $ref: '#/components/schemas/JobState' }
+        attempt: { type: integer, minimum: 0, description: The attempt it was about; 0 before the first. }
+        result:
+          type: object
+          additionalProperties: true
+          x-go-type: json.RawMessage
+          description: Only when the job is done.
+        failure: { $ref: './common.yaml#/components/schemas/Failure' }

@@ -88,7 +88,7 @@ When too many jobs wait for the CPU servers and the GPU side has nothing to do, 
 | | what it looks like | what happens |
 |---|---|---|
 | **lost** | the worker stopped sending signs of life | the job goes back to the front of its queue for another place; the silent worker gets no new work until it reports again |
-| **stuck** | signs of life arrive, but no progress mark for 2 min | record where the code hangs, stop the engine process or cancel the Modal call, try once more elsewhere. Stuck twice: the job fails and we are alerted |
+| **stuck** | signs of life arrive, but no progress mark for 2 min | record where the code hangs, ask the worker to stop it (it ends the engine process or cancels the Modal call), and once it has stopped, or after 30 s, try once more elsewhere. Stuck twice: the job fails and we are alerted |
 | **finished, not reported** | the result is in storage but `finish` never came | the job system finds the attempt's result and closes the job |
 | **queue not moving** | the oldest waiting job is too old, or no worker is alive | alert |
 

@@ -7,6 +7,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 export UV_LOCKED := "1"
 
 compose := "docker compose -f dev/compose.yml"
+golangci := "go tool -modfile=tools/go.mod golangci-lint"
 
 _default:
     @{{ just_executable() }} --list --unsorted
@@ -30,16 +31,25 @@ dev-reset:
 
 # Everything CI runs
 [parallel]
-check: check-repository
+check: check-repository check-jobline
 
 # Tools, scripts, workflows, borders and docs
 [parallel]
 check-repository: _lint-python _types-tools _test-tools _lint-scripts _borders _docs _compose
 
+# Jobline: its contracts, server and Python libraries
+[parallel]
+check-jobline: _lint-python _jobline-lint _jobline-server _jobline-python _jobline-alone
+
+# Generate code again after changing a contract
+codegen:
+    uv run jobline/codegen.sh
+
 # Format the code and fix what the linters can fix
 fmt:
     uv run ruff format
     uv run ruff check --fix
+    cd jobline/server && {{ golangci }} fmt && {{ golangci }} run --fix
 
 _lint-python:
     uv run ruff format --check
@@ -63,3 +73,16 @@ _docs:
 
 _compose:
     {{ compose }} config --quiet
+
+_jobline-lint:
+    cd jobline/server && {{ golangci }} run
+
+_jobline-server:
+    cd jobline/server && go test -race ./...
+
+_jobline-python:
+    for package in jobline/python/*/; do uv run mypy "$package"; done
+    uv run pytest -q jobline/python
+
+_jobline-alone:
+    uv run tools/check_jobline_alone.sh

@@ -1,0 +1,26 @@
+{
+  "specversion": "1.0",
+  "id": "e_01",
+  "source": "jobline",
+  "type": "jobline.job_changed",
+  "subject": "j_7k2m9q",
+  "time": "2026-12-24T10:00:09.250123Z",
+  "datacontenttype": "application/json",
+  "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+  "data": {
+    "job": "j_7k2m9q",
+    "kind": "process",
+    "key": "sha256:ab12|waqf=0",
+    "holders": [
+      "r_5521",
+      "r_5522"
+    ],
+    "sequence": 7,
+    "from": "running",
+    "to": "done",
+    "attempt": 2,
+    "result": {
+      "place": "processed/j_7k2m9q/2"
+    }
+  }
+}

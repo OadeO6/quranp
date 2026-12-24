@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Jobline's configuration",
+  "description": "What a project declares: its pools, its kinds of job, and their rules. Checked when the server starts. Addresses and secrets are not here; they come from the environment.",
+  "type": "object",
+  "required": ["pools", "kinds"],
+  "additionalProperties": false,
+  "properties": {
+    "workers": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "report_every": { "$ref": "#/$defs/duration", "default": "10s", "description": "How often a worker gives a sign of life." },
+        "lost_after": { "$ref": "#/$defs/duration", "default": "30s", "description": "A worker silent for this long is lost, and so are its attempts." },
+        "ask_wait": { "$ref": "#/$defs/duration", "default": "25s", "description": "How long an ask is held open when there is no work." }
+      }
+    },
+    "events": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "timeout": { "$ref": "#/$defs/duration", "default": "10s", "description": "How long the receiver may take to answer." },
+        "first_wait": { "$ref": "#/$defs/duration", "default": "1s", "description": "The wait after the first failed delivery; it doubles from there." },
+        "longest_wait": { "$ref": "#/$defs/duration", "default": "5m" }
+      }
+    },
+    "pools": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "$ref": "#/$defs/name" },
+      "additionalProperties": {
+        "type": "object",
+        "required": ["dispatch"],
+        "additionalProperties": false,
+        "properties": {
+          "dispatch": { "enum": ["direct", "placed"], "description": "direct: the first free slot takes the oldest job. placed: the placer decides, in fair turns." },
+          "build": { "type": "string", "minLength": 1, "description": "Only workers running this build get work from a placed pool." }
+        },
+        "if": { "properties": { "dispatch": { "const": "direct" } } },
+        "then": { "not": { "required": ["build"] } }
+      }
+    },
+    "kinds": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "$ref": "#/$defs/name" },
+      "additionalProperties": {
+        "type": "object",
+        "required": ["pools", "tries", "limits"],
+        "additionalProperties": false,
+        "properties": {
+          "pools": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/name" }, "description": "Where its jobs may run." },
+          "moves": {
+            "type": "array",
+            "description": "A waiting job moves when another holder asks for the same key in the other pool.",
+            "items": {
+              "type": "object",
+              "required": ["from", "to"],
+              "additionalProperties": false,
+              "properties": { "from": { "$ref": "#/$defs/name" }, "to": { "$ref": "#/$defs/name" } }
+            }
+          },
+          "same_key": { "enum": ["reuse", "join"], "default": "reuse", "description": "reuse: a key that is done gives the finished job. join: only an active job is shared." },
+          "tries": { "type": "integer", "minimum": 1, "maximum": 100 },
+          "lost_free": { "type": "integer", "minimum": 0, "maximum": 100, "default": 1, "description": "How many times a lost attempt doesn't count as a try." },
+          "waits": { "type": "array", "items": { "$ref": "#/$defs/duration" }, "description": "The waits before the second try, the third, and so on; the last one repeats. None: at once." },
+          "limits": {
+            "type": "object",
+            "required": ["run"],
+            "additionalProperties": false,
+            "properties": {
+              "start": { "$ref": "#/$defs/duration", "default": "30s", "description": "Given to a worker, not started by then: lost." },
+              "run": { "$ref": "#/$defs/duration", "description": "From the start to the end." },
+              "stop": { "$ref": "#/$defs/duration", "default": "30s", "description": "Asked to stop, not stopped by then: over." },
+              "first_mark": { "$ref": "#/$defs/duration", "description": "From the start to the first progress mark. Set together with mark, or not at all." },
+              "mark": { "$ref": "#/$defs/duration", "description": "Between two marks; longer means stuck." }
+            },
+            "dependentRequired": { "first_mark": ["mark"], "mark": ["first_mark"] }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "name": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,49}$" },
+    "duration": { "type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?(ms|s|m|h))+$", "description": "Such as 500ms, 30s or 1m30s." }
+  }
+}
