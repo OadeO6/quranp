@@ -152,6 +152,24 @@ LIMIT sqlc.arg(at_most)::integer;
 -- name: AddEvent :exec
 INSERT INTO job_event (job_id, attempt, kind, at, data) VALUES ($1, $2, $3, $4, $5);
 
+-- name: AddMarks :exec
+-- All marks of a report at once. There can be thousands, after a long time
+-- without an answer, and a statement for each would take longer than a step may.
+INSERT INTO job_event (job_id, attempt, kind, at, data)
+SELECT
+    unnest(sqlc.arg(job_ids)::bigint[]), unnest(sqlc.arg(attempts)::integer[]), 'progress',
+    sqlc.arg(now)::timestamptz, unnest(sqlc.arg(data)::text[])::json;
+
+-- name: SaveMarks :exec
+UPDATE job_active AS job SET
+    last_mark_at = sqlc.arg(now)::timestamptz, last_mark_number = marked.number, progress = marked.progress::json
+FROM (
+    SELECT
+        unnest(sqlc.arg(job_ids)::bigint[]) AS id, unnest(sqlc.arg(numbers)::integer[]) AS number,
+        unnest(sqlc.arg(progress)::text[]) AS progress
+) AS marked
+WHERE job.id = marked.id;
+
 -- name: Events :many
 SELECT * FROM job_event WHERE job_id = $1 ORDER BY id;
 

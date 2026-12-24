@@ -14,6 +14,13 @@ def job(**given: object) -> NewJob:
     return NewJob.model_validate(fields | given)
 
 
+def nested(levels: int) -> dict[str, object]:
+    value: object = 0
+    for _ in range(levels - 1):
+        value = [value]
+    return {"a": value}
+
+
 def test_a_job_is_written_as_it_was_meant() -> None:
     given = {"none": None, "text": "قرآن", "when": datetime(2026, 12, 24, tzinfo=UTC), "n": [1.5]}
     body = json.loads(body_of(job(input=given, size=2)))
@@ -24,6 +31,10 @@ def test_a_job_is_written_as_it_was_meant() -> None:
         "input": {"none": None, "text": "قرآن", "when": "2026-12-24T00:00:00Z", "n": [1.5]},
         "size": 2,
     }
+
+
+def test_nesting_has_a_limit_that_both_sides_share() -> None:
+    body_of(job(input=nested(100), size=9e99))
 
 
 def test_the_input_is_measured_as_it_is_sent() -> None:
@@ -41,6 +52,8 @@ def test_the_input_is_measured_as_it_is_sent() -> None:
         {"holder": "a\0b"},
         {"fairness_key": "a\0b"},
         {"size": float("inf")},
+        {"size": 1e100},
+        {"input": nested(101)},
         {"input": {"a": float("nan")}},
         {"input": {"a": [{"b": (1, float("-inf"))}]}},
         {"input": {"a": "caf\udce9"}},

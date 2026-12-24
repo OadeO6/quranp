@@ -30,10 +30,13 @@ type Trouble = Callable[[str, BaseModel], Exception | None]
 class ScriptedJobline(Protocol):
     """Hands out the jobs it is given, and remembers what it is told."""
 
-    def __init__(self, *, report_every: float = 0.1, report_takes: float = 0) -> None:
+    def __init__(
+        self, *, report_every: float = 0.1, report_takes: float = 0, started_takes: float = 0
+    ) -> None:
         super().__init__("http://nowhere", "key")
         self.report_every = report_every
         self.report_takes = report_takes
+        self.started_takes = started_takes
         self.trouble: Trouble = lambda _call, _message: None
         """May return an error for a call, which is raised instead of an answer."""
         self.on_started: dict[str, Verdict] = {}
@@ -97,6 +100,7 @@ class ScriptedJobline(Protocol):
     async def started(self, message: Started, *, traceparent: str | None = None) -> AttemptVerdict:
         self._meet_trouble("started", message)
         self.started_calls.append((message, traceparent))
+        await asyncio.sleep(self.started_takes)
         verdict = self.on_started.get(message.job, Verdict.GO_ON)
         return AttemptVerdict(job=message.job, attempt=message.attempt, verdict=verdict)
 

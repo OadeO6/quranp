@@ -19,6 +19,9 @@ _TRACER = trace.get_tracer("jobline_client")
 _W3C = TraceContextTextMapPropagator()
 
 _AT_ONCE = 20
+_STEP_SECONDS = 10.0
+"""For one use of the database. A connection that died without a word would otherwise stop the relay
+for as long as the network takes to notice, and no job would leave any more."""
 
 
 @dataclass(frozen=True)
@@ -59,8 +62,12 @@ class Relay:
         while True:
             try:
                 delivered = await self.round()
-            except (DatabaseError, PoolTimeout) as error:
-                _LOG.warning("the outbox can't be used, trying again: %s", error)
+            except (DatabaseError, PoolTimeout, TimeoutError) as error:
+                problem = f"{type(error).__name__}: {error}"
+                _LOG.warning("the outbox can't be used, trying again: %s", problem)
+                if isinstance(error, TimeoutError):
+                    # When one connection went dead, the others in the pool did too.
+                    await self._pool.drain()
                 await asyncio.sleep(1)
                 continue
             if delivered == 0:
@@ -79,6 +86,7 @@ class Relay:
     async def _take(self) -> list[_Row]:
         # The jobs are put off, not locked: no transaction stays open during a call.
         async with (
+            asyncio.timeout(_STEP_SECONDS),
             self._pool.connection() as connection,
             connection.cursor(row_factory=class_row(_Row)) as cursor,
         ):
@@ -113,7 +121,7 @@ class Relay:
                 await self._put_off(row, error)
                 return False
             span.set_attribute("jobline.job", job)
-        async with self._pool.connection() as connection:
+        async with asyncio.timeout(_STEP_SECONDS), self._pool.connection() as connection:
             await connection.execute("DELETE FROM job_outbox WHERE id = %s", (row.id,))
         return True
 
@@ -127,7 +135,7 @@ class Relay:
             row.id, row.tries, wait, error,
         )  # fmt: skip
         problem = f"{type(error).__name__}: {error}".replace("\0", "")[:1000]
-        async with self._pool.connection() as connection:
+        async with asyncio.timeout(_STEP_SECONDS), self._pool.connection() as connection:
             await connection.execute(
                 "UPDATE job_outbox SET next_try_at = now() + %s, last_error = %s WHERE id = %s",
                 (timedelta(seconds=wait), problem, row.id),

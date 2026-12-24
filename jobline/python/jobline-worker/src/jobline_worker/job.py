@@ -1,6 +1,5 @@
 """What a handler is given, and what it can say."""
 
-import math
 import threading
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
@@ -53,30 +52,41 @@ class Progress:
         self._unsent: deque[tuple[Mark, int]] = deque()
         """The marks no report has delivered yet, with their sizes in bytes."""
         self._count = 0
+        self._closed = False
 
     def mark(self, doing: str, done: float, total: float, *, seconds: float | None = None) -> None:
         """Say what is being done and how much of it; `seconds` is what the part before took.
 
         May be called from any thread. A mark that Jobline wouldn't take raises a `ValueError` here,
-        where the mistake is, and not later, where it would trouble other jobs.
+        where the mistake is, and not later, where it would trouble other jobs. Marks made after the
+        handler has ended, by a thread it left behind, are ignored.
         """
-        if "\0" in doing or not all(math.isfinite(n) for n in (done, total, seconds or 0)):
+        if "\0" in doing or not all(is_usual(number) for number in (done, total, seconds or 0)):
             message = f"not a mark: {doing!r}, {done} of {total}, {seconds} seconds"
             raise ValueError(message)
         with self._lock:
+            if self._closed:
+                return
             number = self._count + 1
             mark = Mark(number=number, doing=doing, done=done, total=total, seconds=seconds)
             self._unsent.append((mark, len(mark.model_dump_json(exclude_none=True).encode()) + 1))
             self._count = number
         self._notify()
 
-    def unsent(self, room: int) -> list[Mark]:
-        """List the oldest marks no report has delivered yet: what fits in `room` bytes, or one."""
+    def close(self) -> None:
+        """Take no more marks."""
+        self._closed = True
+
+    def unsent(self, *, room: int, most: int) -> list[Mark]:
+        """List the oldest marks no report has delivered yet.
+
+        At most `most`, and only what fits in `room` bytes; but always one, if there is any.
+        """
         marks: list[Mark] = []
         with self._lock:
             for mark, size in self._unsent:
                 room -= size
-                if marks and room < 0:
+                if marks and (room < 0 or len(marks) >= most):
                     break
                 marks.append(mark)
         return marks
@@ -93,6 +103,11 @@ class Progress:
     def has_unsent(self) -> bool:
         """Whether there is something to report."""
         return bool(self._unsent)
+
+
+def is_usual(number: float) -> bool:
+    """Whether Jobline takes a number: it refuses exponents of hundreds, which nobody means."""
+    return number == 0 or 1e-99 <= abs(number) < 1e100  # noqa: PLR2004  # three digits begin there
 
 
 type Result = Mapping[str, object] | None

@@ -231,7 +231,7 @@ components:
           type: object
           additionalProperties: true
           x-go-type: json.RawMessage
-          description: Handed to the worker as it is; at most 64 KiB.
+          description: 'Handed to the worker as it is; at most 64 KiB, and nested at most 100 levels deep.'
         pool:
           type: string
           description: Needed only when the kind may run in more than one pool.

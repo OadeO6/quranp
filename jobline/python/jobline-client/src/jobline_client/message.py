@@ -2,11 +2,12 @@
 
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 
 from jobline_client.api_models import NewJob
 
 _MAX_INPUT = 64 * 1024
+_DEEPEST = 100
 
 
 class InvalidJobError(ValueError):
@@ -19,16 +20,18 @@ def body_of(job: NewJob) -> str:
         if "\0" in (getattr(job, name) or ""):
             message = f"the {name} holds a NUL character"
             raise InvalidJobError(message)
-    if not math.isfinite(job.size or 0) or not _is_finite(job.input):
-        # JSON has no word for them. They would arrive as null, which means something else.
-        message = "the job holds a number that isn't finite"
+    if job.size and not 1e-99 <= job.size < 1e100:  # noqa: PLR2004  # as the server draws the line
+        message = f"a size of {job.size} is beyond all measure"
         raise InvalidJobError(message)
+    _check(job.input, 1)
     try:
         body = job.model_dump_json(by_alias=True, exclude_none=True)
-        size = len(_compact(json.loads(body)["input"]).encode())
+        sent = json.loads(body)["input"]
+        size = len(_compact(sent).encode())
     except ValueError as error:
         message = f"the job can't be written as JSON: {error}"
         raise InvalidJobError(message) from error
+    _check(sent, 1)  # again, because objects have become JSON on the way
     if size > _MAX_INPUT:
         message = f"the input is {size} bytes, and at most {_MAX_INPUT} are taken"
         raise InvalidJobError(message)
@@ -39,11 +42,21 @@ def _compact(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
-def _is_finite(value: object) -> bool:
-    if isinstance(value, float):
-        return math.isfinite(value)
+def _check(value: object, depth: int) -> None:
+    """Refuse numbers JSON has no word for, and nesting that whoever gets the job can't read."""
+    if isinstance(value, float) and not math.isfinite(value):
+        # It would arrive as null, which means something else.
+        message = "the input holds a number that isn't finite"
+        raise InvalidJobError(message)
+    inner: Iterable[object] = ()
     if isinstance(value, Mapping):
-        return all(_is_finite(inner) for inner in value.values())
-    if isinstance(value, list | tuple | set | frozenset):
-        return all(_is_finite(inner) for inner in value)
-    return True
+        inner = value.values()
+    elif isinstance(value, list | tuple | set | frozenset):
+        inner = value
+    else:
+        return
+    if depth > _DEEPEST:
+        message = f"the input is nested more than {_DEEPEST} levels deep"
+        raise InvalidJobError(message)
+    for one in inner:
+        _check(one, depth + 1)

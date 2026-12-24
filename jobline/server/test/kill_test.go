@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -78,6 +79,8 @@ type silencer struct {
 	silent  atomic.Bool
 	// only, if set, silences just the first connection on which it is said.
 	only atomic.Pointer[string]
+	// slow is how long everything the database says takes on its way.
+	slow atomic.Int64
 }
 
 func newSilencer(t testing.TB, target string) *silencer {
@@ -88,10 +91,11 @@ func newSilencer(t testing.TB, target string) *silencer {
 	}
 	t.Cleanup(func() { listener.Close() })
 	s := &silencer{address: listener.Addr().String()}
-	pass := func(to, from net.Conn, dead *atomic.Bool) {
+	pass := func(to, from net.Conn, dead *atomic.Bool, slow *atomic.Int64) {
 		buffer := make([]byte, 32<<10)
 		for {
 			n, err := from.Read(buffer)
+			time.Sleep(time.Duration(slow.Load()))
 			if word := s.only.Load(); word != nil && bytes.Contains(buffer[:n], []byte(*word)) && s.only.CompareAndSwap(word, nil) {
 				dead.Store(true)
 			}
@@ -122,8 +126,8 @@ func newSilencer(t testing.TB, target string) *silencer {
 				continue
 			}
 			var dead atomic.Bool
-			go pass(to, from, &dead)
-			go pass(from, to, &dead)
+			go pass(to, from, &dead, new(atomic.Int64))
+			go pass(from, to, &dead, &s.slow)
 		}
 	}()
 	return s
@@ -180,6 +184,54 @@ func TestOneDeadConnectionDoesntStopALoop(t *testing.T) {
 				return len(told) > 0 && told[len(told)-1].To == client.Done
 			})
 		})
+	}
+}
+
+// After a long outage a worker may have thousands of marks to tell of. If they
+// didn't get through in time, nor would its signs of life.
+func TestAReportOfThousandsOfMarksGetsThrough(t *testing.T) {
+	s := newSiteOnSharedPostgres(t)
+	// With the race detector on a busy machine, a report this large may take longer
+	// than the other tests let a worker be silent. In earnest it has 30 seconds, too.
+	patient := strings.Replace(configuration, "lost_after: 2s", "lost_after: 30s", 1)
+	if err := os.WriteFile(s.config, []byte(patient), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	between := s.silenceable()
+	p := s.serve(freeAddress(t))
+	eventually(t, 10*time.Second, "ready", p.ready)
+	hello(t, p.address, session, "echo")
+	job := enqueue(t, p.address, "echo", "a")
+	var given worker.Given
+	if _, err := post(t.Context(), p.address, "/v1/worker/ask", workerKey, worker.Ask{Session: session, Free: 1, Holding: []worker.AttemptRef{}}, &given); err != nil || len(given.Jobs) != 1 {
+		t.Fatalf("asked and got %+v, %v", given, err)
+	}
+	if _, err := post(t.Context(), p.address, "/v1/worker/started", workerKey, worker.Started{Session: session, Job: job.Id, Attempt: 1}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// A statement for each mark would take 20 seconds on this line.
+	between.slow.Store(int64(10 * time.Millisecond))
+	const count = 2000
+	marks := make([]worker.Mark, count)
+	for i := range marks {
+		marks[i] = worker.Mark{Number: i + 1, Doing: "counting", Done: float64(i + 1), Total: count}
+	}
+	report := worker.Report{Session: session, Attempts: []worker.AttemptReport{{Job: job.Id, Attempt: 1, Marks: marks}}}
+	for range 2 { // the second time as if the first answer had been lost
+		var verdicts worker.Verdicts
+		if _, err := post(t.Context(), p.address, "/v1/worker/report", workerKey, report, &verdicts); err != nil || verdicts.Attempts[0].Verdict != worker.GoOn {
+			t.Fatalf("%+v, %v", verdicts, err)
+		}
+	}
+	var saved, last, order int
+	err := storetest.Open(t, s.database).QueryRow(t.Context(), `
+		SELECT count(*), max((data->>'number')::int), count(*) FILTER (WHERE at_place <> (data->>'number')::int)
+		FROM (SELECT data, row_number() OVER (ORDER BY id) AS at_place FROM job_event WHERE kind = 'progress') AS marks`).Scan(&saved, &last, &order)
+	if err != nil || saved != count || last != count || order != 0 {
+		t.Errorf("%d marks saved up to number %d, %d out of order, %v", saved, last, order, err)
+	}
+	if _, body := p.get("/v1/jobs/"+job.Id, clientKey); !strings.Contains(body, `"done":2000`) {
+		t.Errorf("the job says %s", body)
 	}
 }
 
@@ -356,9 +408,9 @@ func (w *chaosWorker) live(ctx, asks context.Context) {
 			held.Store(&job)
 			w.ledger.begin(job)
 			time.Sleep(rand.N(30 * time.Millisecond))
-			fate := rand.IntN(25)
+			fate, silence := rand.IntN(25), 2500*time.Millisecond+rand.N(1500*time.Millisecond)
 			if w.ledger.oneSilence.CompareAndSwap(true, false) {
-				fate = 1
+				fate, silence = 1, 6*time.Second // three times as long as a worker may be silent
 			}
 			switch fate {
 			case 0:
@@ -367,7 +419,7 @@ func (w *chaosWorker) live(ctx, asks context.Context) {
 			case 1:
 				w.silent.Add(1)
 				quiet.Store(true)
-				time.Sleep(2500*time.Millisecond + rand.N(1500*time.Millisecond))
+				time.Sleep(silence)
 			}
 			result := json.RawMessage(fmt.Sprintf(`{"attempt":%d}`, job.Attempt))
 			w.ledger.end(job, w.call(ctx, "finish", worker.Finish{
@@ -397,15 +449,18 @@ func TestKillingAtRandomLosesNothingAndRunsNothingTwice(t *testing.T) {
 	var kills, cuts atomic.Int32
 	// The active copy loses the lock but not its life. Until it notices, it and the
 	// spare are both at work.
+	chaos, calm := context.WithCancel(ctx)
+	defer calm()
 	cutLock := func() {
+		if chaos.Err() != nil {
+			return // the last copy shall live in peace
+		}
 		tag, err := db.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
 			WHERE application_name = 'jobline-leader' AND datname = current_database()`)
 		if err == nil && tag.RowsAffected() > 0 {
 			cuts.Add(1)
 		}
 	}
-	chaos, calm := context.WithCancel(ctx)
-	defer calm()
 	var servers sync.WaitGroup
 	for _, at := range addresses {
 		servers.Go(func() {
@@ -472,7 +527,13 @@ func TestKillingAtRandomLosesNothingAndRunsNothingTwice(t *testing.T) {
 	// This copy lives long enough to find a silent worker lost, for sure.
 	book.oneSilence.Store(true)
 	for i := range 3 {
-		ids.Store(fmt.Sprintf("last%d", i), enqueue(t, last.address, "echo", fmt.Sprintf("last%d", i)).Id)
+		key := fmt.Sprintf("last%d", i)
+		message := client.NewJob{Kind: "echo", Key: key, Holder: "h-" + key, Input: json.RawMessage(`{"say":"hi"}`)}
+		var job client.Job
+		if err := insist(ctx, address, "/v1/jobs", clientKey, message, &job); err != nil {
+			t.Fatal(err)
+		}
+		ids.Store(key, job.Id)
 	}
 
 	total := 0

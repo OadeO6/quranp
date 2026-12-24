@@ -19,6 +19,7 @@ from jobline_worker.api_models import (
     Bye,
     GivenJob,
     Hello,
+    Mark,
     Report,
     Started,
     Verdict,
@@ -42,6 +43,8 @@ _GATHER = 0.05
 """How long marks are gathered before they are reported together."""
 _MARK_BYTES = 500_000
 """For all marks of one report, well within the mebibyte a message may have."""
+_MARKS = 500
+"""In one report. More of them go with the next, which follows at once."""
 
 type _Key = tuple[str, int]
 
@@ -67,6 +70,14 @@ class _Attempt:
     @property
     def key(self) -> _Key:
         return self.job.id, self.job.attempt
+
+
+@dataclass
+class _Away:
+    """One kind of call isn't answered."""
+
+    since: float
+    warned: bool = False
 
 
 class _SessionOverError(Exception):
@@ -109,8 +120,7 @@ class Worker:
         """Set when there is something to report before its time."""
         self._room = asyncio.Event()
         """Set when a slot may have become free."""
-        self._away_since: float | None = None
-        self._away_warned = False
+        self._away: dict[str, _Away] = {}
 
     def stop(self) -> None:
         """Take no new jobs, finish the running ones, and leave.
@@ -128,13 +138,9 @@ class Worker:
             while True:
                 try:
                     await self._live()
-                except* _SessionOverError:
+                except _SessionOverError:
                     _LOG.warning("this session is over; starting a new one")
                     self._session = ""
-                task = asyncio.current_task()
-                if task and task.cancelling():
-                    # It came while the session was ending, and got lost in that.
-                    raise asyncio.CancelledError
                 if self._stop.is_set():
                     return
                 await self._drop_everything()
@@ -148,13 +154,30 @@ class Worker:
         if not await self._greet(session):
             return
         self._session = session
-        async with asyncio.TaskGroup() as group:
-            reporting = group.create_task(self._report_always())
-            asking = group.create_task(self._ask_always())
-            await self._stop.wait()
-            asking.cancel()
-            await self._finish_running()
-            reporting.cancel()
+        reporting = asyncio.create_task(self._report_always())
+        asking = asyncio.create_task(self._ask_always())
+        leaving = asyncio.create_task(self._leave_when_told(asking, reporting))
+        tasks = (reporting, asking, leaving)
+        # Not a TaskGroup: when it ends because of an error, a cancellation that comes at the same
+        # moment gets lost, or one is left behind that nobody asked for.
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.wait(tasks)
+        errors = [e for task in tasks if not task.cancelled() and (e := task.exception())]
+        if errors:
+            # That the session is over matters less than anything else that went wrong.
+            raise min(errors, key=lambda error: isinstance(error, _SessionOverError))
+
+    async def _leave_when_told(
+        self, asking: asyncio.Task[None], reporting: asyncio.Task[None]
+    ) -> None:
+        await self._stop.wait()
+        asking.cancel()
+        await self._finish_running()
+        reporting.cancel()
 
     async def _greet(self, session: str) -> bool:
         """Say hello until it is answered; False when told to stop before that."""
@@ -165,7 +188,7 @@ class Worker:
             max_size=self._max_size,
             build=self._build,
         )
-        greeting = asyncio.create_task(self._insist(partial(self._protocol.hello, hello)))
+        greeting = asyncio.create_task(self._insist("hello", partial(self._protocol.hello, hello)))
         stopping = asyncio.create_task(self._stop.wait())
         try:
             await asyncio.wait({greeting, stopping}, return_when=asyncio.FIRST_COMPLETED)
@@ -225,7 +248,7 @@ class Worker:
             holding = [AttemptRef(job=job, attempt=number) for job, number in self._attempts]
             message = Ask(session=self._session, free=free, holding=holding)
             ask = partial(self._protocol.ask, message, wait=self._welcome.ask_wait_s)
-            given = await self._insist(ask)
+            given = await self._insist("ask", ask)
             for job in given.jobs:
                 self._take(job)
             if not given.jobs:
@@ -285,6 +308,7 @@ class Worker:
     def _let_go(self, attempt: _Attempt) -> None:
         """Forget an attempt whose conversation is over, however it ended."""
         self._attempts.pop(attempt.key, None)
+        attempt.progress.close()
         if attempt.work and not attempt.work.done():
             attempt.work.cancel()
             self._strays.add(attempt.work)
@@ -302,7 +326,7 @@ class Worker:
         job = attempt.job
         started = Started(session=attempt.session, job=job.id, attempt=job.attempt)
         answer = await self._insist(
-            partial(self._protocol.started, started, traceparent=traceparent)
+            "started", partial(self._protocol.started, started, traceparent=traceparent)
         )
         if answer.verdict is Verdict.OVER:
             return None
@@ -312,21 +336,29 @@ class Worker:
         attempt.work = asyncio.create_task(self._call_handler(attempt))
         await asyncio.wait({attempt.work})
         attempt.ended = True
+        attempt.progress.close()
         return ending_of(job, attempt.work, asked_to_stop=attempt.asked_to_stop)
 
     async def _call_handler(self, attempt: _Attempt) -> Result:
-        return await self._handle(attempt.job, attempt.progress)
+        try:
+            return await self._handle(attempt.job, attempt.progress)
+        except SystemExit as error:
+            # It would end the event loop, and all other jobs with it.
+            message = "the handler called sys.exit"
+            raise RuntimeError(message) from error
 
     async def _deliver_last_marks(self, attempt: _Attempt) -> None:
         """Report marks made just before the end: after the finish nobody takes them any more."""
         job = attempt.job
-        while marks := attempt.progress.unsent(_MARK_BYTES):
+        while marks := attempt.progress.unsent(room=_MARK_BYTES, most=_MARKS):
             last = AttemptReport(job=job.id, attempt=job.attempt, marks=marks)
             report = Report(session=attempt.session, attempts=[last])
             try:
-                await self._insist(partial(self._protocol.report, report))
-            except RefusedError as error:
-                _LOG.error("the last marks of job %s were refused: %s", job.id, error)
+                await self._insist("report", partial(self._protocol.report, report))
+            except _SessionOverError:
+                raise
+            except Exception as error:  # noqa: BLE001  # the end matters more than any mark
+                _LOG.error("the last marks of job %s can't be told: %s", job.id, error)
             attempt.progress.delivered(marks)
 
     async def _tell_end(
@@ -336,16 +368,20 @@ class Worker:
         while ending:
             finish = ending.message(attempt.session, job)
             try:
-                await self._insist(partial(self._protocol.finish, finish, traceparent=traceparent))
-            except RefusedError as error:
-                if error.code == "attempt_over":
+                await self._insist(
+                    "finish", partial(self._protocol.finish, finish, traceparent=traceparent)
+                )
+            except _SessionOverError:
+                raise
+            except Exception as error:  # noqa: BLE001  # whatever it is, something simpler may get through
+                if isinstance(error, RefusedError) and error.code == "attempt_over":
                     _LOG.warning(
                         "job %s attempt %d was declared lost; its result doesn't count",
                         job.id, job.attempt,
                     )  # fmt: skip
                     return
-                _LOG.error("the end of job %s was refused: %s", job.id, error)
-                ending = ending.simpler(str(error))
+                _LOG.error("the end of job %s can't be told: %s", job.id, error)
+                ending = ending.simpler(f"{type(error).__name__}: {error}")
             else:
                 return
 
@@ -361,30 +397,41 @@ class Worker:
     async def _report(self) -> None:
         """Give a sign of life, and tell of every attempt."""
         attempts = dict(self._attempts)
-        room = _MARK_BYTES // max(1, len(attempts))
-        marks = {key: attempt.progress.unsent(room) for key, attempt in attempts.items()}
+        each = max(1, len(attempts))
+        marks = {
+            key: attempt.progress.unsent(room=_MARK_BYTES // each, most=_MARKS // each)
+            for key, attempt in attempts.items()
+        }
+        try:
+            await self._send_report(attempts, marks)
+        except RefusedError as error:
+            marked = [key for key, new in marks.items() if new]
+            if error.code == "unauthorized" or not marked:
+                raise
+            # Some mark is the reason. Those of the other jobs shall arrive, and the signs of life.
+            for key in marked:
+                try:
+                    await self._send_report(attempts, {key: marks[key]})
+                except RefusedError as refusal:
+                    _LOG.error("marks of job %s are left out: %s", key[0], refusal)
+                    attempts[key].progress.delivered(marks[key])
+
+    async def _send_report(
+        self, attempts: dict[_Key, _Attempt], marks: dict[_Key, list[Mark]]
+    ) -> None:
         report = Report(
             session=self._session,
             attempts=[
-                AttemptReport(job=job, attempt=number, marks=new)
-                for (job, number), new in marks.items()
+                AttemptReport(job=job, attempt=number, marks=marks.get((job, number), []))
+                for job, number in attempts
             ],
         )
-        try:
-            verdicts = await self._insist(partial(self._protocol.report, report))
-        except RefusedError as error:
-            if error.code == "unauthorized" or not any(marks.values()):
-                raise
-            # They would be refused again. Better no marks than no signs of life.
-            _LOG.error("progress marks were refused and are left out: %s", error)
-            for key, attempt in attempts.items():
-                attempt.progress.delivered(marks[key])
-            return
+        verdicts = await self._insist("report", partial(self._protocol.report, report))
         for verdict in verdicts.attempts:
             key = (verdict.job, verdict.attempt)
             if key not in attempts:
                 continue
-            attempts[key].progress.delivered(marks[key])
+            attempts[key].progress.delivered(marks.get(key, []))
             if verdict.verdict is Verdict.STOP:
                 self._ask_to_stop(attempts[key])
             elif verdict.verdict is Verdict.OVER:
@@ -403,36 +450,35 @@ class Worker:
             _LOG.warning("job %s attempt %d isn't ours any more", job.id, job.attempt)
             attempt.conversation.cancel()
 
-    async def _insist[T](self, call: Callable[[], Awaitable[T]]) -> T:
+    async def _insist[T](self, name: str, call: Callable[[], Awaitable[T]]) -> T:
         """Repeat a call until it is answered."""
         wait = 0.1
         while True:
             try:
                 answer = await call()
             except UnavailableError as error:
-                self._note_away(error)
+                self._note_away(name, error)
             except RefusedError as error:
                 if error.code == "session_over":
                     raise _SessionOverError from error
                 raise
             else:
-                self._note_back()
+                if (away := self._away.pop(name, None)) and away.warned:
+                    _LOG.warning("Jobline answers again: %s", name)
                 return answer
             await asyncio.sleep(wait * random.uniform(0.5, 1))  # noqa: S311  # only spreads load
             wait = min(wait * 2, _LONGEST_WAIT)
 
-    def _note_away(self, error: UnavailableError) -> None:
+    def _note_away(self, name: str, error: UnavailableError) -> None:
+        """Log a call that wasn't answered.
+
+        Each kind of call for itself: something in between may cut off the long asks only.
+        """
         now = asyncio.get_running_loop().time()
-        if self._away_since is None:
-            self._away_since = now
-        away = now - self._away_since
-        if away > _WARN_AFTER and not self._away_warned:
-            self._away_warned = True
-            _LOG.warning("Jobline hasn't answered for %.0f seconds: %s", away, error)
+        away = self._away.setdefault(name, _Away(now))
+        if now - away.since > _WARN_AFTER and not away.warned:
+            away.warned = True
+            seconds = now - away.since
+            _LOG.warning("no answer from Jobline for %.0f seconds: %s", seconds, error)
         else:
             _LOG.info("Jobline doesn't answer, trying again: %s", error)
-
-    def _note_back(self) -> None:
-        if self._away_warned:
-            _LOG.warning("Jobline answers again")
-        self._away_since, self._away_warned = None, False

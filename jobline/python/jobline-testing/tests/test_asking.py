@@ -16,7 +16,7 @@ from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
-from toy_project import Receiver, echo, eventually
+from toy_project import Receiver, echo, eventually, silenceable
 
 from jobline_client import (
     EventVerifier,
@@ -188,6 +188,33 @@ async def test_no_row_and_no_answer_stops_the_relay(
         ).fetchall()
     assert [row[0] for row in left] == rows[:4]
     assert all(row[1] for row in left)
+
+
+async def test_the_relay_outlives_connections_that_go_dead(
+    project_database: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nobody closes them; they just never answer again."""
+    monkeypatch.setattr("jobline_client.relay._STEP_SECONDS", 0.5)
+    delivered: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        delivered.append(json.loads(request.content)["key"])
+        return httpx.Response(201, json={"id": "j_1"})
+
+    transport = httpx.MockTransport(answer)
+    with silenceable(project_database) as (through, silence):
+        async with (
+            AsyncConnectionPool(through, min_size=3, open=False) as pool,
+            JoblineClient("http://jobline", "key", transport=transport) as client,
+        ):
+            relaying = asyncio.create_task(Relay(pool, client).run())
+            await pool.wait()
+            silence()
+            async with await AsyncConnection.connect(project_database) as connection:
+                await enqueue(connection, echo("later"))
+            await eventually("it is delivered all the same", lambda: bool(delivered), within=20)
+            relaying.cancel()
+            await asyncio.gather(relaying, return_exceptions=True)
 
 
 async def test_a_job_that_cant_be_delivered_undoes_the_transaction(

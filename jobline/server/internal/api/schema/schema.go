@@ -214,14 +214,34 @@ func readable(body []byte) error {
 				return fmt.Errorf("%s: field names are lower case letters, digits and _", decoder.StackPointer())
 			}
 			if slices.Contains(freeForm, text) {
-				if err := decoder.SkipValue(); err != nil {
-					return errNotJSON
+				if err := skip(decoder, text); err != nil {
+					return err
 				}
 			}
 			continue
 		}
 		if strings.ContainsRune(text, 0) {
 			return fmt.Errorf("%s: holds a NUL character", decoder.StackPointer())
+		}
+	}
+}
+
+// skip passes over the value of a free-form field, whatever it holds.
+//
+// Its nesting has a limit, because whoever gets it has one. A job that no worker
+// can read would block every worker it is offered to.
+func skip(decoder *jsontext.Decoder, field string) error {
+	const deepest = 100
+	outside := decoder.StackDepth()
+	for {
+		if _, err := decoder.ReadToken(); err != nil {
+			return errNotJSON
+		}
+		switch depth := decoder.StackDepth() - outside; {
+		case depth > deepest:
+			return fmt.Errorf("/%s: nested more than %d levels deep", field, deepest)
+		case depth == 0:
+			return nil
 		}
 	}
 }

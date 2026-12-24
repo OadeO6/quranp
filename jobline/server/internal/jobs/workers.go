@@ -157,10 +157,11 @@ func (s *Service) Report(ctx context.Context, name string, report worker.Report)
 		for i := range found {
 			active[found[i].PublicID] = &found[i]
 		}
+		marks := newMarks{of: make(map[int64]*store.JobActive), events: store.AddMarksParams{Now: u.now}}
 		for _, attempt := range report.Attempts {
 			verdict := worker.AttemptVerdict{Job: attempt.Job, Attempt: attempt.Attempt, Verdict: worker.Over}
 			if job := active[attempt.Job]; belongs(job, session, attempt.Attempt) {
-				if err := u.takeMarks(ctx, job, attempt.Marks); err != nil {
+				if err := marks.take(job, attempt.Marks); err != nil {
 					return err
 				}
 				verdict.Verdict = worker.GoOn
@@ -170,36 +171,58 @@ func (s *Service) Report(ctx context.Context, name string, report worker.Report)
 			}
 			answer.Attempts = append(answer.Attempts, verdict)
 		}
-		return nil
+		return marks.save(ctx, u)
 	})
 	return answer, err
 }
 
-// takeMarks saves the marks it hasn't seen yet, each once.
-func (u *unit) takeMarks(ctx context.Context, job *store.JobActive, marks []worker.Mark) error {
+// newMarks are the marks of one report that weren't known yet.
+type newMarks struct {
+	of     map[int64]*store.JobActive // the jobs that made them
+	events store.AddMarksParams
+}
+
+// take adds the marks of one attempt, each once.
+func (m *newMarks) take(job *store.JobActive, marks []worker.Mark) error {
 	slices.SortStableFunc(marks, func(a, b worker.Mark) int { return cmp.Compare(a.Number, b.Number) })
-	before := job.LastMarkNumber
 	for _, mark := range marks {
 		if mark.Number <= job.LastMarkNumber {
 			continue
 		}
-		data := map[string]any{"number": mark.Number, "doing": mark.Doing, "done": mark.Done, "total": mark.Total}
-		if mark.Seconds != nil {
-			data["seconds"] = *mark.Seconds
+		data, err := json.Marshal(mark)
+		if err != nil {
+			return fmt.Errorf("write a mark: %w", err)
 		}
-		if err := u.note(ctx, job.ID, job.Attempt, "progress", data); err != nil {
-			return err
-		}
-		progress, err := json.Marshal(common.Progress{Doing: mark.Doing, Done: mark.Done, Total: mark.Total})
+		m.events.JobIds = append(m.events.JobIds, job.ID)
+		m.events.Attempts = append(m.events.Attempts, job.Attempt)
+		m.events.Data = append(m.events.Data, string(data))
+		job.Progress, err = json.Marshal(common.Progress{Doing: mark.Doing, Done: mark.Done, Total: mark.Total})
 		if err != nil {
 			return fmt.Errorf("write the progress: %w", err)
 		}
-		job.LastMarkNumber, job.LastMarkAt, job.Progress = mark.Number, &u.now, progress
+		job.LastMarkNumber = mark.Number
+		m.of[job.ID] = job
 	}
-	if job.LastMarkNumber == before {
+	return nil
+}
+
+func (m *newMarks) save(ctx context.Context, u *unit) error {
+	if len(m.of) == 0 {
 		return nil
 	}
-	return u.save(ctx, job)
+	if err := u.AddMarks(ctx, m.events); err != nil {
+		return fmt.Errorf("save the marks: %w", err)
+	}
+	last := store.SaveMarksParams{Now: u.now}
+	for id, job := range m.of {
+		last.JobIds = append(last.JobIds, id)
+		last.Numbers = append(last.Numbers, job.LastMarkNumber)
+		last.Progress = append(last.Progress, string(job.Progress))
+	}
+	if err := u.SaveMarks(ctx, last); err != nil {
+		return fmt.Errorf("save the progress: %w", err)
+	}
+	return nil
 }
 
 // Finish takes the end of an attempt from its worker. The first one counts; a

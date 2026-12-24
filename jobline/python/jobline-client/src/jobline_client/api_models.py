@@ -91,7 +91,7 @@ class NewJob(BaseModel):
     """
     input: dict[str, Any]
     """
-    Handed to the worker as it is; at most 64 KiB.
+    Handed to the worker as it is; at most 64 KiB, and nested at most 100 levels deep.
     """
     pool: str | None = None
     """

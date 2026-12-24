@@ -343,7 +343,7 @@ components:
           type: object
           additionalProperties: true
           x-go-type: json.RawMessage
-          description: 'With `done`; at most 64 KiB. Anything large is stored first and named here.'
+          description: 'With `done`; at most 64 KiB, and nested at most 100 levels deep. Anything large is stored first and named here.'
         failure: { $ref: './common.yaml#/components/schemas/Failure' }
         retry:
           type: boolean

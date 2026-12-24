@@ -106,6 +106,32 @@ func (q *Queries) AddLateHolder(ctx context.Context, arg AddLateHolderParams) er
 	return err
 }
 
+const addMarks = `-- name: AddMarks :exec
+INSERT INTO job_event (job_id, attempt, kind, at, data)
+SELECT
+    unnest($1::bigint[]), unnest($2::integer[]), 'progress',
+    $3::timestamptz, unnest($4::text[])::json
+`
+
+type AddMarksParams struct {
+	JobIds   []int64
+	Attempts []int
+	Now      time.Time
+	Data     []string
+}
+
+// All marks of a report at once. There can be thousands, after a long time
+// without an answer, and a statement for each would take longer than a step may.
+func (q *Queries) AddMarks(ctx context.Context, arg AddMarksParams) error {
+	_, err := q.db.Exec(ctx, addMarks,
+		arg.JobIds,
+		arg.Attempts,
+		arg.Now,
+		arg.Data,
+	)
+	return err
+}
+
 const addToOutbox = `-- name: AddToOutbox :exec
 INSERT INTO outbox (event_id, job_id, body, traceparent, created_at, next_try_at)
 VALUES ($1, $2, $3, $4, $5, greatest($5, (SELECT max(next_try_at) FROM outbox WHERE job_id = $2)))
@@ -1031,6 +1057,34 @@ func (q *Queries) SaveAttempt(ctx context.Context, arg SaveAttemptParams) error 
 		arg.EndedAt,
 		arg.FailureReason,
 		arg.FailureMessage,
+	)
+	return err
+}
+
+const saveMarks = `-- name: SaveMarks :exec
+UPDATE job_active AS job SET
+    last_mark_at = $1::timestamptz, last_mark_number = marked.number, progress = marked.progress::json
+FROM (
+    SELECT
+        unnest($2::bigint[]) AS id, unnest($3::integer[]) AS number,
+        unnest($4::text[]) AS progress
+) AS marked
+WHERE job.id = marked.id
+`
+
+type SaveMarksParams struct {
+	Now      time.Time
+	JobIds   []int64
+	Numbers  []int
+	Progress []string
+}
+
+func (q *Queries) SaveMarks(ctx context.Context, arg SaveMarksParams) error {
+	_, err := q.db.Exec(ctx, saveMarks,
+		arg.Now,
+		arg.JobIds,
+		arg.Numbers,
+		arg.Progress,
 	)
 	return err
 }

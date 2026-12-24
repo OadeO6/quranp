@@ -2,7 +2,9 @@
 
 import asyncio
 import contextlib
+import itertools
 import logging
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -112,6 +114,34 @@ async def unshowable(_: Job, __: Progress) -> None:
     raise JobFailedError("x", UnshowableError())  # type: ignore[arg-type]  # as people do
 
 
+class HalfMadeError(JobFailedError):
+    def __init__(self) -> None:  # and forgets the one above it
+        pass
+
+
+async def half_made(_: Job, __: Progress) -> None:
+    raise HalfMadeError
+
+
+async def too_deep(_: Job, __: Progress) -> dict[str, object]:
+    deep: object = 0
+    for _level in range(260):
+        deep = [deep]
+    return {"deep": deep}
+
+
+async def leaves_the_program(_: Job, __: Progress) -> None:
+    await asyncio.to_thread(sys.exit, 1)  # as command-line tools used as libraries do
+
+
+class PanicError(BaseException):
+    """As from an extension in Rust."""
+
+
+async def panics(_: Job, __: Progress) -> None:
+    raise PanicError
+
+
 async def not_a_mapping(_: Job, __: Progress) -> dict[str, object]:
     return 7  # type: ignore[return-value]  # as people do
 
@@ -125,6 +155,10 @@ async def not_a_mapping(_: Job, __: Progress) -> dict[str, object]:
         (broken_reason, "caf?"),
         (unshowable, "handler_error"),
         (not_a_mapping, "handler_error"),
+        (half_made, "handler_error"),
+        (too_deep, "handler_error"),
+        (leaves_the_program, "handler_error"),
+        (panics, "handler_error"),
     ],
 )
 async def test_whatever_a_handler_does_its_attempt_is_ended(
@@ -182,6 +216,33 @@ async def test_a_handler_that_stumbles_while_it_is_stopped_was_stopped() -> None
     async with working(jobline, clumsy):
         jobline.give("a")
         assert (await jobline.finish_of("a")).outcome is Outcome.STOPPED
+
+
+async def test_a_job_that_is_stopped_before_it_begins_never_begins() -> None:
+    begun = []
+
+    async def handle(job: Job, _: Progress) -> None:
+        begun.append(job.id)
+
+    jobline = ScriptedJobline(report_every=0.05, started_takes=0.4)
+    jobline.on_report["a"] = Verdict.STOP
+    async with working(jobline, handle):
+        jobline.give("a")
+        assert (await jobline.finish_of("a")).outcome is Outcome.STOPPED
+    assert begun == []
+
+
+async def test_an_ask_names_what_the_worker_has() -> None:
+    jobline = ScriptedJobline()
+    async with working(jobline, for_ever, slots=2):
+        jobline.give("a", attempt=3)
+        await soon(lambda: bool(jobline.started_calls))
+        jobline.give("b")
+        await soon(lambda: len(jobline.started_calls) == 2)
+    assert jobline.asks[0].holding == []
+    last = jobline.asks[-1]
+    assert [(held.job, held.attempt) for held in last.holding] == [("a", 3)]
+    assert last.free == 1
 
 
 # Attempts that aren't ours any more
@@ -277,7 +338,15 @@ async def test_the_end_of_a_session_cancels_its_work() -> None:
 
 @pytest.mark.parametrize(
     ("doing", "total"),
-    [("a\0b", 1), ("x", float("inf")), ("x", float("nan")), ("", 1), ("caf\udce9", 1), ("x", -1)],
+    [
+        ("a\0b", 1),
+        ("x", float("inf")),
+        ("x", 1e100),
+        ("x", float("nan")),
+        ("", 1),
+        ("caf\udce9", 1),
+        ("x", -1),
+    ],
 )
 async def test_a_bad_mark_is_the_mistake_of_its_own_job(doing: str, total: float) -> None:
     async def handle(job: Job, progress: Progress) -> None:
@@ -312,15 +381,78 @@ async def test_marks_that_are_refused_all_the_same_dont_end_the_worker() -> None
     assert sum(1 for report in jobline.reports if report.attempts) >= 2  # signs of life went on
 
 
-async def test_a_key_that_is_withdrawn_ends_the_worker() -> None:
+async def test_a_refused_mark_costs_no_other_job_its_marks() -> None:
+    async def handle(job: Job, progress: Progress) -> None:
+        progress.mark(job.id, 1, 1)
+        await asyncio.sleep(3600)
+
+    def refuse(_: str, message: BaseModel) -> Exception | None:
+        bad = isinstance(message, Report) and any(
+            mark.doing == "bad" for attempt in message.attempts for mark in attempt.marks
+        )
+        return RefusedError(400, "invalid", "a bad mark") if bad else None
+
+    jobline = ScriptedJobline(report_every=30)
+    jobline.trouble = refuse
+    async with working(jobline, handle):
+        for job in ("good", "bad", "better"):
+            jobline.give(job)
+        await soon(lambda: bool(jobline.marks("good") and jobline.marks("better")))
+
+
+async def test_all_marks_arrive_before_the_end() -> None:
+    async def handle(_: Job, progress: Progress) -> None:
+        for number in range(1201):
+            progress.mark("x", number, 1201)
+
+    jobline = ScriptedJobline(report_every=30)
+    async with working(jobline, handle):
+        jobline.give("a")
+        await jobline.finish_of("a")
+        assert len(jobline.marks("a")) == 1201
+    # A report with thousands of them could take the server longer than it has.
+    assert max(len(a.marks) for report in jobline.reports for a in report.attempts) <= 500
+
+
+async def test_a_thread_that_goes_on_doesnt_keep_its_attempt_from_ending() -> None:
+    enough = threading.Event()
+
+    async def handle(_: Job, progress: Progress) -> None:
+        def compute() -> None:
+            while not enough.wait(0.002):
+                progress.mark("still here", 1, 2)
+
+        await asyncio.to_thread(compute)
+
+    jobline = ScriptedJobline(report_takes=0.01)
+    jobline.on_report["a"] = Verdict.STOP
+    try:
+        async with working(jobline, handle):
+            jobline.give("a")
+            assert (await jobline.finish_of("a", within=2)).outcome is Outcome.STOPPED
+    finally:
+        enough.set()
+
+
+@pytest.mark.parametrize("marks", [0, 1])
+async def test_a_key_that_is_withdrawn_ends_the_worker(marks: int) -> None:
+    told = asyncio.Event()
+
+    async def handle(_: Job, progress: Progress) -> None:
+        await told.wait()
+        if marks:
+            progress.mark("x", 1, 1)
+        await asyncio.sleep(3600)
+
     jobline = ScriptedJobline()
-    worker = Worker(jobline, for_ever, pools=["p"], slots=1)
+    jobline.give("a")
+    worker = Worker(jobline, handle, pools=["p"], slots=1)
     running = asyncio.create_task(worker.run())
     await soon(lambda: bool(jobline.reports))
     jobline.trouble = lambda _call, _message: RefusedError(401, "unauthorized", "no such key")
-    with pytest.raises(ExceptionGroup) as caught:
+    told.set()
+    with pytest.raises(RefusedError, match="unauthorized"):
         await asyncio.wait_for(running, 5)
-    assert caught.group_contains(RefusedError, match="unauthorized")
 
 
 async def test_no_report_is_larger_than_a_message_may_be() -> None:
@@ -507,21 +639,65 @@ async def test_a_result_that_cant_be_told_is_not_lost_in_silence(
     assert "job a attempt 1 had ended, but Jobline wasn't told in time" in caplog.text
 
 
+@pytest.mark.parametrize("away", ["ask", "report"])
 async def test_a_long_outage_is_told_once_and_its_end(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    away: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """Also when it is only one kind of call that isn't answered."""
     monkeypatch.setattr("jobline_worker.worker._WARN_AFTER", 0.2)
     jobline = ScriptedJobline()
-    jobline.trouble = lambda _call, _message: UnavailableError("away")
+    jobline.trouble = lambda call, _: UnavailableError("cut off") if call == away else None
     with caplog.at_level(logging.WARNING, "jobline_worker"):
         async with working(jobline, nothing):
             await asyncio.sleep(1)
             jobline.trouble = lambda _call, _message: None
-            await soon(lambda: bool(jobline.reports))
+            await soon(lambda: len(caplog.records) == 2)
     assert [record.message.split(" for ")[0] for record in caplog.records] == [
-        "Jobline hasn't answered",
-        "Jobline answers again",
+        "no answer from Jobline",
+        f"Jobline answers again: {away}",
     ]
+
+
+async def test_an_unanswered_call_is_repeated_less_and_less_often() -> None:
+    jobline, tried = ScriptedJobline(), []
+
+    def refuse(call: str, _: BaseModel) -> Exception | None:
+        if call != "ask":
+            return None
+        tried.append(time.monotonic())
+        return UnavailableError("away")
+
+    jobline.trouble = refuse
+    async with working(jobline, nothing):
+        await soon(lambda: len(tried) == 6)
+    waits = [later - earlier for earlier, later in itertools.pairwise(tried)]
+    assert waits[4] > 3 * waits[0]  # 0.8 to 1.6 s after 0.05 to 0.1 s
+
+
+@pytest.mark.parametrize("ticks", range(40))
+async def test_a_clean_stop_is_never_a_cancellation(ticks: int) -> None:
+    """Also when the session ends a few steps before or after."""
+    jobline = ScriptedJobline(report_every=0.01)
+    worker = Worker(jobline, nothing, pools=["p"], slots=1, grace=0.1)
+    running = asyncio.create_task(worker.run())
+    await soon(lambda: bool(jobline.reports))
+    first = jobline.hellos[0].session
+    stop_first = ticks % 2 == 0
+    if stop_first:
+        worker.stop()
+    for _ in range(ticks // 2):
+        await asyncio.sleep(0)
+    jobline.trouble = lambda _, message: (
+        RefusedError(409, "session_over", "gone")
+        if getattr(message, "session", "") == first
+        else None
+    )
+    if not stop_first:
+        reported = len(jobline.reports)
+        for _ in range(ticks):
+            await asyncio.sleep(0.001 if len(jobline.reports) == reported else 0)
+        worker.stop()
+    await asyncio.wait_for(running, 5)
 
 
 async def test_a_worker_told_to_stop_before_it_is_greeted_just_leaves() -> None:

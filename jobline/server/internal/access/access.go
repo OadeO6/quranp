@@ -61,6 +61,8 @@ func NewKeys(db store.DBTX, clock clock.Clock) *Keys {
 // Caller returns whom a key belongs to, or ErrUnknownKey. It always asks the
 // database, so a withdrawn key stops working at once.
 func (k *Keys) Caller(ctx context.Context, key string) (Caller, error) {
+	ctx, cancel := store.Limited(ctx)
+	defer cancel()
 	hash := sha256.Sum256([]byte(key))
 	found, err := store.New(k.db).FindCredential(ctx, hash[:])
 	if errors.Is(err, pgx.ErrNoRows) {

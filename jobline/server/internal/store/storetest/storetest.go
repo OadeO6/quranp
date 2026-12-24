@@ -46,7 +46,9 @@ func start(ctx context.Context, more ...testcontainers.ContainerCustomizer) (*po
 	options := append([]testcontainers.ContainerCustomizer{
 		postgres.WithUsername("postgres"), postgres.WithPassword("postgres"),
 		postgres.BasicWaitStrategies(),
-		testcontainers.WithCmdArgs("-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "max_connections=300"),
+		// Without fsync commits are quick, and only a crash of the whole machine loses
+		// any. synchronous_commit stays on: some tests kill the server.
+		testcontainers.WithCmdArgs("-c", "fsync=off", "-c", "max_connections=300"),
 		testcontainers.WithLogger(log.New(io.Discard, "", 0)),
 	}, more...)
 	container, err := postgres.Run(ctx, image, options...)

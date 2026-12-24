@@ -1,9 +1,12 @@
 """What the tests share: a small project that asks for jobs and hears of them."""
 
 import asyncio
+import socket
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit, urlunsplit
 
 from jobline_client import EventVerifier, InvalidEventError, JobChanged, NewJob
 from jobline_testing.kit import EVENTS_SECRET
@@ -54,3 +57,38 @@ async def eventually(what: str, check: Callable[[], bool], within: float = 10) -
                 await asyncio.sleep(0.02)
     except TimeoutError:
         raise AssertionError(f"not within {within} seconds: {what}") from None
+
+
+@contextmanager
+def silenceable(database: str) -> Iterator[tuple[str, Callable[[], None]]]:
+    """Put a line in front of a database, with a switch that lets its open connections go dead."""
+    address = urlsplit(database)
+    dead: set[socket.socket] = set()
+    lines: list[socket.socket] = []
+
+    def pass_on(source: socket.socket, target: socket.socket) -> None:
+        with suppress(OSError):
+            while data := source.recv(65536):
+                if source not in dead:
+                    target.sendall(data)
+
+    def accept() -> None:
+        with suppress(OSError):
+            while True:
+                near, _ = listener.accept()
+                far = socket.create_connection((address.hostname, address.port))
+                lines.extend((near, far))
+                for ends in ((near, far), (far, near)):
+                    threading.Thread(target=pass_on, args=ends, daemon=True).start()
+
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        threading.Thread(target=accept, daemon=True).start()
+        port = listener.getsockname()[1]
+        login = address.netloc.rpartition("@")[0]
+        through = urlunsplit(address._replace(netloc=f"{login}@127.0.0.1:{port}"))
+        yield through, lambda: dead.update(lines)
+        listener.shutdown(socket.SHUT_RDWR)
+    for line in lines:
+        with suppress(OSError):
+            line.shutdown(socket.SHUT_RDWR)
+        line.close()

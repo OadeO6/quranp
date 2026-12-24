@@ -36,7 +36,8 @@ uv venv --quiet --python 3.12 "$work/venv"
 VIRTUAL_ENV="$work/venv" uv pip install --quiet "$alone/python/jobline-client" "$alone/python/jobline-worker" \
   "$alone/python/jobline-testing"
 "$python" -c "import jobline_client, jobline_worker, jobline_testing.kit, jobline_testing.pretend"
-VIRTUAL_ENV="$work/venv" uv pip install --quiet "$alone/python/jobline-client[sqlalchemy]" pytest pytest-asyncio
+mapfile -t testers < <(uv pip freeze | grep -E '^pytest(-asyncio|-timeout)?==') # at our pinned versions
+VIRTUAL_ENV="$work/venv" uv pip install --quiet "$alone/python/jobline-client[sqlalchemy]" "${testers[@]}"
 "$python" -c "import jobline_client.sqlalchemy"
 (cd "$alone/python" && "$python" -m pytest -q -p no:cacheprovider jobline-client jobline-worker)
 echo "jobline stands alone, and its generated code is up to date"
