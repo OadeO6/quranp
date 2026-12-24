@@ -108,6 +108,12 @@ After the fixes, 15 faults were planted: 14 were caught at once, and the last af
 
 **What the tests found:** the backend never switched its tracing on, and ended before its own loops were closed, because uvicorn raises the signal again. The first version of the kill test killed programs that had nothing to do, and proved little; now it waits until all are at work.
 
+## The last review, of the last fixes
+
+No blocker, 1 should fix, 3 minor, all fixed. The check that keeps the database password out of the log could itself show a part of it, for a password with a `/`. Go let a positive number have one digit more than Python. An idle ask that was cut off counted as a long outage. Two fixes had no test that could fail. Each of the four has one now, and four planted faults are caught.
+
+**A fresh clone**, with the local data deleted: `just setup`, `just dev`, a walk through the API, every dependency stopped in turn, and `just check` in 6 min 44 s, all passing.
+
 ## Things to know
 
 * **A remote exists that this session didn't create.** At 12:33:54 UTC the private GitHub repository `OadeO6/quranp` was created, and at 12:34:12 the first four commits were pushed to it from this machine. No command of this session or its reviewers did that. The brief leaves remotes and pushes to the owner, so nothing was changed or pushed since; the owner is asked whether it was meant.

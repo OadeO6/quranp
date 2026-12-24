@@ -448,12 +448,15 @@ class Worker:
         theirs.
         """
         loop = asyncio.get_running_loop()
-        wait, first, warned = 0.1, loop.time(), False
+        wait, warned = 0.1, False
+        since: float | None = None
+        """Since when it isn't answered; an ask may wait for long before that, and all is well."""
         while True:
             try:
                 answer = await call()
             except UnavailableError as error:
-                away = loop.time() - first
+                since = since or loop.time()
+                away = loop.time() - since
                 if away > _WARN_AFTER and not warned:
                     warned = True
                     _LOG.warning("no answer from Jobline for %.0f seconds: %s", away, error)

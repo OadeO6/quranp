@@ -238,7 +238,7 @@ func skip(decoder *jsontext.Decoder, field string) error {
 		if err != nil {
 			return errNotJSON
 		}
-		if token.Kind() == '0' && len(token.String()) > longestNumber {
+		if token.Kind() == '0' && len(strings.TrimPrefix(token.String(), "-")) > longestNumber {
 			return fmt.Errorf("/%s: holds a number of more than 100 digits", field)
 		}
 		switch depth := decoder.StackDepth() - outside; {
@@ -250,11 +250,11 @@ func skip(decoder *jsontext.Decoder, field string) error {
 	}
 }
 
-// longestNumber is 100 digits and a sign.
-const longestNumber = 101
+// longestNumber is how many characters a number may have, without its sign.
+const longestNumber = 100
 
 func isUsualNumber(text string) bool {
-	return len(text) <= longestNumber && !hugeExponent.MatchString(text)
+	return len(strings.TrimPrefix(text, "-")) <= longestNumber && !hugeExponent.MatchString(text)
 }
 
 // problems flattens the validator's tree to its leaves, which are the causes.

@@ -1,6 +1,7 @@
 """What hangs, instead of failing: a server that takes a connection and says nothing."""
 
 import asyncio
+import gc
 import socket
 import threading
 import time
@@ -148,6 +149,26 @@ async def test_hanging_storage_takes_no_thread_from_others(mute_storage: S3Stora
     ends = await asyncio.gather(*looking, return_exceptions=True)
     assert all(isinstance(end, UnavailableError) for end in ends)
     assert time.monotonic() - start < 9
+
+
+async def test_a_caller_who_gives_up_leaves_nothing_unwatched() -> None:
+    complaints: list[dict[str, object]] = []
+    asyncio.get_running_loop().set_exception_handler(lambda _, about: complaints.append(about))
+
+    async def fails_while_letting_go() -> None:
+        try:
+            await asyncio.sleep(3600)
+        finally:
+            raise LookupError
+
+    caller = asyncio.create_task(within(5, fails_while_letting_go()))
+    await asyncio.sleep(0.05)
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    await asyncio.sleep(0.05)
+    gc.collect()  # asyncio complains when a forgotten task is thrown away
+    assert complaints == []
 
 
 async def test_within_doesnt_wait_for_the_cleaning_up() -> None:

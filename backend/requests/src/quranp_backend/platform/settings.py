@@ -145,7 +145,7 @@ def _reads_alike(url: str) -> bool:
         (ours.username, theirs.get("user")),
         (ours.password, theirs.get("password")),
         (ours.host, theirs.get("host")),
-        (ours.port, int(str(theirs["port"])) if theirs.get("port") else None),
+        (str(ours.port or ""), str(theirs.get("port") or "")),
         (ours.database, theirs.get("dbname")),
     ]
     # An @ in the host is the end of a password with an @ in it.

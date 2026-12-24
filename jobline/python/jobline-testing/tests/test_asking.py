@@ -30,6 +30,7 @@ from jobline_client import (
     enqueue,
     outbox_state,
 )
+from jobline_client import relay as relay_module
 from jobline_client import sqlalchemy as with_sqlalchemy
 from jobline_testing.kit import CLIENT_KEY, EVENTS_SECRET, JoblineServer
 
@@ -217,6 +218,32 @@ async def test_a_connection_that_goes_dead_during_a_delivery_stops_nobody(
             await eventually("it is delivered again", lambda: asked >= 2, within=25)
             relaying.cancel()
             await asyncio.gather(relaying, return_exceptions=True)
+
+
+async def test_a_pool_that_is_only_busy_is_left_alone(
+    project_database: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The step is long enough for the pool to say so first, and nobody's connections are closed."""
+    for limit in ("_POOL_SECONDS", "_STEP_SECONDS"):  # as they are, only quicker
+        monkeypatch.setattr(relay_module, limit, getattr(relay_module, limit) / 20)
+    drained = 0
+
+    class Watched(AsyncConnectionPool):
+        async def drain(self) -> None:
+            nonlocal drained
+            drained += 1
+            await super().drain()
+
+    async with (
+        Watched(project_database, min_size=1, max_size=1, open=False) as pool,
+        JoblineClient("http://jobline", "key") as client,
+    ):
+        relaying = asyncio.create_task(Relay(pool, client).run())
+        async with pool.connection():
+            await eventually("the relay finds it busy", lambda: "PoolTimeout" in caplog.text)
+        relaying.cancel()
+        await asyncio.gather(relaying, return_exceptions=True)
+    assert drained == 0
 
 
 async def test_the_relay_outlives_connections_that_go_dead(

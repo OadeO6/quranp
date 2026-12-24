@@ -695,6 +695,27 @@ async def test_a_long_outage_is_told_once_and_its_end(
     ]
 
 
+async def test_a_long_ask_that_fails_in_the_end_is_no_outage(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr("jobline_worker.worker._WARN_AFTER", 0.3)
+
+    class CutOffOnce(ScriptedJobline):
+        async def ask(self, message: Ask, *, wait: float) -> Given:
+            self.asks.append(message)
+            if len(self.asks) <= 2:
+                await asyncio.sleep(0.5 if len(self.asks) == 1 else 0)
+                raise UnavailableError("cut off")
+            await asyncio.sleep(wait)
+            return Given(jobs=[])
+
+    jobline = CutOffOnce()
+    with caplog.at_level(logging.WARNING, "jobline_worker"):
+        async with working(jobline, nothing):
+            await soon(lambda: len(jobline.asks) == 3)
+    assert caplog.records == []
+
+
 async def test_one_call_that_is_never_answered_is_told_among_others_that_are(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
