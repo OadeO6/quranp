@@ -19,7 +19,7 @@ from quranp_backend.wiring import Backend, open_backend
 def postgres() -> Iterator[str]:
     """Return the address of a Postgres server, without a database name."""
     container = PostgresContainer("postgres:18.7-trixie", driver=None)
-    container.with_command("postgres -c fsync=off -c synchronous_commit=off -c max_connections=300")
+    container.with_command("postgres -c fsync=off -c max_connections=300")
     container.with_tmpfs_mount("/var/lib/postgresql")
     with container:
         yield container.get_connection_url().rsplit("/", 1)[0]

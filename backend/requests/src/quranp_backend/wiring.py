@@ -5,6 +5,7 @@ modules, because it knows all of them; `platform/` knows none.
 """
 
 import asyncio
+import contextlib
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -48,6 +49,7 @@ _REMEMBER_EVENTS = timedelta(days=30)
 """Jobline repeats an event until it is received, which is long over by then."""
 _TIDY_SECONDS = 600
 _LOOK_SECONDS = 5
+_READ_SECONDS = 5
 
 type JobChanged = Callable[[JobChangedEvent], Awaitable[None]]
 
@@ -80,12 +82,12 @@ async def open_backend(
     database_url = environment.database_url.get_secret_value()
     engine = make_engine(database_url)
     uow = make_unit_of_work(engine, clock or SystemClock())
-    storage = storage or S3Storage(settings.storage)
     repeats = Repeats(uow, config.repeats.kept_for)
     metrics = Metrics(engine)
     diagnostics = DiagnosticsService(uow)
     async with (
         _closing(engine),
+        _storage(settings, storage) as storage,  # noqa: PLR1704  # the one given, or a real one
         # The relay is a library of its own and works with psycopg directly.
         AsyncConnectionPool(
             database_url,
@@ -93,6 +95,9 @@ async def open_backend(
             min_size=1,
             max_size=5,
             timeout=3,
+            # After that it asks again for each use. By itself it would wait longer and longer, and
+            # come back minutes after the database.
+            reconnect_timeout=2,
             open=False,
         ) as outbox,
         JoblineClient(
@@ -126,7 +131,7 @@ async def open_backend(
             asyncio.create_task(Relay(outbox, jobline).run()),
             asyncio.create_task(_every(_LOOK_SECONDS, partial(_measure_outbox, outbox, metrics))),
             asyncio.create_task(_every(_TIDY_SECONDS, repeats.forget_old)),
-            asyncio.create_task(_every(_TIDY_SECONDS, partial(_forget_events, uow))),
+            asyncio.create_task(_every(_TIDY_SECONDS, partial(forget_events, uow))),
         ]
         try:
             yield backend
@@ -134,6 +139,15 @@ async def open_backend(
             for loop in loops:
                 loop.cancel()
             await asyncio.gather(*loops, return_exceptions=True)
+
+
+@asynccontextmanager
+async def _storage(settings: Settings, given: Storage | None) -> AsyncIterator[Storage]:
+    if given:
+        yield given
+        return
+    with contextlib.closing(S3Storage(settings.storage)) as storage:
+        yield storage
 
 
 @asynccontextmanager
@@ -163,7 +177,7 @@ async def _check_jobline(jobline: JoblineClient) -> None:
 
 
 async def _read_outbox(outbox: AsyncConnectionPool) -> OutboxState:
-    async with outbox.connection() as connection:
+    async with asyncio.timeout(_READ_SECONDS), outbox.connection() as connection:
         return await outbox_state(connection)
 
 
@@ -180,7 +194,7 @@ async def _measure_outbox(outbox: AsyncConnectionPool, metrics: Metrics) -> None
     metrics.outbox_oldest.set(state.oldest.total_seconds())
 
 
-async def _forget_events(uow: UnitOfWork) -> None:
+async def forget_events(uow: UnitOfWork) -> None:
     async with uow() as tx:
         old = ReceivedEventRow.received_at < tx.now - _REMEMBER_EVENTS
         await tx.session.execute(delete(ReceivedEventRow).where(old))

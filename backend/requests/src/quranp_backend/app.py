@@ -1,9 +1,11 @@
 """The two faces of the backend: the public API, and what is only for our own programs."""
 
+import contextlib
 from typing import Any
 
 from fastapi import FastAPI
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+from opentelemetry.trace import Span
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from quranp_backend.api import files, guests, health, internal, ops
@@ -38,6 +40,7 @@ def describe_public_app() -> FastAPI:
         docs_url=None,
         redoc_url=None,
         openapi_url="/v1/openapi.json",
+        redirect_slashes=False,
     )
     for part in (guests, files, ops, health):
         app.include_router(part.router)
@@ -51,7 +54,7 @@ def make_public_app(backend: Backend) -> FastAPI:
 
 def make_internal_app(backend: Backend) -> FastAPI:
     """Make what Jobline and the monitoring call. Its port must never be published."""
-    app = FastAPI(title="quranp backend, internal", openapi_url=None)
+    app = FastAPI(title="quranp backend, internal", openapi_url=None, redirect_slashes=False)
     app.include_router(internal.router)
     app.include_router(health.router)
     return _finish(app, backend)
@@ -63,9 +66,22 @@ def _finish(app: FastAPI, backend: Backend) -> FastAPI:
     app.add_middleware(LimitBody)
     app.add_middleware(Observe, metrics=backend.metrics)
     FastAPIInstrumentor.instrument_app(
-        app, excluded_urls="healthz,readyz,metrics", exclude_spans=["receive", "send"]
+        app,
+        excluded_urls="healthz,readyz,metrics",
+        exclude_spans=["receive", "send"],
+        server_request_hook=_leave_out_the_query,
     )
     return app
+
+
+def _leave_out_the_query(span: Span, scope: dict[str, Any]) -> None:
+    """Keep what a caller writes behind a question mark out of the traces, as out of the logs."""
+    if not scope.get("query_string"):
+        return
+    path = scope["path"]
+    clean = {"http.url": path, "http.target": path, "url.full": path, "url.query": ""}
+    present = getattr(span, "attributes", None) or {}
+    span.set_attributes({name: value for name, value in clean.items() if name in present})
 
 
 class TwoDoors:
@@ -80,4 +96,7 @@ class TwoDoors:
         """Pass a call to the app of the port it came in by."""
         _, port = scope["server"]
         app = self._internal if port == self._internal_port else self._public
-        await app(scope, receive, send)
+        # The app has answered and logged whatever went wrong, and then raises it once more for the
+        # server, which would log it a second time.
+        with contextlib.suppress(Exception):
+            await app(scope, receive, send)

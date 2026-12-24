@@ -114,10 +114,14 @@ class Metrics:
             "Age of the oldest job Jobline doesn't have yet.",
             registry=self.registry,
         )
-        pool = engine.pool
-        if isinstance(pool, QueuePool):
+
+        def in_use() -> int:
+            pool = engine.pool  # asked each time, because a dead one is replaced
+            return pool.checkedout() if isinstance(pool, QueuePool) else 0
+
+        if isinstance(engine.pool, QueuePool):
             Gauge(
                 "quranp_db_connections_in_use",
                 "Database connections in use.",
                 registry=self.registry,
-            ).set_function(pool.checkedout)
+            ).set_function(in_use)

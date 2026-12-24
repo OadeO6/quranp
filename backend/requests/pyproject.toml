@@ -60,52 +60,61 @@ layers = [
 ]
 
 [[tool.importlinter.contracts]]
-name = "The insides of diagnostics are its own; others use its service"
-type = "protected"
-protected_modules = ["quranp_backend.diagnostics.rules", "quranp_backend.diagnostics.store", "quranp_backend.diagnostics.tables"]
-allowed_importers = ["quranp_backend.diagnostics"]
+name = "Of diagnostics, others use only its service"
+type = "forbidden"
+source_modules = ["quranp_backend.api", "quranp_backend.app", "quranp_backend.main", "quranp_backend.wiring", "quranp_backend.files", "quranp_backend.guests"]
+forbidden_modules = ["quranp_backend.diagnostics.**"]
+allow_indirect_imports = true
+ignored_imports = ["quranp_backend.** -> quranp_backend.diagnostics.service", "quranp_backend.* -> quranp_backend.diagnostics.service"]
+unmatched_ignored_imports_alerting = "none"
 
 [[tool.importlinter.contracts]]
-name = "The insides of files are its own; others use its service"
-type = "protected"
-protected_modules = ["quranp_backend.files.rules", "quranp_backend.files.store", "quranp_backend.files.tables"]
-allowed_importers = ["quranp_backend.files"]
+name = "Of files, others use only its service"
+type = "forbidden"
+source_modules = ["quranp_backend.api", "quranp_backend.app", "quranp_backend.main", "quranp_backend.wiring", "quranp_backend.diagnostics", "quranp_backend.guests"]
+forbidden_modules = ["quranp_backend.files.**"]
+allow_indirect_imports = true
+ignored_imports = ["quranp_backend.** -> quranp_backend.files.service", "quranp_backend.* -> quranp_backend.files.service"]
+unmatched_ignored_imports_alerting = "none"
 
 [[tool.importlinter.contracts]]
-name = "The insides of guests are its own; others use its service"
-type = "protected"
-protected_modules = ["quranp_backend.guests.rules", "quranp_backend.guests.store", "quranp_backend.guests.tables"]
-allowed_importers = ["quranp_backend.guests"]
+name = "Of guests, others use only its service"
+type = "forbidden"
+source_modules = ["quranp_backend.api", "quranp_backend.app", "quranp_backend.main", "quranp_backend.wiring", "quranp_backend.diagnostics", "quranp_backend.files"]
+forbidden_modules = ["quranp_backend.guests.**"]
+allow_indirect_imports = true
+ignored_imports = ["quranp_backend.** -> quranp_backend.guests.service", "quranp_backend.* -> quranp_backend.guests.service"]
+unmatched_ignored_imports_alerting = "none"
 
 [[tool.importlinter.contracts]]
-name = "Rules need no database and no web"
+name = "Rules know no tables, no database and no network"
 type = "forbidden"
 source_modules = ["quranp_backend.*.rules"]
-forbidden_modules = ["sqlalchemy", "psycopg", "boto3", "httpx", "fastapi", "starlette"]
+forbidden_modules = [
+  "quranp_backend.*.store",
+  "quranp_backend.*.tables",
+  "quranp_backend.platform.database",
+  "sqlalchemy", "psycopg", "boto3", "botocore", "httpx", "fastapi", "starlette",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Modules speak to the network only through the platform"
+type = "forbidden"
+source_modules = ["quranp_backend.diagnostics", "quranp_backend.files", "quranp_backend.guests"]
+forbidden_modules = ["httpx", "psycopg", "boto3", "botocore", "fastapi", "starlette"]
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
 name = "Only the API and what starts it know HTTP"
 type = "forbidden"
-source_modules = [
-  "quranp_backend.diagnostics",
-  "quranp_backend.files",
-  "quranp_backend.guests",
-  "quranp_backend.platform",
-  "quranp_backend.wiring",
-]
+source_modules = ["quranp_backend.platform", "quranp_backend.wiring"]
 forbidden_modules = ["fastapi", "starlette"]
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
 name = "Only the storage adapter knows S3"
-type = "forbidden"
-source_modules = [
-  "quranp_backend.api",
-  "quranp_backend.diagnostics",
-  "quranp_backend.files",
-  "quranp_backend.guests",
-  "quranp_backend.wiring",
-]
-forbidden_modules = ["boto3", "botocore"]
-allow_indirect_imports = true
+type = "protected"
+protected_modules = ["boto3", "botocore"]
+allowed_importers = ["quranp_backend.platform.storage"]
+

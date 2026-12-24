@@ -10,6 +10,7 @@ from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import datetime
 
+import psycopg
 from sqlalchemy import DateTime, MetaData, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext import asyncio as sqlalchemy_asyncio
@@ -19,13 +20,23 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from jobline_client import JobChangedEvent, NewJob
 from jobline_client.sqlalchemy import enqueue
 from quranp_backend.platform.clock import Clock
+from quranp_backend.platform.errors import UnavailableError
 
-_LONGEST_SECONDS = 10
+_LONGEST_SECONDS = 8
 """How long a transaction may take, waiting for a connection included. Postgres ends a statement
-long before; this counts when Postgres can't be heard at all."""
+long before; this counts when Postgres can't be heard at all. Then the driver needs up to ten
+seconds more, because it first tries to end the query politely."""
+
+_PING_SECONDS = 5
 
 CONNECTION_OPTIONS = {
     "connect_timeout": 3,
+    # A network path that is gone is noticed by the system itself, in seconds and not minutes, and
+    # then all pooled connections are given up at once.
+    "tcp_user_timeout": 5000,
+    "keepalives_idle": 10,
+    "keepalives_interval": 3,
+    "keepalives_count": 3,
     "application_name": "quranp-backend",
     "options": (
         "-c statement_timeout=5000 -c lock_timeout=3000"
@@ -79,7 +90,11 @@ class Tx:
 
         `holder` is our own ID of the thing that needs the job; Jobline names it in every event.
         """
-        await enqueue(self.session, NewJob(kind=kind, key=key, holder=holder, input=dict(input)))
+        job = NewJob(kind=kind, key=key, holder=holder, input=dict(input))
+        try:
+            await enqueue(self.session, job)
+        except psycopg.OperationalError as error:  # the library works past SQLAlchemy
+            raise UnavailableError(f"the outbox: {error}") from error
 
     async def first_time(self, event: JobChangedEvent) -> bool:
         """Note an event, and say whether it is new; a repeated one must change nothing."""
@@ -114,13 +129,19 @@ def make_unit_of_work(engine: AsyncEngine, clock: Clock) -> UnitOfWork:
 
     @asynccontextmanager
     async def uow() -> AsyncIterator[Tx]:
-        async with asyncio.timeout(_LONGEST_SECONDS), sessions.begin() as session:
-            yield Tx(session, clock.now())
+        try:
+            async with asyncio.timeout(_LONGEST_SECONDS), sessions.begin() as session:
+                yield Tx(session, clock.now())
+        except TimeoutError:
+            # When one connection went dead, those that lie in the pool since then did too. Without
+            # this, each of them would cost another caller as long as this one.
+            await engine.dispose()
+            raise
 
     return uow
 
 
 async def ping(engine: AsyncEngine) -> None:
     """Ask the database for a sign of life."""
-    async with engine.connect() as connection:
+    async with asyncio.timeout(_PING_SECONDS), engine.connect() as connection:
         await connection.execute(text("SELECT 1"))

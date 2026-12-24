@@ -8,6 +8,8 @@ import pytest
 from fakes import FakeStorage, MovableClock
 from support import Caller, refused
 
+from quranp_backend.platform.database import Tx
+from quranp_backend.platform.repeats import Answer, Call
 from quranp_backend.wiring import Backend
 
 KEY = "k" * 22
@@ -67,6 +69,36 @@ async def test_after_an_error_the_same_key_can_be_tried_again(
     looks = storage.looks
     assert (await guest.post(complete, key=KEY)).json()["state"] == "uploaded"
     assert storage.looks == looks
+
+
+async def test_an_answer_is_only_kept_if_its_work_was_saved(
+    stranger: Caller, backend: Backend, rows: psycopg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    keep = backend.repeats.keep
+
+    async def keep_and_fail(tx: Tx, call: Call, answer: Answer) -> None:
+        await keep(tx, call, answer)
+        raise RuntimeError("just before the end")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(backend.repeats, "keep", keep_and_fail)
+        assert (await stranger.post("/v1/guests", key=KEY)).status_code == 500
+    assert count(rows, "platform.kept_answer") == count(rows, "guests.guest") == 0
+    assert (await stranger.post("/v1/guests", key=KEY)).status_code == 201
+
+
+async def test_a_kept_answer_only_opens_for_its_caller(
+    guest: Caller, other_guest: Caller, rows: psycopg.Connection
+) -> None:
+    """Also when somebody with access to the database moves it."""
+    await guest.post("/v1/files", VIDEO, key=KEY)
+    rows.execute(
+        """
+        UPDATE platform.kept_answer
+        SET caller = 'guest ' || (SELECT id FROM guests.guest WHERE 'guest ' || id <> caller)
+        """
+    )
+    assert (await other_guest.post("/v1/files", VIDEO, key=KEY)).status_code == 500
 
 
 async def test_a_key_is_forgotten_after_a_day(

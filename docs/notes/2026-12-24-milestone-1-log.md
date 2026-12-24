@@ -69,6 +69,8 @@ Built together, because the client's and the worker's side change the same rows;
 
 Found on the way by its new tests: a worker asked without a pause when Jobline answered at once with nothing.
 
+**Review 2** (1 blocker, 3 should fix, 6 minor, all fixed). The blocker: a report with thousands of marks, as after an outage, took the server longer than a step may take, so it was refused and repeated for ever, and with it the signs of life. Marks are now saved in one statement, and the library sends 500 at most in one report. Also: a handler's left-over thread could keep its attempt from ending, `sys.exit` in a handler ended the worker, and a deeply nested input blocked every worker it was offered to. 17 more planted faults: 16 caught, and the last one showed a check that stood twice in the code.
+
 ## Parts 6 to 8: the backend
 
 Built together, because the first module already needs the whole platform and shows whether its shape is right.
@@ -82,6 +84,12 @@ Built together, because the first module already needs the whole platform and sh
 * From nothing with one command; then by hand from outside: a guest, a repeated registration with the same answer, a wrong type refused by storage, upload, confirmation, "not found" for another guest, an echo and back in 0.4 s.
 * Postgres, storage and Jobline stopped one after another: `/readyz` said 503 within 0.8 s each time and named it, `/healthz` answered in 3 ms all along, and 200 came back by itself.
 * Border violations planted: a module using another's store, and a new folder nobody declared. Both fail the check. A field removed from an answer fails the compatibility check.
+
+* **On R2**, once, by changing only the five storage settings: `/readyz` 200; confirming before the upload refused; an upload of another type or one byte more refused by R2 with 403; the right one taken and confirmed; the test object deleted.
+
+**Review 1** (2 blockers, 12 should fix, 7 minor, all fixed). Both blockers were about a database that falls silent instead of failing: `/readyz` took 11.5 s for an operator, and the relay stopped for good, while calls were still accepted. The same fault had been fixed in the Go server and not looked for here. Also: hanging storage took the threads that everything else needs; calls on one connection could share a trace; answers on an open connection came 40 ms late; a missing setting showed a secret in its error; an event of a new kind was lost during an update; and seven guarantees had no test that could fail.
+
+After the fixes, 15 faults were planted: 14 were caught at once, and the last after its test had been made stricter. The border rules were rewritten; seven planted violations are caught that the first version didn't see.
 
 ## Part 9: across the systems
 

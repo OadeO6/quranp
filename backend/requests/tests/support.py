@@ -15,7 +15,7 @@ from quranp_backend.platform.settings import Config, Environment, Settings, Stor
 
 REPOSITORY = Path(__file__).parents[3]
 EVENTS_SECRET = "whsec_" + base64.b64encode(b"a secret of at least 24 bytes").decode()
-OPERATOR_KEY = "qo_operator-key-for-tests"
+OPERATOR_KEY = "qo_" + "for-tests-only-" * 3
 NOWHERE = "http://127.0.0.1:9"  # the discard port: nobody answers
 
 

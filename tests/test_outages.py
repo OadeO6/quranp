@@ -4,6 +4,7 @@ import time
 from functools import partial
 
 import httpx
+import psycopg
 import pytest
 from conftest import Together
 from programs import eventually
@@ -36,6 +37,24 @@ def test_ready_names_what_is_away_and_recovers(together: Together, away: str) ->
             assert alive.status_code == 200
             assert alive.elapsed.total_seconds() < 0.5
             assert stranger.get("/readyz").json() == {"status": "unavailable"}
+        if away == "database":
+            # Long enough for a client that waits longer and longer between its attempts to be
+            # caught in a long wait.
+            time.sleep(20)
     finally:
         start()
+    if away == "database":
+        url = together.postgres.get_connection_url()
+        eventually("the database is back", lambda: answers(url))
+        back = time.monotonic()
+        together.backend.wait_ready()
+        assert time.monotonic() - back < 8
     together.backend.wait_ready()
+
+
+def answers(url: str) -> bool:
+    try:
+        psycopg.connect(url, connect_timeout=1).close()
+    except psycopg.OperationalError:
+        return False
+    return True

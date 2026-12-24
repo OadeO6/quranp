@@ -45,6 +45,16 @@ async def test_operators_have_keys_that_can_be_replaced_and_withdrawn(backend: B
     assert not guests.was_operator_lately(second)
     with pytest.raises(NotFoundError):
         await guests.withdraw_operator("grace")
-    for name, key in (("Grace", None), ("", None), ("grace", "without-prefix")):
+    for name in ("Grace", "", "g" * 51):
         with pytest.raises(InvalidError):
-            await guests.add_operator(name, key)
+            await guests.add_operator(name)
+
+
+@pytest.mark.parametrize(
+    "key", ["", "qo_", "qo_too-short", "no-prefix-but-long-enough-otherwise-1"]
+)
+async def test_a_bad_key_doesnt_take_the_place_of_a_good_one(backend: Backend, key: str) -> None:
+    good = await backend.guests.add_operator("grace")
+    with pytest.raises(InvalidError):
+        await backend.guests.add_operator("grace", key)
+    assert await backend.guests.authenticate(good) == Operator("grace")

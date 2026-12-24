@@ -24,7 +24,7 @@ from quranp_backend.platform.settings import Settings
 from quranp_backend.platform.telemetry import configure_logs, start_tracing
 from quranp_backend.wiring import open_backend
 
-_STOP_SECONDS = 10
+_STOP_SECONDS = 8
 
 
 class _Server(uvicorn.Server):
@@ -54,6 +54,8 @@ async def _serve(settings: Settings) -> None:
                 access_log=False,
                 server_header=False,
                 timeout_graceful_shutdown=_STOP_SECONDS,
+                # Otherwise calls on one connection may take over the trace of an earlier one.
+                reset_contextvars=True,
             )
         )
         loop = asyncio.get_running_loop()
@@ -65,6 +67,9 @@ async def _serve(settings: Settings) -> None:
 def _listen(host: str, port: int) -> socket.socket:
     listener = socket.create_server((host, port), backlog=2048)
     listener.setblocking(False)
+    # asyncio does this only for sockets it makes itself. Without it an answer on a kept connection
+    # waits 40 ms for the caller's system to confirm the one before.
+    listener.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     return listener
 
 

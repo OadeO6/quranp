@@ -2,8 +2,10 @@
 
 import json
 import secrets
+import time
 
 import httpx
+from collector import Span
 from conftest import Together
 from programs import OPERATOR, eventually
 
@@ -74,6 +76,39 @@ def test_one_request_is_one_trace_through_every_program(together: Together) -> N
         lines = [json.loads(line) for line in log.splitlines() if trace_id in line]
         assert lines, f"no line of the {name} names the trace"
         assert all(line["trace_id"] == trace_id for line in lines)
+
+
+def test_calls_on_one_connection_keep_their_own_traces(together: Together) -> None:
+    """A proxy sends the calls of many users over few connections."""
+    sent = [secrets.token_hex(16) for _ in range(12)]
+    with httpx.Client(base_url=together.backend.url, headers=OPERATOR) as http:
+        # A long message makes the server pause its reading, which once mixed up the traces.
+        http.post("/v1/ops/echo", json={"say": "x" * 200_000})
+        for number, trace_id in enumerate(sent):
+            traceparent = f"00-{trace_id}-{secrets.token_hex(8)}-01"
+            http.get(f"/v1/ops/echo/e_{number}?secret=hidden", headers={"traceparent": traceparent})
+
+    def calls(trace_id: str) -> list[Span]:
+        return [s for s in together.traces.of(trace_id) if s.name.startswith("GET /v1/ops")]
+
+    eventually("each call is in its trace", lambda: all(len(calls(trace)) == 1 for trace in sent))
+    assert not any("hidden" in calls(trace)[0].attributes for trace in sent)
+
+
+def test_questions_about_health_leave_no_traces(together: Together) -> None:
+    together.traces.forget()
+    for _ in range(3):
+        together.backend.ready()
+        time.sleep(1.1)
+    names = {span.name for span in together.traces.all()}
+    assert not {name for name in names if "ready" in name or name in {"connect", "SELECT 1"}}
+
+
+def test_an_answer_on_an_open_connection_comes_at_once(together: Together) -> None:
+    with httpx.Client(base_url=together.backend.url) as http:
+        took = [http.get("/healthz").elapsed.total_seconds() for _ in range(30)]
+    # The quickest, because the machine may be busy; what this guards against delays every one.
+    assert min(took) < 0.03
 
 
 def test_everybody_leaves_when_asked(together: Together) -> None:

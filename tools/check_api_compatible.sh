@@ -16,4 +16,5 @@ fi
 before=$(mktemp)
 trap 'rm -f "$before"' EXIT
 git show "$1:$description" >"$before"
-"$(go -C tools/oasdiff tool -n oasdiff)" breaking --fail-on WARN "$before" "$description"
+"$(go -C tools/oasdiff tool -n oasdiff)" breaking --fail-on WARN \
+  --severity-levels tools/oasdiff/severity-levels.txt "$before" "$description"

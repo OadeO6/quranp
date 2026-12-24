@@ -26,11 +26,11 @@ If `just` stops with an unknown attribute, it is older than the pinned version: 
 | 18205 | Grafana, with `just dev-observed`: the dashboard, and every log line and trace |
 | 18206, 18207 | where programs send traces (OpenTelemetry over HTTP) and Docker sends logs, with `just dev-observed` |
 
-The development keys: `qo_dev_operator` for an operator, `jl_dev_backend` for a client of Jobline. A first look:
+The development keys: `qo_dev_operator_it_protects_nothing_at_all` for an operator, `jl_dev_backend` for a client of Jobline. A first look:
 
 ```
-curl -s -H 'Authorization: Bearer qo_dev_operator' http://127.0.0.1:18200/readyz
-curl -s -H 'Authorization: Bearer qo_dev_operator' -H 'Content-Type: application/json' \
+curl -s -H 'Authorization: Bearer qo_dev_operator_it_protects_nothing_at_all' http://127.0.0.1:18200/readyz
+curl -s -H 'Authorization: Bearer qo_dev_operator_it_protects_nothing_at_all' -H 'Content-Type: application/json' \
   -d '{"say": "salaam"}' http://127.0.0.1:18200/v1/ops/echo
 ```
 

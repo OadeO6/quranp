@@ -135,7 +135,7 @@ services:
       postgres: { condition: service_healthy }
     environment:
       <<: *backend-settings
-      OPERATOR_KEY: qo_dev_operator
+      OPERATOR_KEY: qo_dev_operator_it_protects_nothing_at_all
     entrypoint: ["/bin/sh", "-euc"]
     command:
       - |
@@ -145,6 +145,8 @@ services:
   backend:
     <<: *backend
     restart: unless-stopped
+    # Calls that are under way get 8 seconds, and a thread that waits for storage some more.
+    stop_grace_period: 30s
     depends_on:
       postgres: { condition: service_healthy }
       storage: { condition: service_healthy }

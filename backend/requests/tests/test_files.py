@@ -8,7 +8,9 @@ import pytest
 from fakes import FakeStorage, MovableClock
 from support import Caller, refused
 
+from quranp_backend.files import store
 from quranp_backend.files.rules import FileKind, check_arrival, check_registration, place_of
+from quranp_backend.platform.database import make_engine, make_unit_of_work
 from quranp_backend.platform.errors import (
     ConflictError,
     InvalidError,
@@ -114,6 +116,38 @@ async def test_of_two_uploads_of_one_kind_the_first_confirmed_counts(
         *(guest.post(f"/v1/files/{new['file']}/complete") for new in both)
     )
     assert sorted(answer.status_code for answer in answers) == [200, 409]
+
+
+async def test_ten_confirmations_at_once_are_one(
+    guest: Caller, storage: FakeStorage, rows: psycopg.Connection
+) -> None:
+    new = await register(guest, VIDEO)
+    storage.upload(new["upload"]["url"], size=100, content_type="video/mp4")  # type: ignore[index]  # it is a dictionary
+    answers = await asyncio.gather(
+        *(guest.post(f"/v1/files/{new['file']}/complete") for _ in range(10))
+    )
+    assert {answer.status_code for answer in answers} == {200}
+    assert len({answer.content for answer in answers}) == 1
+    assert rows.execute("SELECT state FROM files.file").fetchall() == [("uploaded",)]
+
+
+async def test_a_confirmation_isnt_changed_by_a_later_one(
+    guest: Caller, database: str, clock: MovableClock
+) -> None:
+    """The link still works after the confirmation, so a late one may see other content."""
+    new = await register(guest, VIDEO)
+    engine = make_engine(database)
+    uow = make_unit_of_work(engine, clock)
+    file = str(new["file"])
+    async with uow() as tx:
+        first = await store.mark_uploaded(tx, file, etag="first")
+        assert first is not None
+    async with uow() as tx:
+        assert await store.mark_uploaded(tx, file, etag="second") is None
+        found = await store.find_file(tx, file)
+        assert found is not None
+        assert found[0].etag == "first"
+    await engine.dispose()
 
 
 async def test_storage_trouble_is_ours_and_can_be_tried_again(

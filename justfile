@@ -42,8 +42,7 @@ dev-down:
 dev-reset:
     {{ observed }} down --volumes
 
-# Everything CI runs
-[parallel]
+# Everything CI runs. One part after another: each uses the whole machine already
 check: check-repository check-jobline check-backend check-together
 
 # Tools, scripts, workflows, borders and docs
@@ -51,8 +50,10 @@ check: check-repository check-jobline check-backend check-together
 check-repository: _lint-python _types-tools _test-tools _lint-scripts _borders _docs _compose
 
 # Jobline: its contracts, server and Python libraries
+check-jobline: _jobline-quick _jobline-server _jobline-python
+
 [parallel]
-check-jobline: _lint-python _jobline-lint _jobline-server _jobline-python _jobline-alone
+_jobline-quick: _lint-python _jobline-lint _jobline-alone _jobline-types
 
 # The backend: its borders, its tests and its public API
 [parallel]
@@ -114,8 +115,10 @@ _jobline-server:
     cd jobline/server && go test -race ./...
 
 _jobline-python:
-    for package in jobline/python/*/; do uv run mypy "$package"; done
     uv run pytest -q --numprocesses 3 jobline/python/*/
+
+_jobline-types:
+    for package in jobline/python/*/; do uv run mypy "$package"; done
 
 _jobline-alone:
     uv run tools/check_jobline_alone.sh

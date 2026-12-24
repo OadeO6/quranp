@@ -26,7 +26,7 @@ _KEY = re.compile(r"[A-Za-z0-9_-]{22,200}")
 _bearer = HTTPBearer(auto_error=False, description="A guest token, or an operator key.")
 
 
-def _backend(request: Request) -> Backend:
+async def _backend(request: Request) -> Backend:
     return cast("Backend", request.app.state.backend)
 
 

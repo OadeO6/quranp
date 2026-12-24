@@ -1,15 +1,16 @@
 """Is the program alive, and can it do its work?"""
 
-import asyncio
 from typing import Literal
 
 from fastapi import APIRouter, Request, Response
+from opentelemetry.instrumentation.utils import suppress_instrumentation
 from pydantic import BaseModel
 from sqlalchemy.exc import SQLAlchemyError
 
 from quranp_backend.api.dependencies import BackendDep
 from quranp_backend.platform.caller import Operator
 from quranp_backend.platform.errors import OperationError
+from quranp_backend.platform.waiting import within
 from quranp_backend.wiring import Backend
 
 router = APIRouter(tags=["health"])
@@ -48,9 +49,11 @@ async def alive(backend: BackendDep) -> Alive:
 @router.get("/readyz", response_model=Ready, responses={503: {"model": Ready}})
 async def ready(request: Request, backend: BackendDep) -> Response:
     """Check everything we depend on. Only an operator learns what each check found."""
-    report = await backend.readiness.report()
+    with suppress_instrumentation():  # or every question would leave several traces
+        report = await backend.readiness.report()
+        for_operator = await _is_operator(request, backend)
     message = Ready(status="ok" if report.ready else "unavailable")
-    if await _is_operator(request, backend):
+    if for_operator:
         message.checks = {
             name: CheckMessage(ok=found.ok, ms=found.ms, error=found.error)
             for name, found in report.checks.items()
@@ -69,9 +72,9 @@ async def _is_operator(request: Request, backend: Backend) -> bool:
     if scheme.lower() != "bearer" or not token:
         return False
     try:
-        async with asyncio.timeout(_ASK_SECONDS):
-            return isinstance(await backend.guests.authenticate(token), Operator)
+        caller = await within(_ASK_SECONDS, backend.guests.authenticate(token))
     except OperationError:
         return False
     except (SQLAlchemyError, TimeoutError):
         return backend.guests.was_operator_lately(token)
+    return isinstance(caller, Operator)

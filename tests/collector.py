@@ -18,6 +18,8 @@ class Span:
     name: str
     id: str
     parent: str
+    attributes: str
+    """All of them, as one text to search in."""
 
 
 class Collector:
@@ -71,6 +73,16 @@ class Collector:
         with self._lock:
             return list(self._spans[trace_id])
 
+    def all(self) -> list[Span]:
+        """List every span that has arrived."""
+        with self._lock:
+            return [span for spans in self._spans.values() for span in spans]
+
+    def forget(self) -> None:
+        """Forget what has arrived."""
+        with self._lock:
+            self._spans.clear()
+
     def _take(self, body: bytes) -> None:
         sent = ExportTraceServiceRequest.FromString(body)
         with self._lock:
@@ -84,5 +96,6 @@ class Collector:
                                 name=span.name,
                                 id=span.span_id.hex(),
                                 parent=span.parent_span_id.hex(),
+                                attributes=str(span.attributes),
                             )
                         )

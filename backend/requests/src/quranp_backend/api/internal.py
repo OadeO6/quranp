@@ -9,6 +9,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from jobline_client import InvalidEventError
 from quranp_backend.api.dependencies import BackendDep
 from quranp_backend.api.errors import problem_response
+from quranp_backend.platform.errors import UnavailableError
 
 router = APIRouter()
 
@@ -25,12 +26,11 @@ async def job_changed(request: Request, backend: BackendDep) -> Response:
         return problem_response(HTTPStatus.UNAUTHORIZED, "invalid_event", str(error))
     take = backend.job_changed.get(event.data.kind)
     if take is None:
-        # Refusing it would only make Jobline repeat it for ever.
-        _LOG.error(
-            "an event about a kind nobody here knows", kind=event.data.kind, event_id=event.id
-        )
-    else:
-        await take(event)
+        # During an update a newer copy may have asked for it. Jobline repeats the event until that
+        # copy gets it; an answer of 2xx would lose it.
+        _LOG.error("an event about a kind this copy doesn't know", kind=event.data.kind)
+        raise UnavailableError(f"kind {event.data.kind}")
+    await take(event)
     return Response(status_code=HTTPStatus.NO_CONTENT)
 
 

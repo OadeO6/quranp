@@ -1,19 +1,22 @@
 """The echo: an operation with a job, and the job's events coming back."""
 
+import asyncio
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import psycopg
 import pytest
+from fakes import MovableClock
 from support import EVENTS_SECRET, Caller, refused
 
 from jobline_client import JobChanged, JobChangedEvent, JobState
 from jobline_client.events import EventVerifier
+from quranp_backend.diagnostics.store import advance
 from quranp_backend.platform.caller import Guest, Operator
-from quranp_backend.platform.database import Tx
+from quranp_backend.platform.database import Tx, make_engine, make_unit_of_work
 from quranp_backend.platform.errors import ForbiddenError
-from quranp_backend.wiring import Backend
+from quranp_backend.wiring import Backend, forget_events
 
 EVENTS = "/internal/jobline/events"
 
@@ -120,13 +123,71 @@ async def test_a_failed_job_says_why(operator: Caller, inside: httpx.AsyncClient
     assert (answer["state"], answer["failure"]) == ("failed", "lost")
 
 
-async def test_events_nobody_waits_for_are_taken_and_change_nothing(
-    inside: httpx.AsyncClient,
+async def test_an_event_nobody_waits_for_changes_nothing(inside: httpx.AsyncClient) -> None:
+    assert (await send(inside, event("e_unknown", 1, JobState.DONE))).status_code == 204
+
+
+async def test_an_event_for_a_newer_copy_is_left_to_it(inside: httpx.AsyncClient) -> None:
+    """During an update two versions run. Jobline repeats the event until the right one has it."""
+    assert refused(
+        await send(inside, event("x", 1, JobState.DONE, kind="brand_new")), 503, "unavailable"
+    )
+
+
+async def test_an_event_whose_effect_failed_has_it_the_next_time(
+    operator: Caller, inside: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    unknown_echo = event("e_unknown", 1, JobState.DONE)
-    unknown_kind = event("x", 1, JobState.DONE, kind="nothing")
-    for sent in (unknown_echo, unknown_kind):
-        assert (await send(inside, sent)).status_code == 204
+    echo = await start(operator)
+    done = event(echo, 1, JobState.DONE, result={"say": "salaam"})
+
+    async def fail(*_: object, **__: object) -> bool:
+        raise RuntimeError("halfway")
+
+    with monkeypatch.context() as broken:
+        broken.setattr("quranp_backend.diagnostics.store.advance", fail)
+        assert (await send(inside, done)).status_code == 500
+    assert (await send(inside, done)).status_code == 204
+    assert (await operator.get(f"/v1/ops/echo/{echo}")).json()["state"] == "done"
+
+
+async def test_ten_copies_of_an_event_at_once_have_one_effect(
+    operator: Caller, inside: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    echo = await start(operator)
+    effects = 0
+
+    async def count(*given: Tx, **more: object) -> bool:
+        nonlocal effects
+        effects += 1
+        return await advance(*given, **more)  # type: ignore[arg-type]  # passed on as it came
+
+    monkeypatch.setattr("quranp_backend.diagnostics.store.advance", count)
+    done = event(echo, 1, JobState.DONE)
+    answers = await asyncio.gather(*(send(inside, done) for _ in range(10)))
+    assert {answer.status_code for answer in answers} == {204}
+    assert effects == 1
+
+
+async def test_events_are_remembered_for_a_month(
+    inside: httpx.AsyncClient, database: str, clock: MovableClock, rows: psycopg.Connection
+) -> None:
+    await send(inside, event("e_1", 1, JobState.DONE))
+    engine = make_engine(database)
+    for days, left in ((29, 1), (2, 0)):
+        clock.advance(timedelta(days=days))
+        await forget_events(make_unit_of_work(engine, clock))
+        assert len(rows.execute("SELECT FROM platform.received_event").fetchall()) == left
+    await engine.dispose()
+
+
+async def test_a_busy_outbox_is_no_fault_of_ours(
+    operator: Caller, rows: psycopg.Connection
+) -> None:
+    with rows.transaction():
+        rows.execute("LOCK TABLE job_outbox")
+        answer = await operator.post("/v1/ops/echo", {"say": "x"})
+    assert refused(answer, 503, "unavailable")
+    assert rows.execute("SELECT * FROM diagnostics.echo").fetchall() == []
 
 
 async def test_only_joblines_own_events_are_taken(

@@ -10,10 +10,14 @@ from pydantic import BaseModel
 from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from starlette.exceptions import HTTPException
+from starlette.requests import ClientDisconnect
 
 from quranp_backend.platform import errors
 
 _LOG = structlog.stdlib.get_logger(__name__)
+
+CALLER_HUNG_UP = 499
+"""No official status fits; this one is known from nginx."""
 
 _STATUS: dict[type[errors.OperationError], HTTPStatus] = {
     errors.InvalidError: HTTPStatus.BAD_REQUEST,
@@ -105,7 +109,11 @@ async def _invalid_message(_request: Request, error: Exception) -> Response:
 async def _http_error(_request: Request, error: Exception) -> Response:
     """What the framework itself refuses: unknown paths, wrong methods."""
     assert isinstance(error, HTTPException)  # noqa: S101  # it is registered for these
-    codes = {HTTPStatus.NOT_FOUND: "not_found", HTTPStatus.METHOD_NOT_ALLOWED: "method_not_allowed"}
+    codes = {
+        HTTPStatus.NOT_FOUND: "not_found",
+        HTTPStatus.METHOD_NOT_ALLOWED: "method_not_allowed",
+        HTTPStatus.REQUEST_ENTITY_TOO_LARGE: "too_large",
+    }
     code = codes.get(HTTPStatus(error.status_code), "invalid")
     headers = dict(error.headers) if error.headers else None
     return problem_response(error.status_code, code, headers=headers)
@@ -118,6 +126,11 @@ async def _unavailable(_request: Request, error: Exception) -> Response:
     ):
         raise error
     return _try_again(error)
+
+
+async def _hung_up(_request: Request, _error: Exception) -> Response:
+    """The caller is gone, in the middle of their message. Nobody gets this answer."""
+    return Response(status_code=CALLER_HUNG_UP)
 
 
 async def _unexpected(_request: Request, error: Exception) -> Response:
@@ -134,4 +147,5 @@ def answer_errors(app: FastAPI) -> None:
     app.add_exception_handler(HTTPException, _http_error)
     for unavailable in (DBAPIError, PoolTimeoutError, TimeoutError):
         app.add_exception_handler(unavailable, _unavailable)
+    app.add_exception_handler(ClientDisconnect, _hung_up)
     app.add_exception_handler(Exception, _unexpected)

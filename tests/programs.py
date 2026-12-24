@@ -13,7 +13,7 @@ import httpx
 REPOSITORY = Path(__file__).parents[1]
 SLOTS = 4
 """How many jobs one worker runs at once."""
-OPERATOR_KEY = "qo_operator-for-tests"
+OPERATOR_KEY = "qo_" + "for-tests-only-" * 3
 OPERATOR = {"Authorization": f"Bearer {OPERATOR_KEY}"}
 
 

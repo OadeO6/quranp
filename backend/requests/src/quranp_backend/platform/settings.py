@@ -7,13 +7,23 @@ from the environment.
 import re
 from datetime import timedelta
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Self
 
 import yaml
-from pydantic import BaseModel, BeforeValidator, ByteSize, ConfigDict, Field, SecretStr
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ByteSize,
+    ConfigDict,
+    Field,
+    SecretStr,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _DURATION = re.compile(r"(\d+)(s|m|h|d)")
+_LONGEST_LINK = timedelta(days=7)
 _UNITS = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}
 
 
@@ -59,6 +69,16 @@ class Config(_Section):
     repeats: Repeats
     outbox: Outbox
 
+    @model_validator(mode="after")
+    def _lifetimes_fit(self) -> Self:
+        if self.uploads.link_works_for > _LONGEST_LINK:
+            message = "uploads.link_works_for: S3 signs links for 7 days at most"
+            raise ValueError(message)
+        if self.repeats.kept_for > self.uploads.link_works_for:
+            message = "repeats.kept_for: a repeated answer would hold a link that is dead already"
+            raise ValueError(message)
+        return self
+
     @classmethod
     def load(cls, path: Path) -> "Config":
         """Read and check the file."""
@@ -68,7 +88,7 @@ class Config(_Section):
 class StorageSettings(BaseSettings):
     """The five settings that say which object storage we use: R2, SeaweedFS or another."""
 
-    model_config = SettingsConfigDict(env_prefix="S3_", frozen=True)
+    model_config = SettingsConfigDict(env_prefix="S3_", frozen=True, hide_input_in_errors=True)
 
     endpoint: str
     region: str
@@ -80,7 +100,7 @@ class StorageSettings(BaseSettings):
 class Environment(BaseSettings):
     """Addresses and secrets."""
 
-    model_config = SettingsConfigDict(env_prefix="QURANP_", frozen=True)
+    model_config = SettingsConfigDict(env_prefix="QURANP_", frozen=True, hide_input_in_errors=True)
 
     config: Path
     database_url: SecretStr
@@ -95,6 +115,15 @@ class Environment(BaseSettings):
     """Metrics and Jobline's events. Never publish this port."""
     log_level: str = "info"
     build: str = "unknown"
+
+    @field_validator("database_url")
+    @classmethod
+    def _is_plain(cls, url: SecretStr) -> SecretStr:
+        # Two libraries read it, and one of them logs an address it doesn't understand.
+        if not url.get_secret_value().startswith("postgresql://"):
+            message = "it begins with postgresql://"
+            raise ValueError(message)
+        return url
 
 
 class Settings(BaseModel):

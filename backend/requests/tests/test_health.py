@@ -129,12 +129,7 @@ async def test_an_operator_learns_them_also_without_the_database(
 
 async def test_a_check_that_hangs_is_cut_off() -> None:
     async def hang() -> None:
-        while True:
-            try:
-                await asyncio.sleep(3)
-            except asyncio.CancelledError:
-                await asyncio.sleep(0.5)  # and isn't quick to stop, either
-                raise
+        await asyncio.sleep(3600)
 
     async def fine() -> None:
         return

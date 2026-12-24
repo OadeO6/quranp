@@ -61,9 +61,10 @@ class GuestsService:
         """Give an operator a key, in place of the one they had, and return it."""
         if not rules.is_operator_name(name):
             raise InvalidError("an operator's name is lower case letters, digits and -")
-        key = key or rules.new_operator_key()
-        if not rules.is_operator_key(key):
-            raise InvalidError("an operator's key starts with qo_")
+        if key is None:
+            key = rules.new_operator_key()
+        elif not rules.is_good_operator_key(key):
+            raise InvalidError("an operator's key is qo_ and at least 32 random characters")
         async with self._uow() as tx:
             await store.save_operator_key(tx, name=name, key_hash=rules.hash_token(key))
         return key

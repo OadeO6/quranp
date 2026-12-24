@@ -17,6 +17,8 @@ _LOG = structlog.stdlib.get_logger(__name__)
 _MAX_BODY = 1024 * 1024
 """Large files go straight to storage; every message we take is small."""
 
+_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
+
 _QUIET = frozenset({"/healthz", "/readyz", "/metrics"})
 """Asked all the time, and only worth a line when something is wrong."""
 
@@ -79,7 +81,9 @@ class Observe:
             took = time.monotonic() - start
             # The route, not the address: an address holds IDs, and there are countless many.
             route = getattr(scope.get("route"), "path", "unknown")
-            name = f"{scope['method']} {route}"
+            # And the method can be any word a caller makes up.
+            method = scope["method"] if scope["method"] in _METHODS else "other"
+            name = f"{method} {route}"
             self._metrics.requests.labels(name, status).observe(took)
             log = _LOG.debug if route in _QUIET and status < HTTPStatus.BAD_REQUEST else _LOG.info
             log("call", route=name, status=status, ms=round(took * 1000, 1))

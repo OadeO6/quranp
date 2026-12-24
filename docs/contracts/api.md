@@ -12,7 +12,7 @@
 
 | call | who | does |
 |---|---|---|
-| ● `POST /v1/guests` | anyone (limited per network address) | a new guest identity and its token, once per app install |
+| ● `POST /v1/guests` | anyone; later limited per network address | a new guest identity and its token, once per app install |
 | ● `POST /v1/files` | user | register a file; get our ID for it and its upload link(s) |
 | `PUT /v1/files/{id}/content` | user | upload through the API instead, up to 100 MB, streamed to storage |
 | ● `POST /v1/files/{id}/complete` | user | confirm a direct upload (with the parts' tags for a multipart upload) |
