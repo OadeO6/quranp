@@ -110,7 +110,7 @@ After the fixes, 15 faults were planted: 14 were caught at once, and the last af
 
 ## The last review, of the last fixes
 
-No blocker, 1 should fix, 3 minor, all fixed. The check that keeps the database password out of the log could itself show a part of it, for a password with a `/`. Go let a positive number have one digit more than Python. An idle ask that was cut off counted as a long outage. Two fixes had no test that could fail. Each of the four has one now, and four planted faults are caught.
+No blocker, 1 should fix, 3 minor, all fixed. The check that keeps the database password out of the log could itself show a part of it, for a password with a `/`. Go let a positive number have one digit more than Python. An idle ask that was cut off counted as a long outage. Two fixes had no test that could fail. Each of the four has one now, and four planted faults are caught. The same reviewer then confirmed the fixes, and found one more kind of password that got past the check, with an `@` and a `/`; the rule is simpler and stricter now, and was tried on 6,000 random passwords.
 
 **A fresh clone**, with the local data deleted: `just setup`, `just dev`, a walk through the API, every dependency stopped in turn, and `just check` in 6 min 44 s, all passing.
 

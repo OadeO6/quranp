@@ -54,6 +54,7 @@ def test_everything_comes_from_the_environment_and_secrets_dont_show(
         "postgresql://u:hid den@h/d",
         "postgresql://u:hidden@hidden@h/d",
         "postgresql://u:hidden/hidden@h/d",
+        "postgresql://u:h@hidden/x@h/d",
         "postgresql://hidden:5/hidden@h/d",
         "postgresql://u:hidden@h",
         "postgresql://u:hidden@h:port/d",

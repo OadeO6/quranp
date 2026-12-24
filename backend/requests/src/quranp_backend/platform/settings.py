@@ -135,7 +135,9 @@ class Environment(BaseSettings):
 
 
 def _reads_alike(url: str) -> bool:
-    if not url.startswith("postgresql://"):
+    # A second @ belongs to the password, and both libraries would take what follows the first one
+    # for the host or the name of the database.
+    if not url.startswith("postgresql://") or url.count("@") > 1:
         return False
     try:
         ours, theirs = make_url(url), conninfo_to_dict(url)
@@ -148,8 +150,7 @@ def _reads_alike(url: str) -> bool:
         (str(ours.port or ""), str(theirs.get("port") or "")),
         (ours.database, theirs.get("dbname")),
     ]
-    # An @ in the host is the end of a password with an @ in it.
-    whole = bool(ours.host and "@" not in ours.host and ours.database)
+    whole = bool(ours.host and ours.database)
     return whole and all(one == other for one, other in both)
 
 
