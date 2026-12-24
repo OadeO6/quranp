@@ -15,7 +15,7 @@ Agreed with the owner on 2026-12-24. It replaces two larger drafts ([where to st
 * `~/quranp` becomes a local git repository (no remote, nothing pushed). Only the folders that get code now: `backend/`, `jobline/`, `contracts/`, `config/`, `dev/`, `tests/`, `tools/`, with `docs/`, `origin-docs/`, `AGENTS.md`, the `justfile`, the uv workspace and `.gitignore`.
 * Python 3.12 in a uv workspace; ruff, mypy, pytest, import-linter, pre-commit. Go: pgx, sqlc, goose, oapi-codegen, slog, golangci-lint, testcontainers-go.
 * Code generation: Jobline's OpenAPI → Go server code and Python models; the backend's OpenAPI exported and committed; checks that fail when generated code or the committed API drift.
-* `dev/`: one command starts Postgres (databases `quranp` and `jobline`), SeaweedFS with authentication, Jobline, the backend and pretend workers; an `observability` profile adds Grafana's all-in-one OpenTelemetry container for logs, metrics and traces.
+* `dev/`: one command starts Postgres (databases `quranp` and `jobline`), SeaweedFS with authentication, Jobline, the backend and pretend workers; `just dev-observed` adds Grafana's all-in-one OpenTelemetry container for logs, metrics and traces ([0087](decisions.md#scope-and-way-of-working)).
 * CI workflow files (GitHub Actions), and `just check` running the same locally: lint, types, tests against real Postgres, border checks, contract drift, the docs check.
 
 **2. The backend skeleton, fully working** ([repository](repository.md#backend-the-main-backend))

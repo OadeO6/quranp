@@ -208,7 +208,7 @@ config/
 
 checks/                  caption replay, scoring and blind reading, moved from the engine; recording sets stay outside git, found through one settings file
 
-tests/                   across systems: the whole path through the real programs with the pretend worker; kill tests across programs; the upload checks against the R2 bucket `quranp-dev` (run by hand, rarely); the real-run checks after a deployment. Unit tests stay beside each package, and Jobline keeps its own tests inside jobline/
+tests/                   across systems: the whole path through the real programs with the pretend worker; outages and kill tests across programs; later the real-run checks after a deployment. The upload checks stand beside the storage adapter and also run against the R2 bucket `quranp-dev`, by hand and rarely (`just check-real-storage`). Unit tests stay beside each package, and Jobline keeps its own tests inside jobline/
 
 dev/
 ├─ compose.yml           Postgres, SeaweedFS (authentication on), Jobline, backend, pretend worker; later the extract worker
