@@ -24,7 +24,7 @@ The full layout, and where we abstract and where we don't: [docs/repository.md](
 * **Owner decisions** are changed only by the owner. Anything about money, product behaviour or risk goes to the owner.
 * **A test must be able to fail.** For every guarantee there is a test that breaks when the guarantee does.
 * **No ignored error, lint or type complaint** without its reason written beside it. No `TODO` without an entry in the docs.
-* **Versions are pinned here, not on your machine:** Python tools in `pyproject.toml` and `uv.lock`, Go tools in `jobline/server/tools/go.mod`, images in `dev/compose.yml`, actions by commit.
+* **Versions are pinned here, not on your machine:** Python tools in `pyproject.toml` and `uv.lock`, Go tools in `tools/go.mod` and `jobline/server/tools/go.mod`, images in `dev/compose.yml`, actions by commit.
 
 ## Never
 

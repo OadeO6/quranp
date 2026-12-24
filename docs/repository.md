@@ -24,7 +24,7 @@ quranp/
 ├─ tests/               tests across systems: the whole path, kill tests across programs, real-storage and real-run checks
 ├─ dev/                 local development only: the compose file, SeaweedFS development keys, sample data
 ├─ deploy/              what runs on servers: Docker images, the server's compose file, CPU node setup, observability config
-└─ tools/               repository scripts: border checks, code generation, the docs check
+└─ tools/               repository scripts: setup, border checks, code generation; the docs check is `docs/check.py`
 ```
 
 **The tree is where we are heading, not a scaffold to create on day one.** A folder or module is made when its first real code lands, and not before ([0073](decisions.md#the-three-systems)).
@@ -208,7 +208,7 @@ deploy/
 ├─ cpu-node/             setting up a CPU node: the agent as a service, the model bundle
 └─ observability/        dashboards, alert rules, collector config
 
-tools/                   border checks, code generation, the docs check
+tools/                   setup, border checks, code generation (the docs check is `docs/check.py`)
 ```
 
 ## Contracts: how a change stays in step
@@ -229,7 +229,7 @@ tools/                   border checks, code generation, the docs check
 |---|---|---|
 | repository and CI | Git, a private GitHub repository, GitHub Actions | where the engine's repository already is; free enough; per-folder workflows |
 | command runner | `just` | one file of named commands for both languages, readable by people and agents. CI calls the same recipes, so the two can't differ |
-| the tools' own versions | pinned in the repository: Python tools (and `just`, actionlint, shellcheck) in a uv dependency group, Go tools as `tool` lines in a `go.mod` of their own (`jobline/server/tools/`), images in the compose file, CI actions by commit | a fresh clone gets the same versions everywhere; the Go tools' many dependencies never mix with the server's; `just setup` refuses another `just` |
+| the tools' own versions | pinned in the repository: Python tools (and `just`, shellcheck) in a uv dependency group, Go tools as `tool` lines in `go.mod` files of their own (`jobline/server/tools/` for Jobline, `tools/` for actionlint), images in the compose file, CI actions by commit | a fresh clone gets the same versions everywhere; the Go tools' many dependencies never mix with the server's; `just setup` refuses another `just`. Only uv itself may differ, within one minor version: it installs what `uv.lock` says, whichever patch version it is |
 | Python | **3.12** for everything | the engine's tested version; torch builds exist for it |
 | Python packages | **uv** workspace, one `uv.lock` | one consistent set of versions; each image installs only its own member (`uv sync --package …`) |
 | Python quality | ruff (lint and format), mypy, pytest, import-linter, pre-commit | standard, fast; import-linter is what enforces the module borders |

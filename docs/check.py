@@ -1,6 +1,6 @@
 """Check the docs: links and anchors, pages nobody links to, decisions not carried over,
 unknown fact or measurement IDs, and words we no longer use.  Run: python3 docs/check.py"""
-import glob, os, re
+import glob, os, re, sys
 
 DOCS = os.path.dirname(os.path.abspath(__file__))
 ORIGIN = os.path.join(os.path.dirname(DOCS), 'origin-docs')
@@ -74,3 +74,4 @@ for p, t in text.items():
 words = sum(len(t.split()) for t in text.values())
 print('\n'.join(problems) or 'no problems')
 print(f'{len(pages)} pages, {words} words')
+sys.exit(1 if problems else 0)

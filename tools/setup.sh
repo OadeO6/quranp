@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prepares a fresh clone. Usage: tools/setup.sh <path of the running just>
 #
-# The Python tools come from uv.lock and the Go tools from
+# The Python tools come from uv.lock and the Go tools from tools/go.mod and
 # jobline/server/tools/go.mod, so only uv, Go, Docker and just have to be on the
 # machine already. Go fetches the exact toolchain go.mod names by itself.
 set -euo pipefail
@@ -27,7 +27,14 @@ if [[ "$running_just" != "$pinned_just" ]]; then
     "run: uv tool install --force rust-just==${pinned_just#just }"
 fi
 
-(cd jobline/server/tools && go build tool)
+
+# Builds each Go tool once into Go's cache, so that no later command is slow.
+for module in tools jobline/server/tools; do
+  for tool in $(go -C "$module" list tool); do
+    go -C "$module" tool -n "$tool" >/dev/null
+  done
+done
+
 uv run --locked pre-commit install
 
 echo "setup: ready. Next: just dev"

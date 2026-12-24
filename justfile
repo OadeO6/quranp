@@ -3,6 +3,9 @@
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
+# Never resolve versions again on the way: a stale uv.lock is an error here, as in CI.
+export UV_LOCKED := "1"
+
 compose := "docker compose -f dev/compose.yml"
 
 _default:
@@ -14,7 +17,8 @@ setup:
 
 # Start everything on this machine and wait until it is ready
 dev:
-    {{ compose }} up --detach --build --wait
+    {{ compose }} up --detach --wait postgres storage
+    {{ compose }} run --rm storage-bucket
 
 # Stop it; the local data stays
 dev-down:
@@ -49,7 +53,7 @@ _test-tools:
 
 _lint-scripts:
     uv run shellcheck tools/*.sh
-    uv run actionlint -shellcheck "$(uv run which shellcheck)"
+    "$(go -C tools tool -n actionlint)" -shellcheck "$(uv run which shellcheck)"
 
 _borders:
     uv run tools/check_borders.py

@@ -1,7 +1,8 @@
 """Check the borders between the systems that no linter checks for us.
 
 `jobline/` must be able to leave for a repository of its own without a change, so nothing in it
-may mention the project it lives in, or reach a file outside its own folder.
+may mention the project it lives in, or reach a file outside its own folder. This finds the leak
+and names its line.
 
 Run: uv run tools/check_borders.py
 """
@@ -9,13 +10,17 @@ Run: uv run tools/check_borders.py
 import re
 import subprocess
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 JOBLINE = Path("jobline")
 HOST_PROJECT = re.compile(r"quran", re.IGNORECASE)
-RELATIVE_PATH = re.compile(r"(?:\.\./)+[\w./-]*")
+
+# The ways a file writes a path that climbs: ../../x, join("..", "..", "x") and parents[2].
+CLIMBING_PATH = re.compile(r"(?:\.\./)+[\w./-]*")
+CLIMBING_ARGUMENTS = re.compile(r"""(?:["']\.\.["']\s*[,/)]\s*)+""")
+PARENTS = re.compile(r"\.parents\[(\d+)\]")
 
 
 def committed_files(root: Path, folder: Path) -> list[Path]:
@@ -27,7 +32,8 @@ def committed_files(root: Path, folder: Path) -> list[Path]:
         text=True,
         check=True,
     )
-    return [Path(name) for name in listed.stdout.split("\0") if name and (root / name).is_file()]
+    names = [name for name in listed.stdout.split("\0") if name]
+    return [Path(name) for name in names if (root / name).is_symlink() or (root / name).is_file()]
 
 
 def leaves_folder(file: Path, reference: str, folder: Path) -> bool:
@@ -40,32 +46,51 @@ def leaves_folder(file: Path, reference: str, folder: Path) -> bool:
     return False
 
 
+def climbs(line: str) -> Iterator[tuple[str, str]]:
+    """Each climbing path in a line: as it is written, and as a plain relative path."""
+    for match in CLIMBING_PATH.finditer(line):
+        yield match.group(), match.group()
+    for match in CLIMBING_ARGUMENTS.finditer(line):
+        yield match.group().strip(), "../" * match.group().count("..")
+    for match in PARENTS.finditer(line):
+        # parents[0] is the file's own folder, so parents[n] climbs n folders.
+        yield match.group(), "../" * int(match.group(1))
+
+
+def file_problems(root: Path, file: Path) -> Iterator[str]:
+    """Every place where one file knows about something outside Jobline."""
+    if HOST_PROJECT.search(str(file)):
+        yield f"{file}: is named after the project that hosts Jobline"
+    path = root / file
+    if path.is_symlink():
+        if leaves_folder(file, str(path.readlink()), JOBLINE) or path.readlink().is_absolute():
+            yield f"{file}: links outside {JOBLINE}/"
+        return
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        yield f"{file}: isn't UTF-8 text, so it can't be checked"
+        return
+    for number, line in enumerate(text.splitlines(), start=1):
+        if HOST_PROJECT.search(line):
+            yield f"{file}:{number}: names the project that hosts Jobline"
+        for written, reference in climbs(line):
+            if leaves_folder(file, reference, JOBLINE):
+                yield f"{file}:{number}: reaches outside {JOBLINE}/ with {written}"
+
+
 def jobline_problems(root: Path, files: Iterable[Path]) -> list[str]:
     """Every place where a file of Jobline knows about something outside Jobline."""
-    problems = []
-    for file in files:
-        try:
-            text = (root / file).read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            continue
-        for number, line in enumerate(text.splitlines(), start=1):
-            if HOST_PROJECT.search(line):
-                problems.append(f"{file}:{number}: names the project that hosts Jobline")
-            problems.extend(
-                f"{file}:{number}: reaches outside {JOBLINE}/ with {reference}"
-                for reference in RELATIVE_PATH.findall(line)
-                if leaves_folder(file, reference, JOBLINE)
-            )
-    return problems
+    return [problem for file in files for problem in file_problems(root, file)]
 
 
-def main() -> int:
+def main(root: Path = REPOSITORY) -> int:
     """Print the problems; the exit code says whether there were any."""
-    files = committed_files(REPOSITORY, JOBLINE)
+    files = committed_files(root, JOBLINE)
     if not files:
         print(f"no files found under {JOBLINE}/: the check would prove nothing")
         return 1
-    problems = jobline_problems(REPOSITORY, files)
+    problems = jobline_problems(root, files)
     print("\n".join(problems) or f"borders: {len(files)} files of Jobline know nothing outside it")
     return 1 if problems else 0
 

@@ -72,7 +72,7 @@ Taste, habit or convenience alone don't justify a change, and neither does code 
 
 1. **Each fact has one home** here. Other pages link to it instead of repeating it. Numbers live in [facts](facts.md), settings in [contracts/settings](contracts/settings.md), reasons in [decisions](decisions.md).
 2. **A change edits the page that holds the fact**, plus one line in [decisions](decisions.md) when something was decided.
-3. **A decision gets a full write-up** in `decisions/NNNN-….md` only when it is hard to reverse and would surprise a reader. Otherwise its line is enough. Numbers continue from 0067.
+3. **A decision gets a full write-up** in `decisions/NNNN-….md` only when it is hard to reverse and would surprise a reader. Otherwise its line is enough. The next free number is named at the top of [decisions](decisions.md).
 4. **Dated notes** of discussions go in `notes/`. They are a record, not the truth: the topic pages win.
 5. **`origin-docs/` is not edited any more.** It stays as it was on 2026-12-23.
 6. **After a change, run `python3 docs/check.py`.** It checks links and anchors (into `origin-docs/` too), that every decision in force in the origin is in [decisions](decisions.md), that fact and measurement IDs exist, and that words we no longer use haven't crept back.

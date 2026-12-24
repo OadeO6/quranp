@@ -13,6 +13,8 @@ just dev        # starts everything on this machine
 just check      # everything CI runs
 ```
 
+If `just` stops with an unknown attribute, it is older than the pinned version: run the first line again with `--force`.
+
 `just` alone lists the other commands. Everything `just dev` starts listens on `127.0.0.1` only:
 
 | port | what |

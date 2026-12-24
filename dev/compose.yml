@@ -31,12 +31,22 @@ services:
       - storage:/data
       - ./seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8333/healthz"]
-      interval: 1s
+      # The S3 side answers before a volume is ready to be written to, so the
+      # check also asks the master for a place to write.
+      test:
+        - CMD-SHELL
+        - >-
+          wget -q -O /dev/null http://127.0.0.1:8333/healthz &&
+          wget -q -O - http://127.0.0.1:9333/dir/assign | grep -q '"fid"'
+      interval: 10s
       timeout: 2s
-      retries: 60
+      retries: 3
+      start_period: 60s
+      start_interval: 1s
 
+  # Run by `just dev` as a step of its own, so that its failure is seen.
   storage-bucket:
+    profiles: [init]
     image: chrislusf/seaweedfs:4.59
     depends_on:
       storage: { condition: service_healthy }
