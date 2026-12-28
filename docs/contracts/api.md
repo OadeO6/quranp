@@ -82,7 +82,7 @@ POST /v1/files/f_93ax/complete
 
 For a single upload, `complete` has no body. Either way, *files* checks the object and answers with the file in state `uploaded`. Confirming twice is harmless.
 
-A video has at most one confirmed file of each kind ([0086](../decisions.md#the-three-systems)).
+A video has at most one confirmed file of each kind ([0086](../decisions.md#the-three-systems)). The video groups the files of one recording for the app; processing always works on one file ([0088](../decisions.md#the-three-systems)).
 
 ## Errors
 
@@ -115,7 +115,7 @@ Every error is an [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem: `{
 }
 ```
 
-* Required: `mode`, and either `file` or `video`. With `video`, its separate audio is used if there is one, otherwise its raw video.
+* Required: `mode` and `file`: **one source file**, `uploaded`, of the kind `raw_video` (we extract its audio) or `audio` (we bring it to our working form). A `silent_video` can't be processed. A request never names a video and lets us choose ([0088](../decisions.md#the-three-systems)).
 * The file must be `uploaded`; otherwise the call is refused with `409 file_not_uploaded`, and no request is made.
 * `sources` defaults to the default source. A source marked "unavailable" needs `"allow_unverified": true`.
 * There is no turn key in the call: it is the caller's guest identity, set by us.

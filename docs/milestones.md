@@ -60,3 +60,48 @@ Agreed with the owner on 2026-12-24. It replaces two larger drafts ([where to st
 4. Jobs: an operation that rolls back leaves no job; `echo` jobs flow through pretend workers and their events come back and are stored once; **killing Jobline, the backend, the relay or a worker at any point never loses a job and never runs one twice**, shown by automated kill tests. Exactly: a job starts again only after its worker is declared lost; many workers asking at once never get the same job; an attempt declared lost can no longer report or finish; one result counts and one event is stored.
 5. One request appears as a single trace across the backend, the relay, Jobline, the worker and back, the trace context being stored with the job in the outbox; its log lines carry the same trace ID; the metrics appear in local Grafana.
 6. Every part was reviewed by an independent reviewer and its findings fixed; the docs and the code agree, with a decision line for every justified change.
+
+## Milestone 2: real captions, end to end, on CPU
+
+Agreed with the owner on 2026-12-28, after milestone 1 was reviewed and found done. Handed to a new building session with [this brief](notes/2026-12-28-milestone-2-handover.md).
+
+**The goal:** a real recording, uploaded through our API, asked for on CPU, comes back as real captions with a translation, **identical to today's engine**, through the whole system and with every guarantee of milestone 1 still holding. This is the first milestone that does the product's actual work.
+
+### What it contains
+
+**1. The engine package** (`engine/`; design: [engine](engine.md))
+
+* **First, the two light parts**, because the backend needs them: `quran_engine.audio` (read a file, make the working audio, 16 kHz mono FLAC, and its audio hash with the extractor version; ffmpeg pinned) and `quran_engine.translate` (the sources with their status and credit line, the default source, the text of a source for a result).
+* **The move:** the modules that really run go into the package, logic unchanged, guarded by **the caption gate** (old and new code on the same recordings, on the same machine, every difference read). The engine's old repository is the source and is never changed.
+* **The engine's outside, as the rest of the system will always see it:** `process(audio, options, on_progress, cancel)` with progress marks at least every ~15 s on CPU, a stop at the next mark, clear error kinds, and a result as [contracts/result](contracts/result.md) describes.
+* **The model and data bundle:** a manifest with every file's size and checksum, kept on this machine for now; the build ID is the code's commit plus the manifest's checksum.
+* Not yet: the 133 settings cut to a handful, state per call, the "ears", speed ideas.
+
+**2. The backend's product path** (design: [requests](requests.md))
+
+* **The extract worker:** `extract` jobs make the working audio from a raw video (the audio is extracted) or from an audio file (brought to the working form), check the length limit, store the working audio, and return its hash, length and place. Before reading, it checks that the file's content is still the one confirmed ([0086](decisions.md#the-three-systems)). The *files* module records the audio identity when the job's event arrives.
+* **The requests module:** a request names **one source file**, a mode and sources ([0088](decisions.md#the-three-systems)); the states from `received` to `done`, `failed` or `cancelled`; processing jobs keyed by audio hash, options and minimum version, with the guest as the turn key; reuse of a finished result and joining a running job, a GPU request moving a waiting CPU job; progress with `poll_after`; the result; adding a source without new processing; cancelling; failed requests and reruns for users and operators; the time record; the catching-up loop.
+* **The translations module:** the list of sources, translating in process with `quran_engine.translate`, stored translations.
+* **Result format 1**, built from the engine's result.
+* **Multipart uploads**, because phone videos are larger than the 100 MB one link takes.
+* **"A mode that can't work"** in Jobline: with no usable GPU worker for 2 minutes, GPU requests fail with `gpu_unavailable` instead of waiting for ever. There is no GPU side yet, so this is how GPU requests behave in this milestone.
+
+**3. The CPU agent** (`processor/cpu-agent/`; design: [processor](processor.md#cpu-nodes)): on Jobline's worker library; two engine processes, each a place, each loading the engine once; reads the working audio, runs `process`, reports its marks, writes the result before reporting it, stops when asked and ends a process that doesn't stop within 30 s.
+
+**4. The command-line tool** (`cli/`): `quranp process <file> --mode cpu --source yusuf_ali`, with a stored guest token or the operator key: registers and uploads the file (single or multipart), confirms it, asks for processing, shows the progress and saves the result; and the operator's failed list and reruns.
+
+**5. CI that doesn't fail on a network hiccup:** Go tools and modules cached, downloads retried. The first run on GitHub failed only because a download timed out.
+
+**Not in milestone 2:** the GPU side and Modal; the daily GPU limit; CPU-to-GPU moves; releases and switching builds; hosting, Cloudflare and limits per guest; alerts; the engine's inner cleanup.
+
+### Done when
+
+1. `quranp process` on a real recording gives captions **identical** to today's engine run on the same machine, for a raw video and for a separate audio file, with the translation, and the result validates against format 1. Shown on a pilot set of 30 to 35 of the 101 real videos.
+2. The engine move passes the caption gate: on the pilot set first; on the full replay sets (the 101 videos, the census and the truth sets) where the owner decides they may run.
+3. The same audio from two guests is processed once; a second request joins the running job; a GPU request joining a waiting CPU job moves it; adding a source after the result needs no new processing.
+4. A file that isn't audio fails with `not_audio`, one over 60 minutes with `too_long`, a GPU request with no GPU worker with `gpu_unavailable` after the grace period; each can be rerun; content swapped after its confirmation is refused.
+5. Progress moves at least every ~15 s on CPU, and a cancel stops the work within one mark.
+6. The kill tests now also kill the CPU agent and its engine processes in the middle of a job, and the extract worker: nothing accepted is lost, nothing is done twice, one result counts.
+7. A multipart upload resumes after a failed part.
+8. One request is one trace across the backend, the extract job, the processing job and the translation.
+9. Every part was reviewed by an independent reviewer and its findings fixed; the docs and the code agree, with a decision line for every justified change.

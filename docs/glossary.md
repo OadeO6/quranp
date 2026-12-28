@@ -73,7 +73,7 @@ One word for each idea. Where other words are common, the row says which to avoi
 
 | word | meaning |
 |---|---|
-| **video** | what a user made: up to three files that belong together (raw video, separated audio, video without sound) |
+| **video** | one identity grouping the files of one recording, for the app: at most one raw video, one separated audio and one video without sound. Processing works on one file, never on a video as a whole ([0088](decisions.md#the-three-systems)) |
 | **raw video** | the video as the user made it, with its sound |
 | **working audio** | the 16 kHz mono sound we make from a file: what the engine hears |
 | **captions** | the pieces of recitation shown one after another, each with its times |

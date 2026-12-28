@@ -21,7 +21,7 @@ The API faces the internet, so it needs to know who is calling before accounts e
 
 | | |
 |---|---|
-| **which file** | our ID for it, given when the file was registered and confirmed after upload; or a video, whose separate audio is used if there is one, otherwise its raw video |
+| **which file** | **one source file**: our ID for it, given when it was registered and confirmed after upload. A raw video has its audio extracted by us; an audio file is brought to our working form. A request never names a video and lets us choose ([0088](decisions.md#the-three-systems)) |
 | **CPU or GPU** | the caller's choice; anyone may choose GPU until plans exist, within a daily GPU spending limit ([queues](queues.md#the-daily-gpu-spending-limit)). The system never switches it |
 | **which sources** | translation sources, such as `yusuf_ali`. Without a choice, the default |
 | **options** | only `waqf` for now, off by default ([engine](engine.md#settings)) |
