@@ -20,7 +20,7 @@ quranp/
 ├─ backend/             the main backend: the requests service and the extract worker
 ├─ processor/           runs the engine: the CPU agent, the GPU worker, our Modal function
 ├─ cli/                 the `quranp` command
-├─ checks/              the engine's quality tools: caption replay, scoring, blind reading
+├─ checks/              the engine's quality tools: the caption gate; later scoring and blind reading
 ├─ tests/               tests across systems: the whole path, kill tests across programs, real-storage and real-run checks
 ├─ dev/                 local development only: the compose file, SeaweedFS development keys, sample data
 ├─ deploy/              what runs on servers: Docker images, the server's compose file, CPU node setup, observability config
@@ -53,21 +53,21 @@ Jobline's own API and worker protocol are **not** here: they belong to Jobline (
 
 ```
 engine/
-├─ pyproject.toml            package quran-engine; extras: process-cpu, process-gpu
+├─ pyproject.toml            package quran-engine; extras: process-cpu, later process-gpu
 ├─ src/quran_engine/
-│   ├─ audio/                extract and identify audio (ffmpeg only)
-│   ├─ translate/            text from a source (no speech models)
-│   ├─ process/              the run: decode, repair passes, captions (the carried-over core)
-│   ├─ ears/                 the one interface to all models
-│   ├─ result.py             what process returns
-│   └─ settings.py           the handful of load settings
-├─ bundle/manifest.json      the model and data bundle: every file, its size and checksum (the files live in object storage)
-└─ tests/
+│   ├─ audio.py              read a file, make the working audio and its audio hash (ffmpeg only)
+│   ├─ translate.py          the sources, and the text of one for a result (no speech models)
+│   ├─ process/              (later) the run as the rest of the system sees it: marks, stop, error kinds
+│   ├─ places.py             where the bundle and the work folder are
+│   └─ core/                 the decoding and repair passes, carried over with their history (0092)
+├─ bundle/manifest.json      the model and data bundle: every file, its size and checksum (the files live outside git)
+└─ tests/                    core/: the tests that came with the core; they need the bundle
 ```
 
-* **Three sizes from one package:** installing `quran-engine` alone gives `audio` and `translate` without torch; `quran-engine[process-cpu]` or `[process-gpu]` adds the speech models' libraries, each from its own PyTorch index.
+* **Three sizes from one package:** installing `quran-engine` alone gives `audio` and `translate` without torch; `quran-engine[process-cpu]` or `[process-gpu]` adds the speech models' libraries, each from its own PyTorch index. The workspace's usual environment has the light size; the whole engine has one of its own, `.venv-engine` (`just setup-engine`), so nobody needs 1.6 GB of libraries to work on anything else.
+* **The core is one folder with rules of its own** ([0092](decisions.md#the-engine)): it keeps its formatting, and nobody outside the package imports it.
 * **The build ID** is the code's commit plus the bundle manifest's checksum.
-* **History comes along.** The modules that move keep their git history, imported from the old repository with `git filter-repo` on a copy (never on the original), so `blame` still explains why a threshold is what it is. The old repository stays as it is, with its `docs/ISSUES.md`.
+* **History comes along.** The modules that move keep their git history, imported from the old repository with `git filter-repo` on a copy (never on the original), so `blame` still explains why a threshold is what it is. It begins on 2026-11-23, when the old repository's folder did. The old repository stays as it is, with its `docs/ISSUES.md`.
 
 ### `jobline/`: the job system
 
@@ -275,4 +275,4 @@ tools/                   setup, border checks, code generation (the docs check i
 ## To verify when setting up
 
 * ~~oapi-codegen's OpenAPI 3.1 support~~: checked on 2026-12-24 with version 2.9.0. It generates the types, the routes and the strict server interface from our two contracts. It doesn't check limits such as a longest length; the contract's own schemas do that.
-* That one `uv.lock` holds the engine's pinned versions together with the backend's; if it can't, the engine gets a lock of its own.
+* ~~That one `uv.lock` holds the engine's pinned versions together with the backend's~~: it does (2026-12-28).

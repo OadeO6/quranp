@@ -1,22 +1,9 @@
-#!/usr/bin/env python3
-"""quran_timeline: audio/video of (possibly partial) Quran recitation -> JSON of translation phrases with timings (CPU mode by default, on this machine; GPU mode on this machine's GPU or on Modal).
-
-usage: python quran_timeline.py INPUT [-o OUT.json] [--preview PREVIEW.mp4] [--device cpu|gpu] [--backend auto|local|modal] [--translation ID[,ID]] [--sentence-captions]
-  CPU mode (default) always runs on this machine; GPU mode runs on this machine's GPU if it has one, otherwise on Modal; `--backend modal` forces Modal (CPU mode on Modal's CPU class) - tools/backend.py
-"""
+"""quran_timeline: the main acoustic model, loaded once, and its posteriors for a whole recording.
+(The old command line stood here too, hence the name.)"""
 from quran_engine.places import DATA,WORK
-import sys,os,json,time,argparse,subprocess,tempfile,warnings
+import sys,os,warnings
 os.environ.setdefault('MKL_ENABLE_INSTRUCTIONS','AVX512')          # the same int8 Whisper arithmetic on every CPU, set before any library loads (tools/analyze_video.py, docs/ISSUES.md Round 22)
 warnings.filterwarnings('ignore')
-def _load_dotenv(path=ROOT+'/.env'):
-    """optional ROOT/.env (never committed): only HF_TOKEN is taken from it, and only when the environment does not already set one.  A missing file or token changes nothing (the models are local)."""
-    try:
-        if os.environ.get('HF_TOKEN') or not os.path.exists(path): return
-        for ln in open(path):
-            ln=ln.strip()
-            if ln.startswith('HF_TOKEN=') and ln[9:].strip(): os.environ['HF_TOKEN']=ln[9:].strip().strip('"\''); return
-    except Exception: pass
-_load_dotenv()
 import numpy as np
 def log(*a): print(*a,file=sys.stderr,flush=True)
 LAST_EXTRACT=[None]
@@ -65,21 +52,3 @@ def ctc_logprobs(wav,threads=None):
         lo=f0 if j==0 else f0+int(TRIM/fr); hi=f1 if j==len(parts)-1 else f1-int(TRIM/fr)
         lo=max(lo,0); hi=min(hi,total); full[lo:hi]=lg[lo-f0:hi-f0]
     return full
-def run_v1(src,out_json=None,preview=None):
-    import qjson as QJ,model as MD; from quran_engine.core import analyze_video as AV,boundary_data as BD,phrases as PH
-    T0=time.time(); name=os.path.basename(src)
-    with tempfile.TemporaryDirectory() as td:
-        wav=td+'/a.wav'; extract_wav(src,wav); t1=time.time(); log(f"audio extracted ({t1-T0:.1f}s)")
-        lp=ctc_logprobs(wav); t2=time.time(); log(f"acoustic model ({t2-t1:.1f}s)")
-        an=AV.analyze_core(lp,wav,name); t3=time.time(); log(f"decoding/alignment ({t3-t2:.1f}s)")
-        seq=BD.seq_of(an); probs=MD.predict(an,seq) if len(seq) else np.zeros(0)
-        ph=PH.segment(seq,probs)
-        J=QJ.build(name,an,ph,video_name=name)
-    log(f"total {time.time()-T0:.1f}s for {an['dur']:.1f}s of audio; recitation {J['summary']['recitation_percent']}%")
-    if out_json: json.dump(J,open(out_json,'w'),ensure_ascii=False,indent=1)
-    if preview:
-        import render_preview as RP; RP.render(src,out_json,preview); log("preview:",preview)
-    return J
-def run(src,out_json=None,preview=None,translations=None,sentence_captions=False):
-    from quran_engine.core import pipeline2 as P2
-    return P2.run(src,out_json,preview,translations=translations,sentence_captions=sentence_captions)

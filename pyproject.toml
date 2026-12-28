@@ -76,7 +76,7 @@ ignore = [
 "**/migrations/**" = [
   "INP001",   # Alembic runs these as scripts
 ]
-"tools/*.py" = [
+"{tools,checks}/*.py" = [
   "INP001",   # scripts, not a package
   "T201",     # scripts talk to a person on the terminal
 ]

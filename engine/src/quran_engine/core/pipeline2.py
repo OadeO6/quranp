@@ -1,6 +1,6 @@
 """v2 production pipeline: audio/video -> JSON (CPU).  analyze_full -> voice-flow aware segmentation -> qjson2."""
 from quran_engine.places import DATA
-import sys,os,json,time,tempfile,subprocess,warnings; warnings.filterwarnings('ignore')
+import sys,os,time,tempfile,warnings; warnings.filterwarnings('ignore')
 from quran_engine.core import device; device.configure()          # QURAN_DEVICE=cpu|gpu, before any model or pass module reads its settings
 import numpy as np
 def log(*a): print(*a,file=sys.stderr,flush=True)
@@ -57,35 +57,14 @@ def run_wav(wav,name='audio',model_path=None,lam=1.0,bias=1.0,second_pass=True,l
     if stages is not None: stages.update(acoustic=t1-t0,analysis=t2-t1,segmentation_json=t3-t2,audio_seconds=an['dur'])
     if verbose: log(f"acoustic {t1-t0:.1f}s | decode+repair {t2-t1:.1f}s | segmentation+json {t3-t2:.1f}s | audio {an['dur']:.1f}s | recitation {J['summary']['recitation_percent']}%")
     return J,an
-WRITTEN=[None]; PREVIEW_ERROR=[None]          # the result file of the current job once it is on disk; why its preview failed
-def run(src,out_json=None,preview=None,stages=None,extracted=None,name=None,**kw):
-    """audio/video -> JSON (+ optional video with the captions burned in).  `stages` (dict) receives the seconds of every step:
-    extract, acoustic, analysis, segmentation_json, json_write, embed (+ audio_seconds, embed_video_seconds).
-    extracted: the client's extraction info when `src` is the lossless audio the CLIENT already extracted (a server computing a job for a client that holds the original: tools/remote.py, as Modal's process_audio does);
-    `name` is then the original's file name"""
+def run(src,stages=None,name=None,**kw):
+    """audio/video -> the captions as a dict (schema quran-translation-timeline/1).  `stages` (dict) receives the seconds of every step: extract, acoustic, analysis, segmentation_json (+ audio_seconds)"""
     from quran_engine.core import quran_timeline as QT
     st=stages if stages is not None else {}
-    WRITTEN[0]=None; PREVIEW_ERROR[0]=None
     name=name or os.path.basename(src)
     with tempfile.TemporaryDirectory() as td:
-        wav=td+'/a.wav'; t=time.time()
-        if extracted is None: ex=QT.extract_wav(src,wav)
-        else:
-            import soundfile as sf; x,sr=sf.read(src,dtype='int16'); assert sr==16000 and x.ndim==1,'extracted audio must be 16 kHz mono'; sf.write(wav,x,16000,subtype='PCM_16'); ex=extracted
+        wav=td+'/a.wav'; t=time.time(); ex=QT.extract_wav(src,wav)
         st['extract']=time.time()-t; st['extract_warn']=float(len(ex.get('warnings',[]))); st['extract_skip_s']=float(ex.get('skip_s',0.0))
         J,an=run_wav(wav,name,stages=st,**kw)
         from quran_engine.core import audio_extract as AE; J['summary']['warnings']=J['summary'].get('warnings',[])+AE.json_warnings(ex,an['dur'])          # a file that decodes to less than it declares, or is under a second long, says so IN the JSON
-    finish(J,src,out_json,preview,kw.get('translations'),st)
     return J
-def finish(J,src,out_json,preview,translations,st):
-    """the result of a job to disk: the JSON, then the optional preview video (a preview that fails is only a failed preview).  Also used for a job that was computed on Modal (tools/backend.py)"""
-    t=time.time()
-    if out_json: json.dump(J,open(out_json,'w'),ensure_ascii=False,indent=1); WRITTEN[0]=out_json          # the result is on disk: nothing after this may replace it (a preview that fails is only a failed preview)
-    st['json_write']=time.time()-t
-    if preview:
-        try:
-            import render_preview as RP; t=time.time(); RP.render(src,out_json,preview,translation=','.join(__import__('quran_engine.core.translation',fromlist=['_']).ids(translations)) if translations else None); st['embed']=time.time()-t
-            try: st['embed_video_seconds']=float(subprocess.run(['ffprobe','-v','error','-show_entries','format=duration','-of','csv=p=0','file:'+src],capture_output=True,text=True).stdout.strip().rstrip(','))
-            except Exception: pass
-        except Exception as e:
-            log('preview failed (the captions are written): %s: %s'%(type(e).__name__,str(e)[:300])); st['preview_failed']=1.0; PREVIEW_ERROR[0]='%s: %s'%(type(e).__name__,str(e)[:300])
