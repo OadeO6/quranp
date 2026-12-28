@@ -5,8 +5,8 @@ split off for the parser and mapped back) and the raw parse (head token, relatio
 boundary c (between token c-1 and token c), 0 = free, 1 = soft (a modifier and its head), 2 = strong (a function word and the word it belongs to), from the stored parse with the rules below; the rules can be
 changed without parsing again.  A language without a parser (Bengali) gets the same file built from the profile's postposition / light-verb lists.
 usage: python tools/chunks.py build <id> ... (dump the inputs; rules-only sources are finished here)  ->  modal run tools/modal_chunks.py --ids a,b (the parsing, GPU)  ->  python tools/chunks.py convert <id> ...   |   python tools/chunks.py show <id> <surah> <ayah>   |   python tools/chunks.py check [<id> ...]"""
+from quran_engine.places import DATA,WORK
 import sys,os,re,json,hashlib,functools,collections,warnings; warnings.filterwarnings('ignore')
-HERE=os.path.dirname(os.path.abspath(__file__)); ROOT=os.path.dirname(HERE); sys.path.insert(0,HERE)
 ON=os.environ.get('QURAN_CHUNKS','1')=='1'
 STANZA_LANG={'en':'en','tr':'tr','fa':'fa','es':'es','de':'de','ru':'ru','fr':'fr','id':'id'}
 # LICENCES OF THE PARSERS (docs/LICENCES.md section 11): a Stanza parser is a model trained on a Universal Dependencies treebank, and the treebank's licence follows the model.  Only parsers trained on treebanks with a licence that allows commercial
@@ -19,7 +19,7 @@ NEG=frozenset({'neg'})
 SOFT=frozenset('amod nummod nmod:poss advmod:emph'.split())
 MAXSPAN=5          # a function word binds the tokens between it and its head only when they are at most this many tokens apart
 _L=re.compile(r"^([\(\[«\"“‘'‘“\-—–]+)"); _R=re.compile(r"([\)\]»\"”’'’”,.;:!?।॥۔،؛؟…\-—–]+)$"); _END=re.compile(r"[.?!।॥۔؟…]+[\)\]»\"”’']*$")
-def path(tid): return f'{ROOT}/data/chunks/{tid}.json'
+def path(tid): return f'{DATA}/chunks/{tid}.json'
 def pretokenize(E):
     """our tokens -> (sentences of parser words, for each word the index of the token it came from, whether it is the token's core word).  Punctuation is split off so that the parser sees words."""
     sents=[]; cur=[]; src=[]; cur_src=[]
@@ -33,19 +33,19 @@ def pretokenize(E):
     if cur: sents.append((cur,cur_src))
     return sents
 def _verses(tid):
-    import translation as TRN
-    from sahih_split import etoks
+    from quran_engine.core import translation as TRN
+    from quran_engine.core.sahih_split import etoks
     tr=TRN.get(tid); return tr,[(f'{s}:{a}',etoks(tr.text(s,a))) for s,a in tr.verse_keys()]
 def dump_inputs(tid):
     """work/chunks_in/<id>.json = every sentence of every verse as a list of parser words (the container reads only this file)"""
     tr,V=_verses(tid); lang=STANZA_LANG.get(tr.language); sents=[]; package=STANZA_PACKAGE.get(tr.language)
     for k,E in V: sents+= [w for w,src in pretokenize(E)]
-    os.makedirs(f'{ROOT}/work/chunks_in',exist_ok=True); json.dump(dict(id=tid,lang=lang,package=package,sents=sents),open(f'{ROOT}/work/chunks_in/{tid}.json','w'),ensure_ascii=False)
+    os.makedirs(f'{WORK}/chunks_in',exist_ok=True); json.dump(dict(id=tid,lang=lang,package=package,sents=sents),open(f'{WORK}/chunks_in/{tid}.json','w'),ensure_ascii=False)
     print(f'{tid}: {len(sents)} sentences ({lang})')
 def convert(tid,out_path=None):
     """work/chunks_out/<id>.json (head index, relation, POS of every parser word of every sentence, in the order of dump_inputs) -> data/chunks/<id>.json (one record per token of every verse)"""
-    import translation as TRN
-    tr,V=_verses(tid); res=json.load(open(out_path or f'{ROOT}/work/chunks_out/{tid}.json')); sent_parses=res['parses']; it=iter(sent_parses); out={}; bad=0
+    from quran_engine.core import translation as TRN
+    tr,V=_verses(tid); res=json.load(open(out_path or f'{WORK}/chunks_out/{tid}.json')); sent_parses=res['parses']; it=iter(sent_parses); out={}; bad=0
     for k,E in V:
         M=len(E); rec=[[-1,'dep','X'] for _ in range(M)]
         for w,src in pretokenize(E):
@@ -110,9 +110,9 @@ RULE_LISTS={
     pron=frozenset('আমি আমরা তুমি তোমরা সে তারা তিনি তাঁরা আপনি আপনারা এরা ওরা সেই আমিই আমরাই তুমিই তোমরাই তারাই তিনিই'.split()))}
 def rule_parse(tid):
     """no parser (Hindi, Urdu, Bengali): the grammar lists above + the profile's left-attaching tokens.  Relation 'case' / 'aux' with the head = the token before (cannot start), 'cc' with the head = the token after (cannot end)"""
-    import translation as TRN
-    from sahih_split import etoks
-    import sahih_split2 as SS
+    from quran_engine.core import translation as TRN
+    from quran_engine.core.sahih_split import etoks
+    from quran_engine.core import sahih_split2 as SS
     tr=TRN.get(tid); PF=tr.profile; orph=getattr(PF,'orphan',frozenset()); L=RULE_LISTS.get(tr.language,{}); left=L.get('left',frozenset()); right=L.get('right',frozenset()); pron=L.get('pron',frozenset()); gen=L.get('gen',frozenset()); negb=L.get('neg',frozenset()); ctx_pron=L.get('ctx_pron',frozenset()); ctx_before=L.get('ctx_before',frozenset()); verb_after=L.get('verb_after',frozenset()); out={}
     cv=L.get('ctx_verb'); partners=set(); ask_before=L.get('ask_before',frozenset()); ask_after=L.get('ask_after',frozenset())
     def only_verb(E,j):          # an auxiliary, the end of the clause or of the verse follows: the question word cannot stand there
@@ -145,7 +145,7 @@ def rule_parse(tid):
     return out
 def build(tid):
     """language without a parser: rules from the profile (written here); with a parser: dump_inputs -> modal run tools/modal_chunks.py -> convert"""
-    import translation as TRN
+    from quran_engine.core import translation as TRN
     if TRN.get(tid).language in STANZA_LANG: dump_inputs(tid); print('next: modal run tools/modal_chunks.py --ids',tid,'; python tools/chunks.py convert',tid); return
     parse,model=rule_parse(tid),'rules:profile'
     os.makedirs(os.path.dirname(path(tid)),exist_ok=True)
@@ -158,13 +158,13 @@ def _load(tid):
     d=json.load(open(p)); return d
 def valid(tid):
     """the stored parse belongs to the current text and has one record per token of every verse"""
-    import translation as TRN
-    from sahih_split import etoks
+    from quran_engine.core import translation as TRN
+    from quran_engine.core.sahih_split import etoks
     d=_load(tid)
     if d is None or d.get('text_hash')!=TRN.text_hash(tid): return False
     tr=TRN.get(tid); return all(f'{s}:{a}' in d['verses'] and len(d['verses'][f'{s}:{a}'])==len(etoks(tr.text(s,a))) for s,a in tr.verse_keys())
 def available(tid):
-    import translation as TRN
+    from quran_engine.core import translation as TRN
     return ON and tid!=TRN.DEFAULT and _load(tid) is not None
 CLAUSE_END=re.compile(r'[,;:.!?\u2026\u060c\u061b\u061f\u0964\u06d4][\W]*$')          # the token ends a clause or is followed by a comma: what comes next is a parenthesis / appositive ('quiconque, | mâle ou femelle, | fait'), the boundary after it is natural
 def _enclitic(rel,up=''): return up!='INTJ' and (rel=='advmod:emph' or rel.split(':')[0]=='discourse')          # an interjection ('oh', 'lo') is a word of its own
@@ -210,7 +210,7 @@ TYPO_MIN=4; TYPO_SHARE=0.7
 def typology(tid):
     """(cannot_end, cannot_start) of source `tid`: read from the data file (computed when the file was built: `store_typology`), else computed now from the stored parse"""
     d=_load(tid)
-    if d is not None and d.get('typology') and d.get('text_hash')==__import__('translation').text_hash(tid): return frozenset(d['typology']['end']),frozenset(d['typology']['start'])
+    if d is not None and d.get('typology') and d.get('text_hash')==__import__('quran_engine.core.translation',fromlist=['_']).text_hash(tid): return frozenset(d['typology']['end']),frozenset(d['typology']['start'])
     return _typology_compute(tid)
 def store_typology(tid):
     """compute the typology once and write it into data/chunks/<id>.json (the run time then reads it instead of walking every verse at first use)"""
@@ -222,8 +222,8 @@ def _typology_compute(tid):
     """(cannot_end, cannot_start) = the tokens of source `tid` that are function words (a function relation to another token in >= 60 % of their occurrences, >= TYPO_MIN occurrences) and whose head lies to their RIGHT (>= 70 %: articles,
     prepositions, auxiliaries, conjunctions, 'ne', 'que': a caption cannot END on them) or to their LEFT (postpositions, case markers, 'ra', the 'ne' of Hindi, light verbs: a caption cannot START with them).  Read off the parse of the translator's own
     text, so the typology of a language (Persian 'ra' follows its noun) is data, not a list."""
-    import translation as TRN
-    from sahih_split import etoks
+    from quran_engine.core import translation as TRN
+    from quran_engine.core.sahih_split import etoks
     d=_load(tid)
     if d is None: return frozenset(),frozenset()
     tr=TRN.get(tid); PF=tr.profile; base=getattr(PF,'_b',PF); cnt={}
@@ -262,12 +262,12 @@ def flags(s,a,tid):
     if d is None: return None
     rec=d['verses'].get(f'{s}:{a}')
     if rec is None: return None
-    import translation as TRN
-    from sahih_split import etoks
+    from quran_engine.core import translation as TRN
+    from quran_engine.core.sahih_split import etoks
     return flags_from_parse(rec,etoks(TRN.get(tid).text(s,a)),POSTNEG=(TRN.get(tid).language=='en'))          # postverbal negation ('believe not') is an English (archaic) pattern; elsewhere the negation precedes its verb and a verb before it is a coincidence
 def check(ids):
-    import translation as TRN
-    from sahih_split import etoks
+    from quran_engine.core import translation as TRN
+    from quran_engine.core.sahih_split import etoks
     bad=0
     for tid in ids:
         d=_load(tid)
@@ -278,23 +278,3 @@ def check(ids):
         else:
             n=sum(len(v) for v in d['verses'].values()); st=sum(flags_from_parse(v).count(2) for v in d['verses'].values()); print(f'ok   {tid:22s} {d["model"]:24s} {n} tokens, {st} strong boundaries ({100*st/n:.0f}%)')
     return bad
-if __name__=='__main__':
-    os.environ.setdefault('QURAN_FORCE_UNVERIFIED','1'); cmd=sys.argv[1]
-    if cmd=='build':
-        for t in sys.argv[2:]: build(t)
-    elif cmd=='store':
-        os.environ.setdefault('QURAN_FORCE_UNVERIFIED','1')
-        for t in sys.argv[2:]: store_typology(t)
-    elif cmd=='typology':
-        os.environ.setdefault('QURAN_FORCE_UNVERIFIED','1')
-        for t in sys.argv[2:]:
-            r,l=typology(t); print(f'{t}: cannot END {len(r)}: {sorted(r)[:40]}\n   cannot START {len(l)}: {sorted(l)[:40]}')
-    elif cmd=='convert':
-        for t in sys.argv[2:]: convert(t)
-    elif cmd=='show':
-        import translation as TRN
-        from sahih_split import etoks
-        tid,s,a=sys.argv[2],int(sys.argv[3]),int(sys.argv[4]); E=etoks(TRN.get(tid).text(s,a)); f=flags(s,a,tid); rec=_load(tid)['verses'][f'{s}:{a}']
-        print(' '.join((('|' if f[j]==2 else ('.' if f[j]==1 else ' '))+t) for j,t in enumerate(E)))
-        print(' '.join(f'{t}/{r[2]}/{r[1]}>{r[0]}' for t,r in zip(E,rec)))
-    elif cmd=='check': sys.exit(1 if check(sys.argv[2:] or [i['id'] for i in __import__('translation').available() if i['id']!='sahih_international']) else 0)

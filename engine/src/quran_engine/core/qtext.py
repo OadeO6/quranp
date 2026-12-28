@@ -1,7 +1,7 @@
 """Quran text utilities: normalization, word stream index."""
+from quran_engine.places import DATA
 import json,re,unicodedata
-_ENGINE_ROOT=__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))          # where THIS copy of the engine is (never a fixed path: a copy on another machine / folder must not import the original)
-Q=json.load(open(_ENGINE_ROOT+'/data/quran.json'))
+Q=json.load(open(DATA+'/quran.json'))
 def strip_marks(s):
     return ''.join(c for c in s if unicodedata.category(c) not in ('Mn','Me','Cf') and c not in 'ـ')
 def skel(s):

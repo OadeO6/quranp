@@ -1,9 +1,7 @@
 """Numba implementation of the Quran-constrained CTC Viterbi (same model as qdecode2.decode)."""
 import sys,numpy as np
 from numba import njit
-_ENGINE_ROOT=__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))          # where THIS copy of the engine is (never a fixed path: a copy on another machine / folder must not import the original)
-sys.path.insert(0,_ENGINE_ROOT+'/tools')
-import ctcdec as C
+from quran_engine.core import ctcdec as C
 SEP=C.WORD_SEP
 @njit(cache=True)
 def _decode(lp,TOK,NOADV,SEPNEXT,WST,T4,delta,enter_pen,exit_pen,beam,maxact,topk,sep_pen,sep_id):

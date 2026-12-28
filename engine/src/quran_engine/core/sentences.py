@@ -44,8 +44,8 @@ def _split_long(E,a,b,dep,flags,limit=None,hard=None,strong=True):
 
 @functools.lru_cache(maxsize=None)
 def units(tid,s,a,cuts=()):
-    import translation as TRN, sahih_split2 as SS
-    from sahih_split import etoks
+    from quran_engine.core import translation as TRN,sahih_split2 as SS
+    from quran_engine.core.sahih_split import etoks
     E=etoks(TRN.get(tid).text(s,a)); dep=_depths(E); raw=[]; x=0
     for j,t in enumerate(E):
         if SENT.search(t) and dep[j]==0 and not (j+1<len(E) and E[j+1][:1].islower()) and re.sub(r'\W','',t).lower() not in OPENERS: raw.append((x,j+1)); x=j+1          # in a script with capital letters a sentence does not begin with a small one: 'flee unto Allah; lo! I am for you...' goes on after the '!'
@@ -65,7 +65,7 @@ def units(tid,s,a,cuts=()):
 @functools.lru_cache(maxsize=None)
 def word_ranges(tid,s,a,cuts=()):
     """(tokens, units, [(first word, last word) of each unit]), words counted from 1"""
-    import sahih_split2 as SS
+    from quran_engine.core import sahih_split2 as SS
     E,U=units(tid,s,a,cuts); U=list(U); _,_,_,aff,n,M=SS._affinity_x(s,a,tid)
     while len(U)>n:                       # more sentences than Arabic words (rare): neighbours merge, the shortest pair first
         i=min(range(len(U)-1),key=lambda i:U[i+1][1]-U[i][0]); U[i:i+2]=[(U[i][0],U[i+1][1])]
@@ -87,7 +87,7 @@ def word_ranges(tid,s,a,cuts=()):
     return E,tuple(U),tuple((cut[u]+1,cut[u+1]) for u in range(K))
 
 def text(tid,s,a,w1,w2,cuts=()):
-    import qjson2 as QJ
+    from quran_engine.core import qjson2 as QJ
     E,U,R=word_ranges(tid,s,a,cuts); hit=[u for u,(lo,hi) in enumerate(R) if not (hi<w1 or lo>w2)]
     return QJ._bal(' '.join(E[U[hit[0]][0]:U[hit[-1]][1]]),tid,[(s,a)])
 
@@ -109,9 +109,9 @@ def find_run(E,tk,shown=()):
 
 def _cover(tid,v,idx,segs,show,cuts,has_piece):
     """grows `show` (captions that show their normal piece) until every word of the translator's text of verse v is on screen somewhere, for a verse that is recited in full; if that cannot be reached, the whole verse shows pieces"""
-    import translation as TRN
-    from sahih_split import etoks
-    from qtext import Q
+    from quran_engine.core import translation as TRN
+    from quran_engine.core.sahih_split import etoks
+    from quran_engine.core.qtext import Q
     s,a=v; E,U,R=word_ranges(tid,s,a,tuple(cuts.get(v,()))); E=list(E); tr=TRN.get(tid)
     got=set()
     for i in idx: got.update(range(segs[i]['parts'][0][2],segs[i]['parts'][0][3]+1))
@@ -169,7 +169,7 @@ def fit_reading_speed(segs,tid,cps=READ_CPS):
                         if n>=2*MINC and (best is None or n>best[0]): best=(n,s,a,U[u])
             if best is None: continue
             n,s,a,(p,q)=best; E,_=units(tid,s,a,tuple(cuts.get((s,a),()))); dep=_depths(E)
-            import sahih_split2 as SS
+            from quran_engine.core import sahih_split2 as SS
             parts=_split_long(E,p,q,dep,SS._chunk_flags(s,a,tid),limit=int(n*0.62),hard=0,strong=False)
             if len(parts)>1:
                 cuts[(s,a)]=tuple(sorted(set(cuts.get((s,a),()))|{x for x,_ in parts[1:]})); moved=True

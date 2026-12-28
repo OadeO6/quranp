@@ -1,0 +1,41 @@
+[project]
+name = "quran-engine"
+version = "0"
+description = "Finds the Quran recitation in a recording and captions it, with a translation"
+requires-python = "==3.12.*"
+# These alone run `quran_engine.audio` and `quran_engine.translate`. They are the versions the
+# engine was tuned and checked with: another one can move a caption, so a change goes through the
+# caption gate like a change of the code.
+dependencies = [
+  "numpy==2.5.4",
+  "soundfile==0.14.0",
+]
+
+[project.optional-dependencies]
+# What `quran_engine.process` needs beside them, on a machine without a GPU.
+process-cpu = [
+  "ctranslate2==4.8.3",
+  "faster-whisper==1.2.1",
+  "llvmlite==0.50.0",
+  "numba==0.68.0",
+  "onnxruntime==1.31.0",
+  "regex==2026.9.29",
+  "scikit-learn==1.9.1",
+  "scipy==1.18.1",
+  "threadpoolctl==3.7.0",
+  "tokenizers==0.23.3",
+  "torch==2.14.1",
+  "transformers==5.20.2",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.6,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", extra = "process-cpu" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

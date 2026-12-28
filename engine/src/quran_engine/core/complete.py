@@ -4,8 +4,8 @@
   mask_islands / probe_masked   alignment of words over the VOICED ISLANDS of a stretch only (slots.py), used by pass L for the words of a hole
 All functions take plain word lists (dicts g, start, end) and return new lists; the engine (repair.pass_P / pass_Y / pass_L) and the offline harnesses call the same code."""
 import numpy as np
-from qtext import WORDS,VERSE_START,Q,SK
-import dtwmatch as DM,slots as SL
+from quran_engine.core.qtext import WORDS,VERSE_START,Q,SK
+from quran_engine.core import dtwmatch as DM,slots as SL
 
 # WHERE THE NUMBERS COME FROM (docs/MODEL_SWAP.md Round 21): tools/dtwmatch on the 532 truth repeats of the dev set (clean .. hard-combo .. talk_bg): the cost of a true repeat has median 0.02 (clean) .. 0.14 (talk_bg), p95 0.2; the same
 # template against a unit with other words costs 0.19 - 0.36 (median 0.36); a short template (< 2.5 s) discriminates far worse than a long one, so the cost bar, the tempo band and the z against the recording's own null get
@@ -14,7 +14,7 @@ P_TIERS=((2.5,dict(max_cost=0.15,tempo=(0.8,1.25),z_null=8.0)),(5.0,dict(max_cos
 P_GATE=dict(restart_s=2.0,max_templates=60,max_cells=8e6,cell_budget=3e8,tmpl_z=0.0,arb_margin=1.0,veto=0.3,pad_rel=0.5,top_k=6,merge_gap=1.0,chain_gap=1.0,phrase_gap=0.3,min_tmpl=1.2,max_tmpl=45.0,min_words=2,region_min=1.0,stretch_extra=1.0,pad=1.0,rel_null=0.5,tempo=(0.6,1.7),voiced=0.6,
             net=0.4,gap_voiced=0.8,max_rounds=6,overlap_drop=0.3,min_rest=0.15,n_null=8,sd_floor=0.03,agree_cost=0.12,agree_reach=30.0,agree_share=0.75,agree_per_min=20)
 def nlet(g):
-    import probe as PB
+    from quran_engine.core import probe as PB
     return len(PB.word_letters(g))
 def chains(words,gap):
     real=sorted([w for w in words if WORDS[w['g']][0]>0],key=lambda w:w['start']); out=[]
@@ -99,7 +99,7 @@ def _map_times(path,t_words,tmpl_t0):
 def _ez(ears,t0,t1,gs,stop=None):
     """how well the letters of the words gs are found in [t0,t1]: the better of the two ears (the second one with its penalty of 1).  With `stop` the second ear is not asked when the first already reaches it (it runs a whole
     model over the recording, so it is loaded only when a decision needs it)"""
-    import probe as PB
+    from quran_engine.core import probe as PB
     if ears is None or t1-t0<0.1: return None
     z=PB.probe(ears[0],t0,t1,gs,m=40)['z']
     if stop is not None and z>=stop: return z
@@ -248,7 +248,7 @@ def mask_islands(lp,t0,t1,isl,pad=0.04):
     return W,f0
 def place_words(gs,times,hold=0.6,floor=0.06):
     """letter times (probe) -> word spans: start = the word's first letter, end = its last letter + floor, or the next word's start when the letters of the two are no more than `hold` apart"""
-    import probe as PB
+    from quran_engine.core import probe as PB
     nl=[len(PB.word_letters(g)) for g in gs]; i=0; ft=[]; lt=[]
     for c in nl: ft.append(float(times[i])); lt.append(float(times[i+c-1])); i+=c
     out=[]
@@ -258,7 +258,7 @@ def place_words(gs,times,hold=0.6,floor=0.06):
     return out
 def probe_masked(L,isl,t0,t1,gs):
     """probe z of the words gs laid over the islands (absolute seconds) of [t0,t1] on the ear L=(lp,offset_s: the time of the array's first frame): (z, [(g,start,end)]) or (None,None)"""
-    import probe as PB
+    from quran_engine.core import probe as PB
     off=L[1]; W,f0=mask_islands(L[0],t0-off,t1-off,[(a-off,b-off) for a,b in isl])
     if len(W)<len(PB.letters_of(gs)): return None,None
     r=PB.probe(W,0.0,len(W)*0.02,gs,m=40)
@@ -267,7 +267,7 @@ def probe_masked(L,isl,t0,t1,gs):
 
 # ------------------------------------------------------------------ the pace of a recitation ------------------------------------------------------------------
 def _local_rate(real,t,win):
-    import probe as PB
+    from quran_engine.core import probe as PB
     r=[len(PB.word_letters(w['g']))/(w['end']-w['start']) for w in real if abs(0.5*(w['start']+w['end'])-t)<=win and 0.15<=w['end']-w['start']<=1.5]
     return float(np.median(r)) if len(r)>=3 else None
 # ------------------------------------------------------------------ the opening words of a surah ------------------------------------------------------------------
@@ -278,7 +278,7 @@ def opening_words(words,units,cover,ears=None,G=None):
     clipped them off, and a clipped recitation has no voiced sound in front of its first word.  Voiced sound that no word explains right before the chain (within `adjacent` s of it) with a letter count that fits it at
     the recitation's pace (|log rate ratio| < rho) and words that the ears find in it (z >= z, either ear: the weakest evidence of any rule, because the structure is the strongest prior there) is those words.
     -> (words, rows)"""
-    import probe as PB
+    from quran_engine.core import probe as PB
     G=G or O_GATE; cur=[dict(w) for w in words]; rows=[]
     real=sorted([w for w in cur if WORDS[w['g']][0]>0],key=lambda w:w['start']); spans=[(w['start'],w['end']) for w in cur]+list(cover); add=[]
     for i,b in enumerate(real):
@@ -327,7 +327,7 @@ _VX=[None]
 def _verse_index():
     """(skeleton text of every verse, 4-gram -> verses), built once"""
     if _VX[0] is None:
-        from qtext import SK,Q,VERSE_START
+        from quran_engine.core.qtext import SK,Q,VERSE_START
         import collections
         VS={(s,v['ayah']):''.join(SK[VERSE_START[(s,v['ayah'])]+i] for i in range(len(v['words']))) for s in range(1,115) for v in Q[str(s)]['verses']}
         IDX=collections.defaultdict(set)
@@ -362,7 +362,7 @@ def _nearly_in(g,t,ratio):
 def _goes_on(g,gs,g_prev,g_next,ratio):
     """does the letter string g spell the text right after word g_prev (or right before word g_next) while the words gs are some other place?"""
     import difflib
-    from qtext import SK,WORDS
+    from quran_engine.core.qtext import SK,WORDS
     def spells(ids):
         return bool(ids) and difflib.SequenceMatcher(None,g,''.join(SK[i] for i in ids),autojunk=False).ratio()>=ratio
     for anchor,step in ((g_prev,1),(g_next,-1)):
@@ -383,8 +383,8 @@ def verbatim_verses(words,units,lp,G=None,retrieved=()):
     is the formula, as the formula detection would have captioned it.  `retrieved`: [(first word, last word, start s, end s)] of the spans the letter-stream retrieval finds in the recording (the rescue step captions
     those, and the whole run at once): a verse that such a span contains and goes beyond (the end of the verse before it, the start of the next) is left to it - captioning it here would make its first and last words
     lone edge words that the rescue judges more strictly (a real video lost the first word of its clip that way).  -> (words to add [src 'quote'], words to remove, rows)"""
-    import ctcdec as C,probe as PB,ctcll as CL,retrieve as R
-    from qtext import WORDS,VERSE_START,Q,skel,SK
+    from quran_engine.core import ctcdec as C,probe as PB,ctcll as CL,retrieve as R
+    from quran_engine.core.qtext import WORDS,VERSE_START,Q,skel,SK
     G=G or VERBATIM; units=sorted(units); real=sorted([w for w in words if WORDS[w['g']][0]>0],key=lambda w:w['start'])
     spans=sorted((w['start'],w['end']) for w in words); starts=[x for x,_ in spans]; cands=[]
     import bisect
@@ -443,8 +443,8 @@ def verbatim_verses(words,units,lp,G=None,retrieved=()):
     return add,drop,rows
 def _letter_times(lp,a,b,ident=False):
     """times of the letters the plain greedy decode emits in [a,b] (marks and word separators not counted); with ident: (time, letter skeleton)"""
-    import ctcdec as C
-    from qtext import skel
+    from quran_engine.core import ctcdec as C
+    from quran_engine.core.qtext import skel
     inv=C.VOCAB if isinstance(C.VOCAB,list) else {v:k for k,v in C.VOCAB.items()}
     f0=max(0,int(a/0.02)); ids=lp[f0:max(f0,int(b/0.02))].argmax(1); prev=0; out=[]
     for i,x in enumerate(ids):
@@ -453,7 +453,7 @@ def _letter_times(lp,a,b,ident=False):
     return out
 def _forced_words(lp,a,b,gs):
     """(word, start, end) of the words gs forced onto the posteriors of [a,b] (seconds)"""
-    import ctcdec as C,probe as PB
+    from quran_engine.core import ctcdec as C,probe as PB
     f0=max(0,int(a/0.02)); w_=lp[f0:int(b/0.02)]; toks=[]; owner=[]
     for gi in gs:
         for x in PB.word_letters(gi): toks.append(int(x)); owner.append(gi)
@@ -474,8 +474,8 @@ def lookalikes(words,lp,G=None,dropped=()):
     text expects between the two runs are tried on the same sound; they replace the others when their likelihood (CTC, per letter, in the context of the neighbouring words) is not below the shown words' by more than
     `margin`.  A repeat or a step back (words just recited, in `back`..`ahead` of the runs) is never touched.  Census over 551 outputs: true mis-readings score -0 .. +4.5 for the expected text, legitimate returns
     -10 and below.  `dropped`: (t0, t1, words) that an earlier pass removed (they were part of what was shown in that stretch: their sound is not 'something else being said', Round 25).  -> (new word list, rows)"""
-    import ctcll as CL,probe as PB
-    from qtext import WORDS,VERSE_START
+    from quran_engine.core import ctcll as CL,probe as PB
+    from quran_engine.core.qtext import WORDS,VERSE_START
     G=G or ALIKE; tok=lambda gs:[x for g in gs for x in PB.word_letters(g)]
     cur=sorted(words,key=lambda w:w['start']); rows=[]
     real=[w for w in cur if WORDS[w['g']][0]>0]; chains=[]

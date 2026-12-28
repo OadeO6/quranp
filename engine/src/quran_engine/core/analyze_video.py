@@ -1,18 +1,16 @@
+from quran_engine.places import DATA,WORK
 import sys,os,json,pickle,numpy as np,soundfile as sf
 # THE SAME RESULT ON EVERY MACHINE (docs/ISSUES.md Round 22): int8 arithmetic differs between CPUs with and without VNNI (the 16 GB server has it, the build machine does not: Whisper texts and the second ear differed, a QAB
 # recording scored 0.888 on one and 0.922 on the other).  Whisper (CTranslate2, Intel MKL) is limited to the AVX-512 kernels without VNNI - what a machine without VNNI does anyway - and the second ear (ear2.py) uses ONNX
 # Runtime's exact int8 mode; the acoustic model and the third ear are float32 and already identical.  Must be set before CTranslate2 is first loaded.
 os.environ.setdefault('MKL_ENABLE_INSTRUCTIONS','AVX512')
-_ENGINE_ROOT=__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))          # where THIS copy of the engine is (never a fixed path: a copy on another machine / folder must not import the original)
-sys.path.insert(0,_ENGINE_ROOT+'/tools')
-import ctcdec as C,retrieve as R,align_spans as A
-from qtext import WORDS
-ROOT=_ENGINE_ROOT
+from quran_engine.core import ctcdec as C,retrieve as R,align_spans as A
+from quran_engine.core.qtext import WORDS
 FEAT_BLOCK=6000          # frames (60 s) per block of audio_feats: the memory is that of ONE block, never of the recording (the whole-file frame matrices of yin and the periodicity took 0.36 GB per minute: a 60 minute file was killed by the OOM killer)
 def audio_feats(k,wav=None):
     """frame features at 10 ms: RMS level (dB, 40 ms window), f0 (YIN) and periodicity (tools/periodicity.py).  Computed block by block; the values are the same as for the whole recording in one piece (tests/test_long.py)"""
-    a,sr=sf.read(wav or f'{ROOT}/data/audio/{k}.wav',dtype='float32')
-    import periodicity as _PR
+    a,sr=sf.read(wav or f'{DATA}/audio/{k}.wav',dtype='float32')
+    from quran_engine.core import periodicity as _PR
     hop=160
     n=(len(a)-400)//hop
     db=np.zeros(max(n,0),np.float32)
@@ -34,7 +32,7 @@ _WH=[None]
 def whisper_model():
     if _WH[0] is None:
         from faster_whisper import WhisperModel
-        _WH[0]=WhisperModel(f'{ROOT}/data/models/fw-base-quran',device=os.environ.get('QURAN_WHISPER_DEVICE','cpu'),compute_type=os.environ.get('QURAN_WHISPER_COMPUTE','int8'),cpu_threads=__import__('threads').default_threads())     # defaults = the shipped CPU int8 setting
+        _WH[0]=WhisperModel(f'{DATA}/models/fw-base-quran',device=os.environ.get('QURAN_WHISPER_DEVICE','cpu'),compute_type=os.environ.get('QURAN_WHISPER_COMPUTE','int8'),cpu_threads=__import__('quran_engine.core.threads',fromlist=['_']).default_threads())     # defaults = the shipped CPU int8 setting
     return _WH[0]
 def unexplained_regions(lp,spans,min_len=2.0,merge_gap=1.0):
     nb=(lp[:,0].astype(np.float32)<np.log(0.5)); cov=np.zeros(len(nb),bool)
@@ -72,7 +70,7 @@ def _in_pieces(x,sr,beam_size,depth):
 SECOND_PIECE_S=28          # the second model reads at most this much at once; a longer window is cut at quiet places
 def second_read(x,sr=16000):
     """the SECOND model's transcript (ear2.read_text: Uthmani spelling; ear2.engine_spelling converts it) of x, any length; '' for under 0.4 s"""
-    import ear2 as E2
+    from quran_engine.core import ear2 as E2
     assert sr==16000
     y=np.asarray(x,dtype=np.float32); y=y if y.ndim==1 else y.mean(1)
     if len(y)<int(0.4*sr): return ''
@@ -94,9 +92,9 @@ def whisper_read(x,sr=16000,beam_size=1,_depth=0,plain=None):
         out.append(_in_pieces(y[a:b],sr,beam_size,_depth) if b-a>=2*WHISPER_MIN_S*sr else ' '.join(s.text for s in segs if s.seek==sk))
     return ' '.join(out)
 def whisper_verses(k,regions,wav=None):
-    import soundfile as sf, qpass as QP
-    import repair as _RP
-    wav=wav or f'{ROOT}/data/audio/{k}.wav'; m=whisper_model(); out=[]
+    import soundfile as sf; from quran_engine.core import qpass as QP
+    from quran_engine.core import repair as _RP
+    wav=wav or f'{DATA}/audio/{k}.wav'; m=whisper_model(); out=[]
     fn=f'{_RP._CROOT}/whisper_verses{_RP._WSFX}/{k}.json'                      # cached like the other Whisper texts (device / precision keyed): a replay or a repeat run hears the SAME text
     cache=json.load(open(fn)) if os.path.exists(fn) else {}; dirty=False
     for t0,t1 in regions:
@@ -111,7 +109,7 @@ def whisper_verses(k,regions,wav=None):
 def verses_from_words(words):
     """candidate verses for a Whisper reading: vote-nominated verses + the verses at the ends of the retrieved runs + HOMOPHONE verses: Whisper (or one device's garbling of it) often hears only a phrase that
     many verses share ('khalaqa l-insana min ...' 16:4 / 55:14 / 96:2 / 21:37 / 32:7); every verse that contains the heard word sequence becomes a candidate and the acoustic decode (CTC) chooses."""
-    import qpass as QP,retrieve as _R,repair as _RP
+    from quran_engine.core import qpass as QP,retrieve as _R,repair as _RP
     out=[]
     if len(words)>=3:
         out+=QP.candidate_verses(words,nb=0,min_votes=3,cap=3)
@@ -122,9 +120,9 @@ def verses_from_words(words):
                     for oc in _RP.word_ngram_occurrences([g,g+1,g+2])[:HOMOPHONE_CAP]: out.append(WORDS[oc][:2])
     return out
 def analyze(k,force=False,engine='constrained',second_pass=True):
-    out=f'{ROOT}/work/analysis/{k}.pkl'
+    out=f'{WORK}/analysis/{k}.pkl'
     if os.path.exists(out) and not force: return pickle.load(open(out,'rb'))
-    lp=np.load(f'{ROOT}/work/ctc/{k}.npy').astype(np.float32)
+    lp=np.load(f'{WORK}/ctc/{k}.npy').astype(np.float32)
     res=analyze_core(lp,None,k,engine,second_pass)
     pickle.dump(res,open(out,'wb')); return res
 def analyze_core(lp,wav,k,engine='constrained',second_pass=True):
@@ -145,7 +143,7 @@ def analyze_core(lp,wav,k,engine='constrained',second_pass=True):
         ws=[dict(g=r['g'],id=WORDS[r['g']],start=r['start'],end=r['end']) for r in res if r]
         if ws: fspans.append(dict(qw0=g0,qw1=g0+n-1,frac=ratio,score=sc,words=ws,rt0=ws[0]['start'],rt1=ws[-1]['end']))
     if engine=='constrained':
-        import qpass as QP
+        from quran_engine.core import qpass as QP
         S,nv,vs=QP.run(lpq,rw); sp=QP.clean(S)
         sp=QP.extend_edges(sp,lpq)
         if second_pass:
@@ -168,7 +166,7 @@ def analyze_core(lp,wav,k,engine='constrained',second_pass=True):
             spans.append(dict(qw0=s['qw0'],qw1=s['qw1'],frac=s['frac'],score=sc,words=ws,rt0=rw[s['rw0']]['f0']*0.02,rt1=rw[s['rw1']]['f1']*0.02))
     spans=sorted(fspans+spans,key=lambda x:x['words'][0]['start'])
     # basmala that is really a verse: Al-Fatiha 1:1 (followed by 1:2) or inside An-Naml 27:30 (preceded by '...wa innahu')
-    from qtext import VERSE_START
+    from quran_engine.core.qtext import VERSE_START
     for i,sp in enumerate(spans):
         if WORDS[sp['words'][0]['g']][0]!=0: continue
         nxt=spans[i+1] if i+1<len(spans) else None; prv=spans[i-1] if i>0 else None
@@ -180,6 +178,3 @@ def analyze_core(lp,wav,k,engine='constrained',second_pass=True):
             sp['qw0']=base; sp['qw1']=base+len(sp['words'])-1
     res=dict(k=k,dur=len(lp)*0.02,rwords=[(w['text'],w['f0']*0.02,w['f1']*0.02) for w in rw],spans=spans,feats=audio_feats(k,wav))
     return res
-if __name__=="__main__":
-    for k in sys.argv[1:]:
-        r=analyze(k,True); print(k[:8],len(r['spans']),sum(len(s['words']) for s in r['spans']))

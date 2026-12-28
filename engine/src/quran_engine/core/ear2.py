@@ -8,10 +8,10 @@ docs/SETUP).  Optional: without the files available() is False and the engine be
   available()             the model files are present (and onnxruntime imports)
   logprobs(k,wav,n20)     (n20 x V engine vocabulary) log-probabilities on the engine's 20 ms grid (each 40 ms frame twice: CTC merges repeats), cached on disk by audio key k
   (the engine's tests combine the two ears as z = max(z_first, z_second - EAR2_PEN): analysis2._zx, spot_prior, repair.pass_G)"""
+from quran_engine.places import DATA,WORK
 import os,json,sys
 import numpy as np
-ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DIR=ROOT+'/data/models/fc-quran-ctc'; CACHE=ROOT+'/work/ear2p'
+DIR=DATA+'/models/fc-quran-ctc'; CACHE=WORK+'/ear2p'
 SHIFT_FRAMES=3
 SR=16000; WIN_S=30.0; HOP_S=28.0; TRIM_S=1.0; FR2=0.04; FR=0.02
 _S={}; _MAP=[None]
@@ -44,7 +44,7 @@ def _session():
 def _workers():
     """windows read at once on a CPU: two per thread of the engine (tools/threads.py: one thread per physical core; a container reports its HOST's CPU count, so that is not asked), QURAN_EAR2_PARALLEL overrides, at most 8 (each holds its own activations, about 0.2 GB)"""
     v=os.environ.get('QURAN_EAR2_PARALLEL')
-    import threads as TH
+    from quran_engine.core import threads as TH
     return max(1,int(v)) if v and v.isdigit() else min(8,2*TH.default_threads())
 def _feats(x):
     """NeMo AudioToMelSpectrogramPreprocessor of the model's config: preemphasis 0.97, 25 ms Hann / 10 ms hop / 512 FFT, 80 mel bins (fb.bin), log(x + 2^-24), per-feature normalisation"""
@@ -55,7 +55,7 @@ def _feats(x):
 def _vocab_map():
     """engine vocabulary id -> the model's id (same character; 'آ' = 'ا' + madda; the word separator = the space; blank = blank); -1 = absent"""
     if _MAP[0] is None:
-        import ctcdec as C
+        from quran_engine.core import ctcdec as C
         V=json.load(open(DIR+'/vocab.json')); c2i={c:i for i,c in enumerate(V)}; blank=len(V); m=np.full(len(C.VOCAB),-1,np.int64)
         for ch,i in C.VOCAB.items():
             if i==C.BLANK: m[i]=blank

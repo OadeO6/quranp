@@ -1,7 +1,7 @@
 """CTC helpers: vocab, greedy decode with frame times, forced alignment (Viterbi)."""
+from quran_engine.places import DATA
 import json,numpy as np
-_ENGINE_ROOT=__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))          # where THIS copy of the engine is (never a fixed path: a copy on another machine / folder must not import the original)
-MP=_ENGINE_ROOT+'/data/models/w2v-quran-large'
+MP=DATA+'/models/w2v-quran-large'
 VOCAB=json.load(open(MP+'/vocab.json')); INV={v:k for k,v in VOCAB.items()}
 BLANK=0; WORD_SEP=VOCAB['|']
 FRAME=0.02

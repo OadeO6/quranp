@@ -8,8 +8,8 @@ A real missing edge word costs ~0 per added letter (dll >= DLL) and RAISES the r
 (zb >= ZB_MIN: no extension of doubtful chains), the added word is not already decoded next to the chain (no duplicates), the alignment gives every added letter >= MIN_LETTER s of voiced sound, and it
 does not abut the window limit (a word squeezed against the neighbour is the gap-filler's business, not an edge word)."""
 import os,numpy as np
-import probe as PB,ctcll as CL
-from qtext import WORDS
+from quran_engine.core import probe as PB,ctcll as CL
+from quran_engine.core.qtext import WORDS
 ON=os.environ.get('QURAN_EDGE','1')=='1'
 FR=0.02
 P=dict(back=2.5,fwd=2.5,chain_gap=1.5,base_words=5,max_head=3,max_tail=4,zb_min=6.0,min_letter=0.07,voiced_frac=0.7,margin=0.04,dup_span=3.0,min_base_letters=6,pad_voice=0.15,
@@ -73,7 +73,7 @@ def verse_boundary(add,side):
     g=add[-1]; return g+1>=len(WORDS) or (WORDS[g+1][0],WORDS[g+1][1])!=(WORDS[g][0],WORDS[g][1])
 def whisper_ratio(utext,chain_edge_words,add,side):
     """how much of the added words' letters Whisper's text of the voiced stretch contains BEYOND the chain words next to the edge (the measure of pass R); None when Whisper's text cannot be located on the chain"""
-    import difflib,fuzzy as FZ
+    import difflib; from quran_engine.core import fuzzy as FZ
     q=[int(t) for t in FZ.letters_of_text(utext.split())]
     if len(q)<6: return None
     cl=[int(t) for w in chain_edge_words for t in PB.word_letters(w['g'])]; wl=[int(t) for g in add for t in PB.word_letters(g)]

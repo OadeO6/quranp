@@ -1,12 +1,10 @@
 """v2 JSON builder: caption timing from the voice-flow layer (pause/sound-end based), repeat flags from real back-jumps.
 (derived from qjson.py; schema unchanged: quran-translation-timeline/1)"""
 import sys,os,re,json,numpy as np
-_ENGINE_ROOT=__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))          # where THIS copy of the engine is (never a fixed path: a copy on another machine / folder must not import the original)
-sys.path.insert(0,_ENGINE_ROOT+'/tools')
-from qtext import WORDS,Q,FORMULA_TEXT,VERSE_START
-import sahih_split2 as SS,translation as TRN,twins as TW
-import boundary_data as BD
-import tail as TL
+from quran_engine.core.qtext import WORDS,Q,FORMULA_TEXT,VERSE_START
+from quran_engine.core import sahih_split2 as SS,translation as TRN,twins as TW
+from quran_engine.core import boundary_data as BD
+from quran_engine.core import tail as TL
 def _stext(nm,tid=None): tr=TRN.get(tid); return tr.basmala if nm=='basmala' else tr.istiadha
 HOLD_MAX=0.6; HOLD_FRAC=0.5
 END_PAUSE_MIN=0.12      # a dip must last this long to count as the end of the sound (caption end)
@@ -85,7 +83,7 @@ def fill_translations(segs,tids,sentences=False):
     if EN_BLOCKS:
         for t_ in tids: assign_english_blocks(segs,t_)
     if sentences:                               # the piece stays as the fallback of the reading-speed rule (sentences.fit_all, run once the caption times are known)
-        import sentences as SN
+        from quran_engine.core import sentences as SN
         for sg in segs:
             sg['piece']=dict(sg['tr'])
             if sg['type']=='verse':
@@ -214,7 +212,7 @@ def _caption_evidence(an,out,segs):
     inferred = share of words that the structure put there; iso = seconds to the nearest other caption; rate = letters per second; alike = other places of the text with the same letters"""
     lp=an.get('lpc')
     if lp is None: return []
-    import probe as PB,narrative as NA
+    from quran_engine.core import probe as PB,narrative as NA
     lp=np.asarray(lp,dtype=np.float32); L,idx,_,_=NA._tables(); rows=[]
     for n,(d,sg) in enumerate(zip(out,segs)):
         if d.get('type')!='verse': continue
@@ -236,7 +234,7 @@ def _confidence(an,out,segs):
     """`confidence: "low"` + `doubt` [codes] on the verse captions whose own evidence is weak (Round 28): weak_sound, short_lookalike, too_fast (CONF_RULE).  The consumer may hide or mark them.  Absent = no doubt.
     A letter opener ('Ya Sin', 'Alif Lam Mim') is pronounced as letter NAMES, so its written letters are not what the sound spells: it is never weak_sound / too_fast (pass C verifies the openers).  Returns the evidence rows"""
     rows=_caption_evidence(an,out,segs)
-    import repair as RP
+    from quran_engine.core import repair as RP
     for r in rows:
         sg=segs[r['i']]; opener=any(w['g'] in RP.LETTER_WORDS for w in sg['ws']); why=[]
         if r['z']<CONF_RULE['z'] and not opener: why.append('weak_sound')
@@ -247,7 +245,7 @@ def _confidence(an,out,segs):
 REVIEW_CODES=frozenset({'no_recitation_found','mostly_unexplained','sound_not_captioned','words_missing','verse_open_start','verse_open_end','words_inferred','audio_shorter_than_declared','third_ear_skipped_low_memory'})          # the warnings that say a caption may be missing or wrong (informational ones - quoted_in_speech, stereo_out_of_phase, no_sound, words_skipped - do not ask for a review)
 def _audit_quotations(an,out):
     """QURAN QUOTED INSIDE SPEECH (tools/quotes.py has the definition): the verse captions of a quotation block get `quoted: true`, and one summary warning `quoted_in_speech` lists the blocks.  Nothing is added, removed or moved"""
-    import quotes as QU
+    from quran_engine.core import quotes as QU
     vf=an.get('vf')
     if vf is None: return []
     verse=sorted([d for d in out if d.get('type')=='verse' and d.get('words')],key=lambda d:d['words'][0][0])
@@ -301,7 +299,7 @@ def _audit_continuity(an,out):
     # reciter began (stopped) there: the consumer is told, with the words that are missing and the seconds of unexplained voiced sound next to the edge (>= 0.25 s per missing word: probably recited)
     if vf is not None:
         units=vf.units(0.25); allspans=[(d['start'],d['end']) for d in out if d.get('words')]
-        import slots as SL
+        from quran_engine.core import slots as SL
         def free_sound(a,b): return sum(y-x for x,y in SL.islands(units,allspans,a,b,pad=0.0,min_len=0.0))          # the voiced sound of [a,b] that no caption covers
         gsets=[set(range(span(d_)[0],span(d_)[1]+1)) for d_ in vs]          # the words each caption shows
         def captioned_near(miss,t,i=None):          # a reciter who steps back inside a long verse leaves a caption that opens (or closes) inside it: the other words are on screen around that time, nothing is missing
@@ -400,7 +398,7 @@ def build(k,an,ranges,duration=None,video_name=None,translations=None,sentences=
     for n in range(1,len(segs)):          # no overlap
         if segs[n]['start']<segs[n-1]['end']: segs[n-1]['end']=max(segs[n-1]['start']+0.1,segs[n]['start'])
     if sentences:
-        import sentences as SN; SN.fit_all(segs,tids)          # a sentence that would be read too fast is split into its clauses (or shows the piece)
+        from quran_engine.core import sentences as SN; SN.fit_all(segs,tids)          # a sentence that would be read too fast is split into its clauses (or shows the piece)
     out=[]; surah_secs={}; tot=0.0; covered_ranges=[]
     for n,sg in enumerate(segs,1):
         d=dict(id=n,type=sg['type'])

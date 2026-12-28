@@ -4,10 +4,9 @@ A decoder (transcribe) is unreliable on 0.3-2 s fragments (it garbles, or hears 
 (random Quran word strings of the same length) as the yardstick - the same relative-evidence principle as the CTC z-scores, from an INDEPENDENT model.
  score(audio, texts) -> [(sum_logp, n_tokens), ...]       rel(audio, text, nulls) -> (z, delta_to_null_mean, logp)"""
 import os,sys,numpy as np
-ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0,ROOT+'/tools')
 _TK=[None]
 def _model():
-    import analyze_video as AV
+    from quran_engine.core import analyze_video as AV
     return AV.whisper_model()
 def _tokenizer(m):
     if _TK[0] is None:
@@ -36,7 +35,7 @@ def score(audio,texts,m=None,ctx=''):
     return out
 def random_nulls(nwords,n=24,seed=7):
     """n random strings of nwords consecutive Quran words (Imlaei text) from random places: the null hypotheses"""
-    import qtext
+    from quran_engine.core import qtext
     rng=np.random.RandomState(seed); allw=[w['im'] for su in qtext.Q.values() for v in su['verses'] for w in v['words']]; out=[]
     for _ in range(n):
         i=rng.randint(0,len(allw)-nwords); out.append(' '.join(allw[i:i+nwords]))
@@ -44,7 +43,7 @@ def random_nulls(nwords,n=24,seed=7):
 _BYLEN={}
 def length_matched_nulls(nletters,n=40,seed=7,exclude=None):
     """n random single Quran words with the SAME letter count as the candidate (the scorer prefers short common words, so a fair null must match the length: the same rule as the decoys of tools/edge_calib.py)"""
-    import qtext,probe as PB
+    from quran_engine.core import qtext,probe as PB
     if not _BYLEN:
         for g in range(len(qtext.WORDS)):
             if qtext.WORDS[g][0]>0: _BYLEN.setdefault(len(PB.word_letters(g)),[]).append(g)

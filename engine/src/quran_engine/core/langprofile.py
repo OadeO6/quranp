@@ -13,8 +13,8 @@ Two kinds of profile:
   LearnedProfile   for any other language (or QURAN_PROFILE=learned): the sets are LEARNED from the translator's own text - a word that is almost never followed by the translator's punctuation (the, of, and /
                    yang, dan, di) is a poor place to end a caption; a word that often follows punctuation starts a clause - and saved to data/profiles/<id>.json, where they can be read and corrected by hand
                    (a file with "locked": true is never rewritten).  Nothing in it is specific to a language, so adding a language needs its verse file and (optionally) its glosses, no code."""
+from quran_engine.places import DATA
 import os,re,json,hashlib,functools,collections
-ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CLAUSE=re.compile(r"[,;:.\-—–!?\"”»।॥۔،؛؟]$")          # a token that ends with one of these ends a clause in the translator's own punctuation (a lone closing bracket does NOT: brackets mark insertions)
 LEARN_VERSION=3                                          # bump when the way the sets are learned changes: older data/profiles/<id>.json are relearned
 LEARN=dict(min_doc=0.015,end_dang=0.03,end_soft=0.12,start_conj=0.20,end_conj=0.10)       # thresholds of the learned sets (documented in docs/ISSUES.md Round 10)
@@ -32,7 +32,7 @@ class _WordFinder:
 _WORD=_WordFinder()
 def entropy_table(tr):
     """{lexicon token: entropy of its alignment over the Arabic words} from the source's EM lexicon (sahih_split2._lex): high = function word (spread over many Arabic words), low = content word"""
-    import math,sahih_split2 as SS
+    import math; from quran_engine.core import sahih_split2 as SS
     TT_,_=SS._lex(tr); s={}; sl={}
     for a,d in TT_.items():
         for e,p in d.items():
@@ -53,7 +53,7 @@ class EnglishProfile(Profile):
     """the profile the engine was calibrated with: sahih_split's stemmer / synonyms / FUNC and sahih_split2's cue lists, UNCHANGED (bit-identical default output)"""
     lang='en'; name='english'
     def __init__(self):
-        import sahih_split as EN
+        from quran_engine.core import sahih_split as EN
         self._EN=EN
         self.dang=frozenset('the a an of to in on at by for with from and but or so then that which who whom if as than not no is are was were be been being will shall would should can could may might do does did this these those his her their our your my its whose what whatever whoever when while because'.split())
         self.conj=frozenset('and but so then or for that which who whom when while because if as nor until unless although thus whoever whatever whether yet'.split())
@@ -62,7 +62,7 @@ class EnglishProfile(Profile):
     def norm(self,t): return self._EN.norm(t)
     def is_func(self,t): return self._EN.is_func(t)
     def glosses(self,s,a,n):
-        from qtext import Q
+        from quran_engine.core.qtext import Q
         ws=Q[str(s)]['verses'][a-1]['words']
         return [[self._EN.norm(x) for x in re.findall(r"[A-Za-z']+",(w.get('g') or ''))] for w in ws]
 class LearnedProfile(Profile):
@@ -142,7 +142,7 @@ class LearnedProfile(Profile):
         conj=sorted(c for c in freq if na[c]/n[c]>=P['start_conj'] and ne[c]/n[c]<P['end_conj'])
         return dict(dang=dang,soft=soft,conj=conj,params=dict(P))
     def _load(self,tr):
-        path=f"{ROOT}/data/profiles/{tr.id}.json"; texts=self._texts(tr); h=hashlib.sha1('\n'.join(texts).encode()).hexdigest()[:16]
+        path=f"{DATA}/profiles/{tr.id}.json"; texts=self._texts(tr); h=hashlib.sha1('\n'.join(texts).encode()).hexdigest()[:16]
         if os.path.exists(path):
             d=json.load(open(path))
             if d.get('locked') or (d.get('text_hash')==h and d.get('version')==LEARN_VERSION): return d
@@ -150,10 +150,10 @@ class LearnedProfile(Profile):
         os.makedirs(os.path.dirname(path),exist_ok=True); json.dump(d,open(path,'w'),ensure_ascii=False,indent=1); return d
     def glosses(self,s,a,n):
         if self.lang=='en':                              # English: the corpus glosses carried by the verse data (same source as EnglishProfile, tokenised with this profile)
-            from qtext import Q
+            from quran_engine.core.qtext import Q
             return [[self.norm(x) for x in _WORD.findall(w.get('g') or '')] for w in Q[str(s)]['verses'][a-1]['words']]
         if self._gl is None:
-            p=f"{ROOT}/data/glosses/{self.lang}.json"; self._gl=json.load(open(p)) if os.path.exists(p) else {}
+            p=f"{DATA}/glosses/{self.lang}.json"; self._gl=json.load(open(p)) if os.path.exists(p) else {}
             if not self._gl and not getattr(LearnedProfile,'_warned',set()).__contains__(self.lang):
                 LearnedProfile._warned=getattr(LearnedProfile,'_warned',set())|{self.lang}
                 import sys; print(f"langprofile: no word-by-word glosses for '{self.lang}' (data/glosses/{self.lang}.json, tools/fetch_glosses.py): the lexicon is learned from the verse text alone",file=sys.stderr)
@@ -179,19 +179,19 @@ class EnglishPlusProfile(EnglishProfile):
         if len(t)>4 and t.endswith('ies'): t=t[:-3]+'y'            # skies -> sky, enemies -> enemy (the stemmer alone gave 'ski' and the gloss 'sky' never matched)
         return self._EN.norm(t)
     def glosses(self,s,a,n):
-        from qtext import Q
+        from quran_engine.core.qtext import Q
         return [[self.norm(x) for x in re.findall(r"[A-Za-z']+",(w.get('g') or ''))] for w in Q[str(s)]['verses'][a-1]['words']]
 @functools.lru_cache(maxsize=None)
 def for_translation(tr):
     """the default source: EnglishProfile (calibrated, bit-identical); any other English source: EnglishPlusProfile; any other language: LearnedProfile.  env QURAN_PROFILE=english|learned forces one for every source (used to validate the mechanism)"""
-    from translation import DEFAULT
+    from quran_engine.core.translation import DEFAULT
     mode=os.environ.get('QURAN_PROFILE','')
     base=for_translation_base(tr)
     if tr.id==DEFAULT: return base
-    import chunks as CHK
+    from quran_engine.core import chunks as CHK
     return ParseTyped(base,tr.id) if CHK.available(tr.id) else base          # a source whose phrase structure is known: which tokens cannot end / start a caption comes from the parse
 def for_translation_base(tr):
-    from translation import DEFAULT
+    from quran_engine.core.translation import DEFAULT
     mode=os.environ.get('QURAN_PROFILE','')
     if tr.language=='en' and mode not in ('learned',):
         if mode=='english' or tr.id==DEFAULT: return EnglishProfile()           # the default source keeps the profile the engine was calibrated with (bit-identical output)
@@ -204,8 +204,8 @@ class ParseTyped:
     def __getattr__(self,k): return getattr(self._b,k)
     @property
     def dang(self):
-        import chunks as CHK; return CHK.typology(self._tid)[0]
+        from quran_engine.core import chunks as CHK; return CHK.typology(self._tid)[0]
     edge_dang=dang
     @property
     def orphan(self):
-        import chunks as CHK; return CHK.typology(self._tid)[1]
+        from quran_engine.core import chunks as CHK; return CHK.typology(self._tid)[1]

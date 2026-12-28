@@ -11,10 +11,9 @@ Nothing here is specific to a language: the pivot lexicon is learned from the tw
 translations is read; the channel is internal alignment evidence and never shown.
   data/pivot/<target>__<pivot>.npz   t(pivot token | target token) as a sparse-free dense array + vocabularies (built on first use, ~1 min)
 env: QURAN_PIVOT=0/1 (default 1), QURAN_PIVOTS='id,id' (default: the default source), QURAN_PIVOT_W (weight), QURAN_PIVOT_RATE (positional prior of the monolingual EM)"""
+from quran_engine.places import DATA
 import os,sys,math,functools,collections
 import numpy as np
-ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 ON=os.environ.get('QURAN_PIVOT','0')=='1'
 W=float(os.environ.get('QURAN_PIVOT_W','1.0'))            # weight of the pivot affinity for CONTENT tokens
 WF=float(os.environ.get('QURAN_PIVOT_WF',os.environ.get('QURAN_PIVOT_W','1.0')))   # ... for FUNCTION tokens (the direct lexicon is least reliable there)
@@ -22,19 +21,19 @@ DF=float(os.environ.get('QURAN_PIVOT_DF','1.0'))          # factor on the DIRECT
 RATE=float(os.environ.get('QURAN_PIVOT_RATE','4.0'))
 CLIP=(-1.5,3.0)
 def pivots_for(tid):
-    import translation as TRN
+    from quran_engine.core import translation as TRN
     spec=os.environ.get('QURAN_PIVOTS',TRN.DEFAULT)
     return [p for p in (x.strip() for x in spec.split(',')) if p and p!=tid]
 def _tokens(tr,s,a):
-    from sahih_split import etoks
+    from quran_engine.core.sahih_split import etoks
     PF=tr.profile; return [PF.norm(PF.core(t)) or '<p>' for t in etoks(tr.text(s,a))]
-def path(tid,pid): return f'{ROOT}/data/pivot/{tid}__{pid}.npz'
+def path(tid,pid): return f'{DATA}/pivot/{tid}__{pid}.npz'
 def _prior(m,n,rate):
     """(m x n) positional prior between target token j and pivot token k: exp(-rate*|relative position difference|)"""
     return np.exp(-rate*np.abs((np.arange(m)[:,None]+0.5)/m-(np.arange(n)[None,:]+0.5)/n))
 def build(tid,pid,rate=None,iters=6):
     """IBM-1 with a NULL source and a positional prior: P(pivot token | target token), from all verse pairs.  The identity of two tokens is a hint (shared names, numbers, English-English), not a rule."""
-    import translation as TRN
+    from quran_engine.core import translation as TRN
     rate=RATE if rate is None else rate; tr=TRN.get(tid); pv=TRN.get(pid); keys=tr.verse_keys()
     FT=[_tokens(tr,s,a) for s,a in keys]; FP=[_tokens(pv,s,a) for s,a in keys]
     vt={'<null>':0}; vp={}
@@ -69,7 +68,7 @@ def _lex(tid,pid):
     return z['t'].astype(np.float32),{x:i for i,x in enumerate(z['vt'])},{x:i for i,x in enumerate(z['vp'])},float(z['rate'])
 def _pivot_spans(s,a,pid):
     """(tokens of the pivot, [start,end) token span of each Arabic word) from the pivot's own DIRECT alignment (the pivot channel is never used to align the pivot itself)"""
-    import sahih_split2 as SS,translation as TRN
+    from quran_engine.core import sahih_split2 as SS,translation as TRN
     if pid==TRN.DEFAULT: E,ends=SS.align_verse(s,a)
     else:
         E,En,Ef,aff,n,M=SS._affinity(s,a,pid,False); E,ends=SS._align_dp(E,Ef,aff,n,M)
@@ -88,13 +87,13 @@ def affinity_raw(s,a,tid,n):
 def affinity_group(verses,tid):
     """the same for a VERSE BRIDGE (tools/bridges.py): the text of a source that renders the consecutive verses `verses` as one sentence is read against the pivot's tokens of ALL those verses and the concatenated Arabic words of them
     ((M x total words), the pivot's own alignment of each verse gives the word spans); for one verse it is the plain per-verse affinity"""
-    import translation as TRN
+    from quran_engine.core import translation as TRN
     if tid in (None,TRN.DEFAULT): return None                                                   # the default source is the pivot itself: its output never changes
-    from qtext import Q
+    from quran_engine.core.qtext import Q
     s,a=verses[0]; tr=TRN.get(tid); toks=_tokens(tr,s,a); M=len(toks); n=sum(len(Q[str(x)]['verses'][y-1]['words']) for x,y in verses); out=np.zeros((M,n),dtype=np.float64); got=False
     for pid in pivots_for(tid):
         t,vt,vp,rate=_lex(tid,pid); pv=TRN.get(pid); P=[]; spans=[]; inbr=[]
-        from sahih_split import etoks
+        from quran_engine.core.sahih_split import etoks
         for (vs,va) in verses:
             Pi=_tokens(pv,vs,va); off=len(P); P+=Pi; spans+=[(lo+off,hi+off) for lo,hi in _pivot_spans(vs,va,pid)]
             depth=0                           # the translator's INSERTIONS ('[its being but]', '[i.e., ...]') translate no Arabic word: they are never an alignment target (found by Yusuf Ali 20:131: his 'but' matched Sahih's bracketed 'but' and kept it in the wrong caption)

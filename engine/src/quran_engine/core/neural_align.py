@@ -5,14 +5,14 @@ words of two published texts; it is run OFFLINE (here) and what the engine reads
   build:   python tools/neural_align.py build <id> [--model xlm-roberta-base] [--layer 8] [--limit N] [--out PATH]      cosine matrices for all 6 236 verses  (~ minutes on 4 cores)
   use:     tools/sahih_split2.py `_affinity` adds   NEURAL_W * log((p + 0.02) / (0.02 + 1/n))   with p = sqrt(softmax_over_words * softmax_over_tokens)(cos / TAU), clipped like the pivot channel
 env: QURAN_NEURAL=0/1/all (default 1: sources without word glosses, when the file exists), QURAN_NEURAL_W, QURAN_NEURAL_TAU"""
+from quran_engine.places import DATA
 import os,sys,json,unicodedata,functools,math
 import numpy as np
-ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 MODEL=os.environ.get('QURAN_NEURAL_MODEL','xlm-roberta-base'); LAYER=int(os.environ.get('QURAN_NEURAL_LAYER','8'))
 ONLY=os.environ.get('QURAN_NEURAL_ONLY')=='1'          # ONLY: the experiment that replaces the lexicon by this channel (how good is it alone?)
 W=float(os.environ.get('QURAN_NEURAL_W','1.0')); TAU=float(os.environ.get('QURAN_NEURAL_TAU','0.07')); CLIP=(-1.5,3.0)
 def path(tid,model=None,layer=None):
-    m=(model or MODEL).split('/')[-1]; return f'{ROOT}/data/align/{tid}__{m}_L{layer if layer is not None else LAYER}.npz'
+    m=(model or MODEL).split('/')[-1]; return f'{DATA}/align/{tid}__{m}_L{layer if layer is not None else LAYER}.npz'
 def arabic_plain(u):
     """the letters of a Quran word without the vowel and recitation marks (the encoders know ordinary Arabic spelling): wasla alef -> alef, marks and tatweel dropped"""
     u=u.replace('ٱ','ا').replace('ـ','')
@@ -65,9 +65,9 @@ def embed(batch_words,name=None,layer=None,layers=None):
 def _unit(v): return v/np.maximum(np.linalg.norm(v,axis=1,keepdims=True),1e-9)
 def build(tid,model=None,layer=None,limit=None,out=None,batch=24,layers=None):
     """cosine matrices (tokens x Arabic words) of every verse of a source -> npz  {'s:a': float16 array}; layers=[..] writes one file per layer from the same forward passes"""
-    import translation as TRN,time
-    from qtext import Q
-    from sahih_split import etoks
+    import time; from quran_engine.core import translation as TRN
+    from quran_engine.core.qtext import Q
+    from quran_engine.core.sahih_split import etoks
     model=model or MODEL; want=list(layers) if layers else [LAYER if layer is None else layer]; tr=TRN.get(tid); keys=tr.verse_keys()[:limit]; res={ly:{} for ly in want}; t0=time.time()
     keys=sorted(keys,key=lambda k:len(tr.text(*k).split())+len(Q[str(k[0])]['verses'][k[1]-1]['words']))          # similar lengths in one batch: no padding to the longest verse
     for b in range(0,len(keys),batch):
@@ -90,22 +90,22 @@ def _load(tid):
 @functools.lru_cache(maxsize=None)
 def has_glosses(tid):
     """is the lexicon of this source supervised by word-by-word glosses (English corpus glosses, data/glosses/<lang>.json)? checked on two long verses"""
-    import translation as TRN
-    from qtext import Q
+    from quran_engine.core import translation as TRN
+    from quran_engine.core.qtext import Q
     PF=TRN.get(tid).profile
     return any(any(x for x in (PF.glosses(s,a,len(Q[str(s)]['verses'][a-1]['words'])) or [])) for s,a in ((2,255),(18,1)))
 def valid(tid):
     """the neural file of this source exists and holds, for EVERY verse, a matrix of the shape (tokens, Arabic words) of the current text"""
-    from qtext import Q
-    from sahih_split import etoks
-    import translation as TRN
+    from quran_engine.core.qtext import Q
+    from quran_engine.core.sahih_split import etoks
+    from quran_engine.core import translation as TRN
     if not os.path.exists(path(tid)): return False
     z=np.load(path(tid)); tr=TRN.get(tid)
     return all(f'{s}:{a}' in z.files and z[f'{s}:{a}'].shape==(len(etoks(tr.text(s,a))),len(Q[str(s)]['verses'][a-1]['words'])) for s,a in tr.verse_keys())
 def available(tid):
     """the channel is read for the sources whose lexicon has NO word-gloss supervision (it learns from the verse text alone: there a second reading adds evidence; with glosses it did not help against the editors' gold).  Never for the
     default source (its alignment defines the break model's features and the pivot spans: it never changes).  Experiments: QURAN_NEURAL=all reads it for every non-default source, QURAN_NEURAL_DEFAULT=1 also for the default one, QURAN_NEURAL=0 never."""
-    import translation as TRN
+    from quran_engine.core import translation as TRN
     t=tid or TRN.DEFAULT; mode=os.environ.get('QURAN_NEURAL','1')
     if mode=='0' or not os.path.exists(path(t)): return False
     if t==TRN.DEFAULT: return os.environ.get('QURAN_NEURAL_DEFAULT')=='1'
@@ -127,14 +127,8 @@ def affinity(s,a,tid,M,n):
 def group_affinity(verses,tokens,model=None,layer=None):
     """OFFLINE (needs the model): the neural affinity (M x total words) of the `tokens` of ONE sentence that a source gives for several consecutive verses (a verse bridge, tools/bridges.py) against the concatenated Arabic words of the verses;
     the softmax of `transform` runs over the words of ALL the verses, which is what decides the verse boundary"""
-    from qtext import Q
+    from quran_engine.core.qtext import Q
     ar=[[arabic_plain(w['u']) or 'ا' for w in Q[str(s)]['verses'][a-1]['words']] for s,a in verses]
     ea=embed(ar,model,layer); et=embed([list(tokens)],model,layer)[0]
     sim=np.concatenate([_unit(et)@_unit(x).T for x in ea],axis=1)
     return transform(sim)
-if __name__=='__main__':
-    a=sys.argv[1:]
-    if a and a[0]=='build':
-        def opt(k,dflt=None): return a[a.index(k)+1] if k in a else dflt
-        build(a[1],opt('--model'),int(opt('--layer',LAYER)),int(opt('--limit')) if opt('--limit') else None,opt('--out'),layers=[int(x) for x in opt('--layers').split(',')] if opt('--layers') else None)
-    else: print(__doc__)

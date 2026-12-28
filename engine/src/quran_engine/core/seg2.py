@@ -1,10 +1,8 @@
 """v2 segmentation: voice-flow features + silence-based hard breaks.
 features2 = v1 features (bfeat) + descriptors from the voice-flow layer (pause length/depth, hold after the last letter, cadence)."""
 import sys,os,glob,pickle,numpy as np
-_ENGINE_ROOT=__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))          # where THIS copy of the engine is (never a fixed path: a copy on another machine / folder must not import the original)
-sys.path.insert(0,_ENGINE_ROOT+'/tools')
-import bfeat as BF,boundary_data as BD,phrases as PH
-from qtext import WORDS
+from quran_engine.core import bfeat as BF,boundary_data as BD,phrases as PH
+from quran_engine.core.qtext import WORDS
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.model_selection import LeaveOneGroupOut
 EXTRA=['pz_dur','pz_depth','pz_total','hold','unit_end','lvl_drop','pitch_cad','long_word','rep_edge']
@@ -57,7 +55,7 @@ def reattack_soft(an,a,b,G=REATTACK):
     gap=b['start']-a['end']
     if gap<G['gap']: return None
     if WORDS[a['g']][0]<=0 or WORDS[b['g']][0]<=0: return None          # formula words (isti'adha / basmala) are not Quran words: no letters to probe
-    import probe as PB,hf_features as HF,dip_features as DF
+    from quran_engine.core import probe as PB,hf_features as HF,dip_features as DF
     if len(PB.word_letters(a['g']))<=G['particle']: return None
     k=an['k']; wav=an.get('wav') or f"{DF.R}/data/audio/{k}.wav"
     if (k,wav) not in _HF: _HF[(k,wav)]=HF.hf_level(k,wav)
@@ -109,7 +107,7 @@ def hard_breaks(an,seq,hard_pause=HARD_PAUSE,strong=STRONG_PAUSE,p=None):
 def english_bad_phrase(seq):
     """returns bad(i,j): True when the phrase seq[i:j] has, in one of its verse parts, ONLY words without English of their own (qjson2 then falls back to a neighbour's English: found 'Extensive wisdom -' shown twice,
     '...whatever your souls desire' followed by 'your souls desire').  A phrase that contains at least one word WITH English per verse part is fine whatever lies next to it (the editors split there too)."""
-    import sahih_split2 as SS
+    from quran_engine.core import sahih_split2 as SS
     emp=[]
     for w in seq:
         a=WORDS[w['g']]; emp.append(a[0]>0 and a[2] in SS.empty_pieces(a[0],a[1]))
@@ -137,7 +135,7 @@ def waqf_prior(an,seq,p,W=None):
     STRICT (opt-in, for a user who wants the captions to follow the waqf): a caption boundary at EVERY word that carries a stop sign (WAQF_STOP), none at a word with a continue sign (WAQF_CONT) or no sign,
            EXCEPT where the reciter makes a clear pause (>= `respect` s = HARD_PAUSE: those are hard breaks before this and stay) and where the caption would get too long (the DP's length limits still split it, at the
            place the break model likes best).  The sound still decides timing; only the choice of boundaries follows the signs."""
-    W=W or WAQF_PRIOR; mode=waqf_mode(); import boundary_data as BD
+    W=W or WAQF_PRIOR; mode=waqf_mode(); from quran_engine.core import boundary_data as BD
     p=np.clip(np.asarray(p,float),1e-3,1-1e-3).copy(); vf=an.get('vf'); lg=np.log(p/(1-p))
     for i in range(len(seq)-1):
         a,b=seq[i],seq[i+1]
@@ -162,7 +160,7 @@ def tight_prior(an,seq,p,G=None):
     Quran, no list) a caption boundary needs the break model to be CONFIDENT (p >= p_min) or a real silence (>= pause s).  Otherwise the model's p is not used there: the boundary the DP was going to place at a LOW p to
     shorten a long phrase goes to the nearest gap that is not tightly bound.  2:254 'ya'tiya | yawmun' (p = 0.17, no pause).  Measured on the editors' extracts: they break at 12 of 524 tight gaps, 9 of them at p >= 0.72;
     we broke at 5 tight gaps they did not, 4 of them at p <= 0.20."""
-    G=G or TIGHT; import morph; tp=morph.tight_pairs(); p=np.array(p,float).copy(); vf=an.get('vf')
+    G=G or TIGHT; from quran_engine.core import morph; tp=morph.tight_pairs(); p=np.array(p,float).copy(); vf=an.get('vf')
     for j in range(len(seq)-1):
         a,b=WORDS[seq[j]['g']],WORDS[seq[j+1]['g']]
         if a[0]<=0 or a[:2]!=b[:2] or b[2]!=a[2]+1: continue

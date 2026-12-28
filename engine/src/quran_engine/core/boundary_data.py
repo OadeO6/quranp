@@ -1,9 +1,7 @@
+from quran_engine.places import DATA
 import sys,os,json,glob,pickle,numpy as np,re
-_ENGINE_ROOT=__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))          # where THIS copy of the engine is (never a fixed path: a copy on another machine / folder must not import the original)
-sys.path.insert(0,_ENGINE_ROOT+'/tools')
-import analyze_video as AV
-from qtext import WORDS,VERSE_START,Q
-ROOT=_ENGINE_ROOT
+from quran_engine.core import analyze_video as AV
+from quran_engine.core.qtext import WORDS,VERSE_START,Q
 WAQF=set('ۖۗۚۛۘۙۜ')
 def word_waqf(g):
     s,a,i=WORDS[g]
@@ -17,11 +15,11 @@ def seq_of(an):
     for si,sp in enumerate(an['spans']):
         for w in sp['words']: seq.append(dict(w,span=si))
     seq.sort(key=lambda w:w['start'])
-    import twins; twins.relabel(seq)          # a verse that occurs twice in the Qur'an is labelled by its neighbours (tools/twins.py)
+    from quran_engine.core import twins; twins.relabel(seq)          # a verse that occurs twice in the Qur'an is labelled by its neighbours (tools/twins.py)
     return seq
 def ref_boundaries(k,seq):
     """label[p]=1 if a reference phrase break lies after seq position p"""
-    d=json.load(open(f'{ROOT}/data/stage1/{k}.json')); segs=[s for s in d['segments'] if s.get('surah') is not None]
+    d=json.load(open(f'{DATA}/stage1/{k}.json')); segs=[s for s in d['segments'] if s.get('surah') is not None]
     pos_by_g={}
     for p,w in enumerate(seq): pos_by_g.setdefault(w['g'],[]).append(p)
     lab=np.zeros(len(seq),int); ptr=-1; ranges=[]
@@ -63,13 +61,3 @@ def build(keys):
                 waqf=word_waqf(a['g']),verse_end=int(WORDS[a['g']][1]!=WORDS[b['g']][1] or WORDS[a['g']][0]!=WORDS[b['g']][0]),
                 wordpos=WORDS[a['g']][2],wdur=a['end']-a['start'],span_change=int(a['span']!=b['span'])))
     return rows
-if __name__=="__main__":
-    keys=[os.path.basename(f)[:-4] for f in sorted(glob.glob(f'{ROOT}/work/analysis/*.pkl')) if os.path.exists(f'{ROOT}/data/stage1/{os.path.basename(f)[:-4]}.json')]
-    rows=build(keys)
-    import collections
-    print(len(rows),"gaps;",sum(r['label'] for r in rows),"boundaries")
-    L=[r for r in rows if r['label']==1]; N=[r for r in rows if r['label']==0]
-    for name,f in [('gap',lambda r:r['gap']),('gap_norm',lambda r:r['gap_norm']),('sil_frac',lambda r:r['sil_frac'])]:
-        print(name,"boundary pctl 10/50/90:",np.percentile([f(r) for r in L],[10,50,90]).round(2),"non-boundary:",np.percentile([f(r) for r in N],[10,50,90]).round(2))
-    print("verse_end among boundaries:",np.mean([r['verse_end'] for r in L]).round(2),"among non:",np.mean([r['verse_end'] for r in N]).round(3))
-    print("waqf among boundaries:",collections.Counter(r['waqf'] for r in L).most_common(),"| non:",collections.Counter(r['waqf'] for r in N).most_common(8))

@@ -1,13 +1,11 @@
 """Quran-constrained CTC Viterbi on a sub-graph of candidate verses (+garbage state, jumps to any word start in the set)."""
 import sys,time,numpy as np
-_ENGINE_ROOT=__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))          # where THIS copy of the engine is (never a fixed path: a copy on another machine / folder must not import the original)
-sys.path.insert(0,_ENGINE_ROOT+'/tools')
-import ctcdec as C
-import qdecode as QD
-from qtext import WORDS,VERSE_START,Q
+from quran_engine.core import ctcdec as C
+from quran_engine.core import qdecode as QD
+from quran_engine.core.qtext import WORDS,VERSE_START,Q
 SEP=C.WORD_SEP
 NEG=np.float32(-1e9)
-import align_spans as A
+from quran_engine.core import align_spans as A
 class Sub:
     def __init__(self,verses,formulas=True):
         verses=sorted(set(verses),key=lambda v:VERSE_START[v])
@@ -24,7 +22,7 @@ class Sub:
                 if VERSE_START[nxt]!=g0+n: noadv[-1]=True
             else: noadv[-1]=True
         if formulas:
-            import retrieve as _R
+            from quran_engine.core import retrieve as _R
             for name,(g0,n) in _R.FORM_IDS.items():
                 for g in range(g0,g0+n):
                     wst.append(len(toks))

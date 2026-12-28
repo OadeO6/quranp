@@ -1,10 +1,9 @@
+from quran_engine.places import DATA
 import sys,json,numpy as np
-_ENGINE_ROOT=__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))          # where THIS copy of the engine is (never a fixed path: a copy on another machine / folder must not import the original)
-sys.path.insert(0,_ENGINE_ROOT+'/tools')
-import ctcdec as C,retrieve as R
-from qtext import WORDS,Q
-CT=json.load(open(_ENGINE_ROOT+'/data/ctc_text.json'))
-from qtext import FORMULA_TEXT
+from quran_engine.core import ctcdec as C,retrieve as R
+from quran_engine.core.qtext import WORDS,Q
+CT=json.load(open(DATA+'/ctc_text.json'))
+from quran_engine.core.qtext import FORMULA_TEXT
 def model_word(g):
     s,a,i=WORDS[g]
     if s<=0:

@@ -9,10 +9,10 @@ Files (NOT in the repository, like the other models): data/models/w2vbert-quran/
 facebook/w2v-bert-2.0; the training data listed on its card should be checked before a commercial use).  Optional: without the files available() is False and the engine behaves as before.
   available()                        files present and transformers importable
   logprobs(k,wav,t0,t1)              (n x V) log-probabilities in the engine's vocabulary on its 20 ms grid for the audio stretch t0..t1 (seconds; cut to the audio), and the stretch's start in seconds: (lp,a0).  Cached on disk by audio key."""
+from quran_engine.places import DATA,WORK
 import os,json,math
 import numpy as np
-ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DIR=ROOT+'/data/models/w2vbert-quran'; CACHE=ROOT+'/work/ear3'
+DIR=DATA+'/models/w2vbert-quran'; CACHE=WORK+'/ear3'
 SR=16000; FR=0.02; FR3=0.04; WIN_S=30.0; HOP_S=28.0; TRIM_S=1.0
 _S={}
 def available():
@@ -36,7 +36,7 @@ def _faster_positions():
     except Exception: pass          # another transformers version: its own code runs
 def _model():
     if 'm' not in _S:
-        import torch,threads as TH
+        import torch; from quran_engine.core import threads as TH
         from transformers import Wav2Vec2BertForCTC
         torch.set_num_threads(TH.default_threads()); _faster_positions()
         _S['m']=Wav2Vec2BertForCTC.from_pretrained(DIR).eval(); _S['vocab']=json.load(open(DIR+'/vocab.json'))['phonemes']
@@ -78,7 +78,7 @@ def features(x):
 _EQ={'ء':'ءأإؤئٲ','أ':'أا','إ':'إا','آ':'آا','ٱ':'ٱا','ا':'ا','ى':'ىيا','ي':'يئى','ئ':'ئيء','ؤ':'ؤوء','و':'وؤ','ه':'هة','ة':'ةهت','ت':'تة'}
 def _to_engine(lp):
     """(T, 43 phonemes) log-probs -> (2T, engine vocabulary): every engine LETTER gets the log-sum of the phoneme tokens that count as it, blank = blank + the short-vowel marks (the engine never scores marks), 40 ms frames twice onto the 20 ms grid"""
-    import torch,ctcdec as C
+    import torch; from quran_engine.core import ctcdec as C
     v=_S['vocab']; EV=C.VOCAB; out=torch.full((lp.shape[0],len(EV)),-30.0); lse=torch.logsumexp
     out[:,0]=lse(lp[:,[0]+[i for c,i in v.items() if c in 'َُِـڇؙ۪ۜ']],-1)
     extra={'و':'ۥ','ي':'ۦ','م':'۾','ن':'ں'}
@@ -129,7 +129,7 @@ def logprobs(k,wav,t0,t1):
     try:
         if os.path.exists(f): return np.load(f).astype(np.float32),a0
     except Exception: pass
-    import analyze_video as AV
+    from quran_engine.core import analyze_video as AV
     seg,sr=AV.read_window(wav,a0,a1,mono=True); assert sr==SR          # (the window, not a read of the whole recording for every window)
     if len(seg)<int(0.5*SR): return None,a0
     lp=_read(seg).astype(np.float16)

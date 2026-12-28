@@ -1,9 +1,7 @@
 """Map Arabic word ranges of a verse to the matching piece of the Sahih International verse text.
 Monotone DP alignment between per-word glosses (quran.com word-by-word) and Sahih tokens."""
 import re,sys,json,functools
-_ENGINE_ROOT=__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))          # where THIS copy of the engine is (never a fixed path: a copy on another machine / folder must not import the original)
-sys.path.insert(0,_ENGINE_ROOT+'/tools')
-from qtext import Q
+from quran_engine.core.qtext import Q
 FUNC=set("the a an and of to in on at by for with from that which who whom whose those these this it its he she they them his her their we our you your i my me us is are was were be been being will shall would should can could may might do does did not no nor but or so then than as if when while upon into over under between among after before him himself themselves indeed".split())
 SYN={ 'lord':['rabb','master','sustainer'],'allah':['god'],'believe':['faith','believer','belief','believed','believers'],
  'disbelieve':['disbeliever','kafir','unbeliever'],'paradise':['garden','gardens','jannah'],'day':['days'],'heaven':['sky','heavens'],
@@ -72,9 +70,3 @@ def english_for(s,a,w1,w2):
     start=0 if w1==1 else ends[w1-2]
     end=ends[w2-1]
     return " ".join(E[start:end])
-if __name__=="__main__":
-    s,a=int(sys.argv[1]),int(sys.argv[2]); v=Q[str(s)]['verses'][a-1]
-    print(v['sahih']); E,ends=align_verse(s,a)
-    prev=0
-    for i,w in enumerate(v['words']):
-        print(w['i'],w['u'],'|',w['g'],'->',' '.join(E[prev:ends[i]])); prev=ends[i]

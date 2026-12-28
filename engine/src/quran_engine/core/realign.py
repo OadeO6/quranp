@@ -7,8 +7,8 @@ a word at the join is left out.  The sound itself decides this, if it is asked t
 words on each side as anchors.  The answer replaces the cluster's words when it explains the sound better than the decode's own reading by ADOPT nats, keeps the anchors where they are, and removes no word that Whisper
 added or that every clip reader writes.  Nothing else changes: a clean recitation has no cluster, a repeat (a step back that is the reciter's) is a reading the monotone alignment cannot beat."""
 import numpy as np,numba
-import probe as PB
-from qtext import WORDS,VERSE_START,Q
+from quran_engine.core import probe as PB
+from quran_engine.core.qtext import WORDS,VERSE_START,Q
 NEG=-1e30; FR=0.02
 LAM=5.0          # nats per JUMP over words (the decoder's own enter_pen): a word the sound does not hold costs 25 - 45 nats in the likelihood, so skipping it pays
 ADOPT=15.0       # nats the skip-aware reading must gain over the decode's own reading of the same window

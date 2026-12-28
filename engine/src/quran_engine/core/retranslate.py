@@ -2,8 +2,7 @@
 pipeline (qjson2.fill_translations).   usage: retranslate.py <in.json | dir> <out.json | dir> --translation id[,id...]   (the first id is primary: `en`; several ids add `tr` {id: text} and `translations`)
        --sentence-captions: the whole sentence(s) of the translation under every caption (tools/sentences.py); without it, one piece per caption (also for an input built with sentences)"""
 import sys,os,json,glob,argparse
-sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
-import qjson2 as QJ, translation as TRN
+from quran_engine.core import qjson2 as QJ,translation as TRN
 def retranslate(J,translations=None,sentences=False):
     tids=TRN.ids(translations); segs=[]
     for sg in J['segments']:
@@ -12,7 +11,7 @@ def retranslate(J,translations=None,sentences=False):
         segs.append(d)
     QJ.fill_translations(segs,tids,sentences)
     if sentences:
-        import sentences as SN; SN.fit_all(segs,tids)          # the reading-speed rule needs the caption times, which this JSON has
+        from quran_engine.core import sentences as SN; SN.fit_all(segs,tids)          # the reading-speed rule needs the caption times, which this JSON has
     out=json.loads(json.dumps(J))
     for sg,d in zip(out['segments'],segs):
         sg['en']=d['en']; sg.pop('tr',None); sg.pop('hold',None)
@@ -23,12 +22,3 @@ def retranslate(J,translations=None,sentences=False):
     out.pop('translation_mode',None)
     if sentences: out['translation_mode']='sentence'
     return out
-if __name__=="__main__":
-    ap=argparse.ArgumentParser(); ap.add_argument('inp'); ap.add_argument('out'); ap.add_argument('--translation',default=None); ap.add_argument('--force-unverified',action='store_true',help="allow sources whose status is 'unavailable'"); ap.add_argument('--sentence-captions',action='store_true',help='show the whole sentence of the translation under every caption instead of the piece for exactly its words'); a=ap.parse_args()
-    if a.force_unverified: os.environ['QURAN_FORCE_UNVERIFIED']='1'
-    try: TRN.ids(a.translation)
-    except TRN.TranslationNotAllowed as e: sys.exit('error: '+str(e))
-    if os.path.isdir(a.inp):
-        os.makedirs(a.out,exist_ok=True)
-        for f in sorted(glob.glob(a.inp+'/*.json')): json.dump(retranslate(json.load(open(f)),a.translation,a.sentence_captions),open(os.path.join(a.out,os.path.basename(f)),'w'),ensure_ascii=False,indent=1)
-    else: json.dump(retranslate(json.load(open(a.inp)),a.translation,a.sentence_captions),open(a.out,'w'),ensure_ascii=False,indent=1)

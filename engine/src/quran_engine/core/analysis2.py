@@ -7,13 +7,11 @@ Differences to v1 (analyze_video.analyze_core), each tied to a diagnosed root ca
   later passes (repair.py): probes for unexplained sound, letter-name openings, partial basmala, gap filling.
 Output has the same structure as v1 ('spans' with words dict(g,id,start,end), 'feats', 'dur', 'rwords') plus 'vf', 'diag'.
 """
+from quran_engine.places import DATA,WORK
 import sys,os,json,pickle,numpy as np,soundfile as sf
-_ENGINE_ROOT=__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))          # where THIS copy of the engine is (never a fixed path: a copy on another machine / folder must not import the original)
-sys.path.insert(0,_ENGINE_ROOT+'/tools')
-import ctcdec as C,retrieve as R,align_spans as A,qpass as QP,qdecode2 as Q2,qdecode3 as Q3,qdecode4 as Q4
-import analyze_video as AV,voiceflow as VFM,twins as TW
-from qtext import WORDS,VERSE_START,Q
-ROOT=_ENGINE_ROOT
+from quran_engine.core import ctcdec as C,retrieve as R,align_spans as A,qpass as QP,qdecode2 as Q2,qdecode3 as Q3,qdecode4 as Q4
+from quran_engine.core import analyze_video as AV,voiceflow as VFM,twins as TW
+from quran_engine.core.qtext import WORDS,VERSE_START,Q
 UNIT_GAP=0.25
 PAUSE_MIN=float(os.environ.get('V2_PAUSE_MIN','0.45'))         # s: pauses at least this long are hard structure (no word may span their core)
 PAUSE_SHRINK=int(os.environ.get('V2_PAUSE_SHRINK','10'))
@@ -24,7 +22,7 @@ def robust_candidates(lp,vs0,extra,K=4,sigma=0.01):
     verses in or out, and the constrained decode can only find words of candidate verses.  Tiny numeric differences (GPU/CPU/library) flip those cut-offs.  We therefore take the UNION of the
     candidate sets of the actual log-probs and of K slightly perturbed copies (fixed seeds, sigma >> any machine difference): only ever ADDS candidates, so it cannot lose a word the plain decode could find,
     and a verse is missed only if it is below the cut-off in ALL K+1 variants."""
-    import fuzzy as FZ
+    from quran_engine.core import fuzzy as FZ
     out=set(vs0); T=len(lp)
     for i in range(K):
         l=lp+np.random.default_rng(1000+i).normal(0,sigma,lp.shape).astype(np.float32); l=l-np.log(np.exp(l).sum(1,keepdims=True))
@@ -94,7 +92,7 @@ def clean2(S,vf,min_anchor=4,adj_words=8,adj_time=4.0):
     return spans
 FR_S=0.02          # seconds per CTC frame
 def analyze2(k,lp=None,wav=None,extra=None,feats=None,second_pass=True,verbose=False,only_verses=None):
-    lp=(np.load(f'{ROOT}/work/ctc/{k}.npy') if lp is None else lp).astype(np.float32)
+    lp=(np.load(f'{WORK}/ctc/{k}.npy') if lp is None else lp).astype(np.float32)
     feats=feats or AV.audio_feats(k,wav)
     vf=VFM.VoiceFlow(feats['db'],feats['f0'])
     rw=C.greedy(lp); lpq=lp
@@ -113,7 +111,7 @@ def analyze2(k,lp=None,wav=None,extra=None,feats=None,second_pass=True,verbose=F
         ws=[dict(g=r['g'],id=WORDS[r['g']],start=r['start'],end=r['end']) for r in res if r]
         if ws: fspans.append(dict(qw0=g0,qw1=g0+n-1,frac=ratio,score=sc,words=ws,rt0=ws[0]['start'],rt1=ws[-1]['end'],formula=name))
     # v2: letter-level fuzzy nominations (sliding ~12 s windows over the greedy output) complement word n-gram retrieval
-    import fuzzy as FZ
+    from quran_engine.core import fuzzy as FZ
     fz=set(); dur_=len(lp)*0.02; t_=0.0
     while t_<dur_:
         wl=[w['text'] for w in rw if t_<=w['f0']*0.02<t_+12.0]
@@ -142,7 +140,7 @@ WORD_MAX_S_PER_LETTER=1.5; WORD_MAX_FLOOR_S=2.0; RESCUE_MAX_GAP_S=4.0          #
 def implausible_words(ws):
     """A forced alignment can stretch a word over sound that is not it (a spoken 'bismillah' inside a sentence became words of 7.6 and 10.3 s).  A recited word lasts at most WORD_MAX_S_PER_LETTER seconds per letter (the slowest
     held words measured, slowed mujawwad: 1.35 s per letter over 448 words of correct spans) and at least WORD_MAX_FLOOR_S seconds are always allowed.  ws = aligned word dicts (g,start,end)."""
-    import probe as PB
+    from quran_engine.core import probe as PB
     return any(w['end']-w['start']>max(WORD_MAX_FLOOR_S,WORD_MAX_S_PER_LETTER*len(PB.word_letters(w['g']))) for w in ws)
 RESCUE_MIN_WORDS=3; RESCUE_MIN_FRAC=0.8; RESCUE_MIN_SCORE=-0.3; RESCUE_MIN_NEW_SECONDS=0.6; RESCUE_MOVE_S=0.75
 RESCUE_MAX_RATE=14.0          # letters per second: the fastest recitation measured (the slowest plausible one is the lower bar of pass J); no run of words is squeezed into more
@@ -150,7 +148,7 @@ def rescue_room(an,ws,run,decoded):
     """True when the words ws[run] (new words between two decoded ones, laid by the forced alignment of the retrieved text) have ROOM: the voiced sound between the neighbours that the neighbours do not own (a held tail of the word
     before, the sung opening of the word after: tail.owned_spans) holds their letters at no more than RESCUE_MAX_RATE per second.  A reciter who leaves words out leaves no sound for them: the neighbours abut or the gap is the
     held vowel of the word before (Round 26: 66:3:19-21 cut out, the rescue put them over the held 'ta' of 66:3:18).  Without the neighbours' decoded times or the voice-flow layer there is nothing to measure: True."""
-    import probe as PB,tail as TL
+    from quran_engine.core import probe as PB,tail as TL
     vf=an.get('vf'); i0,i1=run[0],run[-1]
     if vf is None: return True
     pa=[w for w in decoded if w['g']==ws[i0-1]['g']]; nb=[w for w in decoded if w['g']==ws[i1+1]['g']]
@@ -176,7 +174,7 @@ def rescue_spans(an):
     text align, at least RESCUE_MIN_FRAC of it is in the recognised stream and the forced alignment scores at least RESCUE_MIN_SCORE per frame; where no span exists it is added, where spans exist it replaces them only when it contains all their
     words (same verse text, in order, inside its time range) and adds at least RESCUE_MIN_NEW_SECONDS of aligned speech.  Calibrated on 180 short recitations (the correct spans score -0.14 or better; the single span that 160 clips of ordinary Arabic speech gave had 2 words and scored -1.54).
     Returns the new list of spans (docs/VERIFY.md)."""
-    import probe as PB,ctcll as CL
+    from quran_engine.core import probe as PB,ctcll as CL
     lp=an['lpraw']; rw=C.greedy(lp); spans=list(an['spans'])
     for s in A.bounded_decode(lp,rw,margin=0.25):
         if s.get('formula') or A.cells_of(lp,rw,s,margin=0.25)>A.ALIGN_MAX_CELLS: continue          # (a span that cannot be cut at a pause any further is not rescued)
@@ -272,7 +270,7 @@ def arbitrate_prior(an0,an1,lp,pv,ear=None):
     stretches (words closer than ARB_JOIN s).  A stretch only the prior decode has becomes words when it is a real anchor on its own (ARB_ANCHOR words at a speaking rate, and not inside what the first decode explains: a hole there
     is a skipped word, which the repair passes fill from evidence).  A stretch both decodes read differently goes to the prior reading when it explains the sound better by ARB_MARGIN nats of CTC log-likelihood
     (speech a reading leaves out is paid for by the blank frames), or when both read the same letters and the first decode's verse lies outside the prior set (a verse text that occurs elsewhere too: the context decides the tie).  Formulae are never touched."""
-    import probe as PB,ctcll as CL
+    from quran_engine.core import probe as PB,ctcll as CL
     FR=0.02; mid=lambda w:(w['start']+w['end'])/2
     w0=[w for sp in an0['spans'] if not sp.get('formula') for w in sp['words'] if WORDS[w['g']][0]>0]; w1=[w for sp in an1['spans'] if not sp.get('formula') for w in sp['words'] if WORDS[w['g']][0]==pv[0][0]]       # Quran words only: a decoded basmala / isti'adha word has no letters of its own in the verse tables       # the prior decode pads its verses with neighbours across the surah border: only the prior surah's words count
     ovl=lambda a,b: min(a['end'],b['end'])-max(a['start'],b['start'])
@@ -377,7 +375,7 @@ def arbitrate_prior(an0,an1,lp,pv,ear=None):
 SPOT_Z=4.0; SPOT_MARGIN=1.0; SPOT_MIN_S=1.5; SPOT_SHORT_S=0.9; SPOT_COVER=0.3; SPOT_JOIN=0.8; SPOT_RATE=(2.0,20.0)
 def _zx(lp,ear,a,b,t,need):
     """z_rel of the letters t over frames [a,b) of lp; when it is below `need` and a second ear is at hand, the second ear's z minus EAR2_PEN if that is higher (the second ear is asked only when the first does not settle it)"""
-    import ctcll as CL
+    from quran_engine.core import ctcll as CL
     a=max(0,a); b=min(b,len(lp))
     if b-a<len(t): return -9.0          # the window (clipped to the audio) cannot hold the letters
     z=CL.z_rel(lp[a:b],t)
@@ -389,7 +387,7 @@ def _ear_suspect(ws,v,words,vf,own=()):
     """An addition that only the SECOND ear vouches for is rejected when it is physically or structurally impossible (the likelihood ratio does not separate a sung HELD TAIL read as words from real words: round 18, and again here):
     (1) a group of three words faster than EAR2_MAXRATE letters / s (a long verse squeezed over a sung stretch: its words come out 0.1 s each);
     (2) it starts within a second of a decoded word of the same surah, with no pause between, and reads a verse TWO OR MORE verses further on (a breath does not skip whole verses: 36:14 then 36:16 over a held last word)"""
-    import probe as PB
+    from quran_engine.core import probe as PB
     nl=[len(PB.word_letters(w['g'])) for w in ws]
     for i in range(len(ws)-2):
         if sum(nl[i:i+3])/max(ws[i+2]['end']-ws[i]['start'],0.05)>EAR2_MAXRATE: return True
@@ -403,7 +401,7 @@ def spot_prior(an0,lp,pv,ear=None):
     unit's window against random Quran letter strings of the same length in the same window (z, as probe / ctcll use it).  The best verse is taken when z >= SPOT_Z, it leads the runner-up by SPOT_MARGIN, and its letters fit the
     unit at a human speaking rate (SPOT_RATE letters per second).  Its words (times from a monotone letter alignment) replace the few words the decode had there.  Noisy audio flattens the posteriors the constrained decoder
     needs (its jump penalty is an absolute number); the likelihood ratio against a null does not depend on their scale."""
-    import probe as PB,ctcll as CL
+    from quran_engine.core import probe as PB,ctcll as CL
     FR=0.02; vf=an0['vf']; words=[w for sp in an0['spans'] if not sp.get('formula') for w in sp['words']]; base=[w for w in words if not w.get('pf')]          # coverage is judged WITHOUT the prior's own fragments (arbitrate_prior): a stretch of which only a few words were found is still to be completed
     toks={v:[int(t) for t in PB.letters_of(list(range(VERSE_START[v],VERSE_START[v]+len(Q[str(v[0])]['verses'][v[1]-1]['words']))))] for v in pv}
     drop=set(); add=[]; poor=[]
@@ -483,7 +481,7 @@ def _enhance_fill(an0,k,lp,wav,feats,pv,cache):
     that the enhanced decode has on UNEXPLAINED sound are added to the first analysis - never replacing a word it has - when each run is evidenced like every word the prior adds (its letters far more likely in their sound
     than random Quran letters of the same length: z >= SPOT_Z, at least ARB_LETTERS letters, a speaking rate, plausible word lengths) and, when a prior surah exists, lies in it (otherwise it is an anchor of ARB_ANCHOR
     words).  Measured on real recordings: enhancement helps the noisiest (QAB luhaidan-fatir F1 0.72 -> 0.90) and hurts clean ones (0.98 -> 0.87): it is never applied to the sound the first decode explains."""
-    import soundfile as sf,tempfile,probe as PB,ctcll as CL
+    import soundfile as sf,tempfile; from quran_engine.core import probe as PB,ctcll as CL
     vf=an0['vf']; ws0=[w for sp in an0['spans'] for w in sp['words']]
     sound,un=vf.sound_audit([(w['start'],w['end']) for w in ws0])
     # two ways a recording is seen to be failing: much of its sound has no decoded word near it, or the verses it IS found in are far from complete (a recitation says every word of its verses: with a surah in hand, one word in eight
@@ -498,7 +496,7 @@ def _enhance_fill(an0,k,lp,wav,feats,pv,cache):
         if cache['talk']: sys.stderr.write(f'enhancement fallback not needed: the unexplained sound is heard at {rate:.1f} letters/s\n')
     if not an0['failing'] or cache['talk']: return an0
     if 'enh' not in cache:
-        import quran_timeline as QT,enhance as EN
+        from quran_engine.core import quran_timeline as QT,enhance as EN
         x,sr=sf.read(wav,dtype='float32'); y=EN.enhance(x if x.ndim==1 else x.mean(1)); kE=k+'_enh'
         with tempfile.TemporaryDirectory() as td:
             wE=td+'/e.wav'; sf.write(wE,y,sr); lpE=QT.ctc_logprobs(wE); fE=AV.audio_feats(kE,wE)
@@ -533,7 +531,7 @@ def _enhance_fill(an0,k,lp,wav,feats,pv,cache):
     return an0
 def _ear(k,lp,wav):
     """the second ear (ear2.py) as a lazy getter, or None when its files are absent / the audio file is not at hand (the enhanced pass has none: its audio is a derived one)"""
-    import ear2 as E2
+    from quran_engine.core import ear2 as E2
     if not wav or not E2.available(): return None
     st={}
     def get():
@@ -549,12 +547,12 @@ _EAR3_SKIPPED=set(); _EAR3_DUR={}
 EAR3_HEARD_RATE=4.0          # letters per second of the stretch: where the FIRST ear writes this many it is following the sound (a recitation runs at 5 - 12), and what it does not hold is not missing for want of hearing - the third ear is for sound the others barely hear (Round 25: every stretch where its answer was ever used had at most 2.7; a talk with quotes has 4.5 and more everywhere and waited minutes of CPU for nothing)
 def heard_rate(lp,t0,t1):
     """letters per second the main model writes between t0 and t1"""
-    import fuzzy as FZ,ctcdec as C
+    from quran_engine.core import fuzzy as FZ,ctcdec as C
     w=lp[max(0,int(t0/0.02)):int(t1/0.02)+1]
     return sum(len(FZ.letters_of_text([x['text']])) for x in C.greedy(w))/max(t1-t0,0.1) if len(w) else 0.0
 def unexplained_rate(lp,vf,intervals):
     """letters per second the main model writes over the sound that no caption word explains"""
-    import fuzzy as FZ,ctcdec as C,voiceflow as VFM
+    from quran_engine.core import fuzzy as FZ,ctcdec as C,voiceflow as VFM
     m=vf.unexplained(intervals)          # one value per voice-flow frame (10 ms); the model's frames are 20 ms
     if not m.any(): return 0.0
     step=int(round(0.02/VFM.FR))
@@ -563,7 +561,7 @@ def unexplained_rate(lp,vf,intervals):
 def _ear3(k,wav,lp=None):
     """the third ear (ear3.py) as a getter of one stretch's posteriors, or None when its files / the audio file are absent; a failure is logged once and the ear is off for this recording; the stretches asked for are limited to
     EAR3_BUDGET_S seconds in all (the model costs about one second per second and 2.4 GB while it is loaded)"""
-    import ear3 as E3,memguard as MG
+    from quran_engine.core import ear3 as E3,memguard as MG
     if not wav or not E3.available(): return None
     st={'dead':False}
     def get(t0,t1):
@@ -593,7 +591,7 @@ def decode_pass(k,lp,wav,feats,extra=None,pv=None):
 def analyze_full(k,lp,wav,feats=None,second_pass=True,extra=None):
     """production entry: decode + repair, then (if sound remains unexplained) nominate verses with Whisper and decode once more.  The second decode REPLACES the first, so it carries the first one's context prior: without
     it a real noisy recording lost 6 of its 10 verses to a second decode nominated from Whisper's wrong readings (F1 0.455 -> 0.245)"""
-    import repair as RP
+    from quran_engine.core import repair as RP
     feats=feats or AV.audio_feats(k,wav)
     _EAR3_DUR[k]=len(lp)*0.02; _EAR3_SKIPPED.discard(k)
     cache={}; an0,pv=decode_pass(k,lp,wav,feats,extra); an0=enhance_fill(an0,k,lp,wav,feats,pv,cache); an=RP.repair(an0,k,wav=wav,finish=False)          # (the passes that complete what the sound holds run ONCE, on the final analysis: they must not change what decides the second pass)
@@ -607,13 +605,13 @@ def analyze_full(k,lp,wav,feats=None,second_pass=True,extra=None):
     an=RP.finish_repair(an,k,wav=wav)
     an['spans']=rescue_spans(an)          # recall rescue for slow / held recitation
     if 'lpq' in an:
-        import tail as TL; an['letters']=TL.heard_letters(an.get('lpraw',an['lpq']))          # what the first ear writes, for the word edges of the caption builder
+        from quran_engine.core import tail as TL; an['letters']=TL.heard_letters(an.get('lpraw',an['lpq']))          # what the first ear writes, for the word edges of the caption builder
     if 'lpq' in an: an['lpc']=an['lpq'].astype(np.float16)          # the evidence behind each caption's `confidence` (qjson2._confidence; popped by pipeline2 once the JSON is built)
     if 'lpq' in an: an['pnb']=(1-np.exp(an['lpq'][:,0])).astype(np.float16)       # 'a letter is emitted' probability per 20 ms frame (held-tail detection, caption builder)
     an.pop('lpq',None); an.pop('lpraw',None); an.pop('ear',None); an.pop('ear3',None); an['wav']=wav; _EAR3_USED.pop(k,None); _EAR3_DUR.pop(k,None)
     if k in _EAR3_SKIPPED: an['ear3_skipped']=True; _EAR3_SKIPPED.discard(k)
     try:
-        import ear3 as E3
+        from quran_engine.core import ear3 as E3
         if E3._device()=='cpu': E3.release()          # the 2.4 GB of the third ear go back before the next recording of a persistent worker (on a GPU it stays in GPU memory: loading it again cost every request 5 s)
     except Exception: pass
     return an
@@ -622,9 +620,9 @@ def analyze_prod(k,lp=None,wav=None,feats=None,extra=None):
     """production path (no v1 information).  1) decode; 2) every sound unit that NO decoded word touches (>=1 s) is transcribed by Whisper and its
     text nominates verses by letter-level fuzzy retrieval over the whole Quran; 3) a second decode against the nominated verses ALONE supplies words
     for those untouched units only (the first result is never reshuffled); 4) repair passes on the merged result."""
-    import repair as RP,fuzzy as FZ
-    wav=wav or f'{ROOT}/data/audio/{k}.wav'; feats=feats or AV.audio_feats(k,wav)
-    lp=(np.load(f'{ROOT}/work/ctc/{k}.npy') if lp is None else lp).astype(np.float32)
+    from quran_engine.core import repair as RP,fuzzy as FZ
+    wav=wav or f'{DATA}/audio/{k}.wav'; feats=feats or AV.audio_feats(k,wav)
+    lp=(np.load(f'{WORK}/ctc/{k}.npy') if lp is None else lp).astype(np.float32)
     an=analyze2(k,lp=lp,wav=wav,feats=feats,extra=extra)
     words=[w for sp in an['spans'] for w in sp['words']]; ex=set(); free=[]
     for (u0,u1) in an['vf'].units(0.25):

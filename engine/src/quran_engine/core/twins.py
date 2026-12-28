@@ -3,7 +3,7 @@ and was labelled 24:4, 3:89, 24:6 (a wrong surah name and a wrong translation un
 the twin's neighbour (same surah, ayah +-1) and neither neighbour is next to the verse that was picked.  Exactly one twin must fit.  The words are the same words, so only the label moves: the timing and every audio-based decision are untouched.
   relabel(seq)   (single runs, then CHAINS of neighbouring verses)   seq = the time-ordered word dicts of boundary_data.seq_of (key 'g' = global word index); returns the number of runs moved"""
 import unicodedata,collections
-from qtext import WORDS,VERSE_START,Q
+from quran_engine.core.qtext import WORDS,VERSE_START,Q
 def _skel(w): return ''.join(c for c in unicodedata.normalize('NFD',w) if unicodedata.category(c)[0]=='L')
 WEAK='اويى'          # letters that a reciter may not pronounce (an elided ya, a lengthening alef / waw): two verses that differ only in them SOUND the same (27:81 'bi-hadi l-umyi' and 30:53 'bi-hadi l-umyi', 3:51 and 19:36, ...)
 SOUND_MIN_WORDS=6          # (a short verse that differs in a weak letter is a different verse: the rule is for verses long enough that nothing else could differ)

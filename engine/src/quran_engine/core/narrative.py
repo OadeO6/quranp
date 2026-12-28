@@ -11,8 +11,8 @@ to search: it can only move to the place that makes it GO ON from the run before
 A place that differs from the decoded one only in weak letters (a waw, a ya, an alif: 'al-kitabi l-mubin' / 'wa-l-kitabi l-mubin') is an alternative too when the sound of the run fits it as well (the alignment score over the run's
 own window loses at most ACOU nats), and the runs are placed together: the place of one run is a neighbour of the places of the runs around it ('inna anzalnahu' that opens 44:3 pulls 'al-kitabi l-mubin' to 44:2)."""
 import numpy as np
-import probe as PB,twins as TW
-from qtext import WORDS,VERSE_START,Q
+from quran_engine.core import probe as PB,twins as TW
+from quran_engine.core.qtext import WORDS,VERSE_START,Q
 JUMP=5.0            # a break in the flow of the text (the decoder's own enter_pen, tools/realign.LAM)
 ABANDON=2.0         # a verse left unfinished before a break
 MIDSTART=2.0        # a verse entered after a break at a word other than its first
@@ -109,7 +109,7 @@ def place(words,formulas=(),dominant=None,only=None,lp=None):
     if len(R)<2: return out,[]
     n=len(R); alts=[]
     def score(run,p):
-        import realign as RA
+        from quran_engine.core import realign as RA
         f0=max(0,int((run[0]['start']-ACOU_PAD)/0.02)); f1=min(len(lp),int((run[-1]['end']+ACOU_PAD)/0.02)+1)
         if f1-f0<4: return -1e9
         return float(RA.align(lp[f0:f1],[p+j for j in range(len(run))],lam=1e6)['score'])

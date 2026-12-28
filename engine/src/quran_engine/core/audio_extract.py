@@ -202,5 +202,3 @@ def extract(src,wav):
         else: info['warnings'].append(why+' (no usable edit list to re-extract)')
         if info['warnings'] and os.environ.get('QURAN_STRICT_EXTRACT')=='1': raise RuntimeError(info['warnings'][-1])
     return info
-if __name__=='__main__':
-    print(json.dumps(extract(sys.argv[1],sys.argv[2]),indent=1))

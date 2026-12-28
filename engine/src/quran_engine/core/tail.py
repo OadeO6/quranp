@@ -80,14 +80,14 @@ def held_tail_end(an,start,last_end,limit,sound_end_now,nxt):
 
 def heard_letters(lp):
     """[(letter, t0, t1)] the main model writes, in time order"""
-    import ctcdec as C,fuzzy as FZ
+    from quran_engine.core import ctcdec as C,fuzzy as FZ
     return [(int(l),a*0.02,b*0.02) for w in C.greedy(lp) for ch,a,b in w['chars'] for l in FZ.letters_of_text([ch])]
 def word_edges(seq,letters,dur,db=None):
     """A word is not over while the model still writes the REST of it, and has begun when it writes its first letters: where 2 or more letters heard between a word and its neighbour are exactly the tail (or the head) of
     the word, its end (start) moves to them.  Against the human word times of the reference recordings: 55 changes closer, 1 equal, none farther (267 ends, 56 starts on the 729; 600904be: 'wa-mimman' cut at its hummed mm,
     the caption left 0.7 s early).  Changes the dicts of `seq` (time-ordered words) in place."""
-    import ctcdec as C,fuzzy as FZ,probe as PB
-    from qtext import WORDS
+    from quran_engine.core import ctcdec as C,fuzzy as FZ,probe as PB
+    from quran_engine.core.qtext import WORDS
     inv={i:c for c,i in C.VOCAB.items()}; i0=0; n=len(letters)
     starts=[t for _,t,_ in letters]
     import bisect
@@ -157,7 +157,7 @@ LOUDER_DB=10.0; LOUD_RUN=0.2; LOUD_REACH=2.0
 def end_before_louder(an,start,last_end,limit):
     """A pause is measured against the loudest sound around it, so a MUCH louder sound that follows (an outro jingle, a clap, an announcement) turns the reciter's last held note into 'silence' and the caption leaves early
     (Round 25b: eight of the 101 videos end in the same jingle; two lost 0.4 s of their last note).  -> where the sound really ends when that louder sound is taken out of the picture (never past its start), else None."""
-    import voiceflow as VFM
+    from quran_engine.core import voiceflow as VFM
     f=an.get('feats') or {}; db=f.get('db'); f0=f.get('f0')
     if db is None or f0 is None or last_end-start<0.2: return None
     db=np.asarray(db,np.float32); a=int(last_end*100); b=int(min(last_end+LOUD_REACH,limit)*100)

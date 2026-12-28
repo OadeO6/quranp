@@ -1,8 +1,6 @@
 import sys,collections,time,numpy as np
-_ENGINE_ROOT=__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))          # where THIS copy of the engine is (never a fixed path: a copy on another machine / folder must not import the original)
-sys.path.insert(0,_ENGINE_ROOT+'/tools')
-import ctcdec as C,retrieve as R,qdecode2 as Q2,qdecode3 as Q3
-from qtext import WORDS,VERSE_START,Q
+from quran_engine.core import ctcdec as C,retrieve as R,qdecode2 as Q2,qdecode3 as Q3
+from quran_engine.core.qtext import WORDS,VERSE_START,Q
 VERSE_LIST=[(s,a) for s in range(1,115) for a in range(1,len(Q[str(s)]['verses'])+1)]
 VIDX={v:i for i,v in enumerate(VERSE_LIST)}
 LOCAL=dict(block=240,step=120,top=6,frac=0.5)          # per-window nomination (skeleton letters of the transcript) when the recording-wide cap binds
@@ -103,7 +101,7 @@ def clean(S,min_anchor=4,adj_words=8,adj_time=4.0):
         spans.append(list(ws))
     return spans
 
-import align_spans as _A
+from quran_engine.core import align_spans as _A
 def _word_peak_alignment(lp,g,t0,t1):
     """align single Quran word g inside [t0,t1] (s); returns (start,end,mean_peak_prob) or None"""
     f0=int(max(0,t0)/0.02); f1=min(len(lp),int(t1/0.02))

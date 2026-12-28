@@ -11,9 +11,7 @@ Diacritics (harakat) and the word separator are ignored: they are frequent and u
 """
 import sys,unicodedata,numpy as np
 from numba import njit
-_ENGINE_ROOT=__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))          # where THIS copy of the engine is (never a fixed path: a copy on another machine / folder must not import the original)
-sys.path.insert(0,_ENGINE_ROOT+'/tools')
-import ctcdec as C,qdecode as QD
+from quran_engine.core import ctcdec as C,qdecode as QD
 SEP=C.WORD_SEP
 _IS_LETTER=np.zeros(len(C.VOCAB)+8,bool)
 for ch,i in C.VOCAB.items():

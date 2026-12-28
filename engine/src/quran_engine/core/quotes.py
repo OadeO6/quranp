@@ -7,7 +7,7 @@ that nothing explains within QUOTE_FLANK_S s on BOTH sides: it stands inside spe
 chains (the text jumps to another surah or back between them) of at most QUOTE_BLOCK_S s in all.  A long continuous recitation, a recitation that opens a surah (the Fatiha of every rak'ah between two takbirs), a block with
 speech on one side only (a recitation that ends with a prayer), a block whose text goes on from the caption before it AND into the caption after it (a recitation
 with holes) are never quotations.  One side is not enough: a phantom word before a real quotation (34:4:8 before 34:5 in quote_hold_01) would make it 'go on'.  Context and the order of the text decide, not words: no list of supplications."""
-from qtext import WORDS
+from quran_engine.core.qtext import WORDS
 QUOTE_MAX_S=45.0          # ONE chain of verses between speech is a quotation only when it is this short; a longer one is a recitation
 QUOTE_BLOCK_S=180.0       # several chains strung together (a prayer that quotes 2:201, 3:192-194, 2:286 ...) between speech: a quotation block up to this long
 QUOTE_JOIN_S=1.5          # items this close, with less than QUOTE_JOIN_FREE_S of unexplained voiced sound between them, are one block

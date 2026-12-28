@@ -7,10 +7,10 @@ argument of the pipeline / `--translation` of the CLI).  Everything that is spec
 ADDING A SOURCE:  tools/import_quran_com.py <quran.com resource id> <id> "<edition>" --translator "<name>" --language <iso> [--insert "(" ")"]   (or tools/import_translation.py <tanzil.txt> ...), then
 tools/build_translation.py <id>, then QURAN_TRANSLATION=<id>.  The default source (Sahih International) is read from data/quran.json (field 'sahih') so its behaviour is unchanged.
 The break-probability model is trained on features of the DEFAULT source's alignment: it keeps using that internally whatever translation is displayed, so the SEGMENTATION never depends on the translation."""
+from quran_engine.places import DATA
 import os,re,json,functools,glob
-ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT='sahih_international'      # the engine's internal REFERENCE source: segmentation, the break model and the pivot align against it.  NOT the source shown when none is specified: that is registry()['default'] (display_default())
-REGISTRY=ROOT+'/data/translation_sources.json'
+REGISTRY=DATA+'/translation_sources.json'
 STATUSES=('available','unclear','unavailable')
 class TranslationNotAllowed(ValueError):
     """a requested translation source is refused by the copyright policy (see policy_check)"""
@@ -26,7 +26,7 @@ def origins():
     return registry().get('origins',[])
 def planned(tid):
     """a source that is registered (status and terms recorded) but whose text is not installed yet"""
-    e=entry(tid); return bool(e and e.get('planned') and not os.path.exists(f'{ROOT}/data/translations/{tid}.json'))
+    e=entry(tid); return bool(e and e.get('planned') and not os.path.exists(f'{DATA}/translations/{tid}.json'))
 def display_default(): return registry()['default']
 def entry(tid): return registry()['sources'].get(tid)
 def status(tid):
@@ -49,8 +49,8 @@ def _final_clause(tr,piece):
     'parhne lago to ...', 'istedigin zaman once ...').  A boundary after the translator's own clause punctuation within 3 tokens wins over it.  Without pivot evidence the splitter's cut stays."""
     E=tr.text(*FORMULA[:2]).split(); P=piece.split()
     try:
-        import pivot as PV
-        from qtext import Q
+        from quran_engine.core import pivot as PV
+        from quran_engine.core.qtext import Q
         n=len(Q[str(FORMULA[0])]['verses'][FORMULA[1]-1]['words']); pa=PV.affinity_raw(FORMULA[0],FORMULA[1],tr.id,n)
     except Exception: pa=None
     if pa is None or pa.shape[0]!=len(E): return piece
@@ -69,7 +69,7 @@ class Translation:
     def istiadha(self):
         """the text of the opening formula 'a'udhu billahi mina sh-shaytani r-rajim'.  The built-in reference source has its own fixed line; every other source shows ITS OWN rendering of 16:98 (words 4-8), derived once (see FORMULA)"""
         if self._istiadha is None:
-            import sahih_split2 as SS, qjson2 as QJ
+            from quran_engine.core import sahih_split2 as SS,qjson2 as QJ
             t=SS.english_for(*FORMULA[:2],*FORMULA[2:],self.id).strip() if self._v is not None else ''
             if t: t=_final_clause(self,t)
             self._istiadha=QJ._bal(t,self.id) if t else '…'
@@ -80,13 +80,13 @@ class Translation:
     def close(self): return self.insert[1]
     @property
     def profile(self):
-        import langprofile; return langprofile.for_translation(self)
+        from quran_engine.core import langprofile; return langprofile.for_translation(self)
     def text(self,s,a):
         if self._v is None:
-            from qtext import Q; return Q[str(s)]['verses'][a-1]['sahih']
+            from quran_engine.core.qtext import Q; return Q[str(s)]['verses'][a-1]['sahih']
         return self._v[f'{s}:{a}']
     def verse_keys(self):
-        from qtext import Q
+        from quran_engine.core.qtext import Q
         return [(int(s),a+1) for s in sorted(Q,key=int) for a in range(len(Q[s]['verses']))]
     def meta(self):
         """what the JSON says about this source"""
@@ -102,15 +102,15 @@ class Translation:
 def get(tid=None):
     tid=tid or ids()[0]
     if tid==DEFAULT:
-        return Translation(DEFAULT,'Sahih International','en',('[',']'),"In the name of Allah, the Entirely Merciful, the Especially Merciful.","I seek refuge in Allah from Satan, the expelled [from His mercy].",None,ROOT+'/data/ibm.pkl',
+        return Translation(DEFAULT,'Sahih International','en',('[',']'),"In the name of Allah, the Entirely Merciful, the Especially Merciful.","I seek refuge in Allah from Satan, the expelled [from His mercy].",None,DATA+'/ibm.pkl',
             translator='Saheeh International',source=dict(name='Saheeh International (as in the engine data)'))
-    p=f'{ROOT}/data/translations/{tid}.json'
+    p=f'{DATA}/translations/{tid}.json'
     if not os.path.exists(p): raise SystemExit(f"translation '{tid}' not found: {p}.  Available: {', '.join(i['id'] for i in available())}")
     d=json.load(open(p)); v=d['verses']; lang=d.get('language','en')
-    bp=f'{ROOT}/data/bridges/{tid}.json'; nb=0
+    bp=f'{DATA}/bridges/{tid}.json'; nb=0
     if os.path.exists(bp):                                           # verse bridges (tools/bridges.py): a translator who renders several verses as one sentence: each verse shows its share of it
         sh=json.load(open(bp))['text']; v=dict(v); v.update(sh); nb=len(sh)
-    t=Translation(d['id'],d['edition'],lang,d.get('insert'),d.get('basmala') or v.get('1:1'),None,v,f'{ROOT}/data/ibm_{tid}.pkl',translator=d.get('translator'),source=d.get('source')); t.bridged=nb
+    t=Translation(d['id'],d['edition'],lang,d.get('insert'),d.get('basmala') or v.get('1:1'),None,v,f'{DATA}/ibm_{tid}.pkl',translator=d.get('translator'),source=d.get('source')); t.bridged=nb
     return t
 def ids(spec=None,force=None):
     """the selected source ids, primary first: spec (a list or a comma string) or env QURAN_TRANSLATION; none given = [display_default()] (Yusuf Ali).  Every id is checked against the copyright policy (policy_check): a refused source raises TranslationNotAllowed."""
@@ -123,7 +123,7 @@ def ids(spec=None,force=None):
 def available():
     """[{'id','edition','language','translator','status'}] of every installed source (the built-in reference source first)"""
     out=[dict(id=DEFAULT,edition='Sahih International',language='en',translator='Saheeh International',status=status(DEFAULT))]
-    for p in sorted(glob.glob(ROOT+'/data/translations/*.json')):
+    for p in sorted(glob.glob(DATA+'/translations/*.json')):
         try:
             d=json.load(open(p)); out.append(dict(id=d['id'],edition=d['edition'],language=d.get('language','en'),translator=d.get('translator'),status=status(d['id'])))
         except Exception: pass
@@ -138,7 +138,7 @@ def text_hash(tid):
     """sha1 of the text the engine reads for a source (verse texts after the verse-bridge shares): what every file built from it (lexicon, pivot, profile, neural alignment) must have been built from"""
     import hashlib
     t=get(tid); return hashlib.sha1('\n'.join(t.text(s,a) for s,a in t.verse_keys()).encode()).hexdigest()[:16]
-def stamp_path(tid): return f'{ROOT}/data/stamps/{tid}.json'
+def stamp_path(tid): return f'{DATA}/stamps/{tid}.json'
 def write_stamp(tid,**extra):
     """data/stamps/<id>.json: written by tools/build_translation.py at the end of a build; tools/check_data.py compares it with the current text (file times lie: a metadata-only rewrite of the text file is not a new text)"""
     os.makedirs(os.path.dirname(stamp_path(tid)),exist_ok=True)
@@ -161,7 +161,3 @@ def print_listing(file=None):
     print('\nwhere the texts and data come from (informational):',file=f); print(f"{'origin':24s} {'status':12s} {'kind':40s} used for",file=f)
     for o in origins(): print(f"{o['id']:24s} {o['status']:12s} {o['kind'][:40]:40s} {o['used_for'][:70]}",file=f)
     print("\nstatus: available = usable freely | unclear = usable, credit is written into the JSON | unavailable = needs explicit permission: refused unless --force-unverified.   Basis: docs/LICENCES.md",file=f)
-if __name__=="__main__":
-    import sys
-    if '--json' in sys.argv[1:]: print(json.dumps(listing(),ensure_ascii=False,indent=1))
-    else: print_listing()

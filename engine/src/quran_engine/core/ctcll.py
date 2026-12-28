@@ -4,7 +4,7 @@
  z_rel(lpw, toks)               -> z = (LL/letter - mean_null)/sd_null
  delta_ll(lpw, base_toks, ext_toks) -> (LL(ext) - LL(base)) / (len(ext)-len(base))  : likelihood cost PER ADDED LETTER of extending a hypothesis (true neighbouring words ~ 0, absent words ~ -6)"""
 import os,hashlib,numpy as np,numba
-import probe as PB
+from quran_engine.core import probe as PB
 _LS=PB.LETTER_STREAM
 @numba.njit(cache=True,nogil=True)
 def _ctc_forward(P,tg,tl,out):

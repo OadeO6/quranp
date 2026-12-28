@@ -8,12 +8,12 @@ SOURCE.  Quranic Arabic Corpus morphology v0.4 (http://corpus.quran.com) in the 
 Public License: Licence checked 2026-11-27: docs/LICENCES.md section 4 (GPL + terms of use of the upstream, the fork itself has no licence).  Word numbering = the engine's (77 429 words, every verse has the same count; positional match).
 atoms of a word (strings):  W:<form without diacritics>  L:<lemma> (LP: a particle, LF: a demonstrative / relative)  R:<root>  PRE:<class>:<lemma> for each prefix (CONJ wa, REM fa, P bi/li/ka, DET al, FUT sa, EMPH la, NEG, INTG, VOC ya ...)  SUF:<person-gender-number> of a
 pronoun suffix  VS:<pgn> subject of a verb  T:<PERF|IMPF|IMPV>  PRON:<pgn> for a stand-alone pronoun."""
+from quran_engine.places import DATA
 import os,re,json,collections
-ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _DIAC=re.compile('[ً-ٰٟۖ-ۭـ ]')
 def strip(t): return _DIAC.sub('',t).replace('ٱ','ا')
 PGN=re.compile(r'^[123]?[MF]?[SDP]?$')
-def build(src=ROOT+'/data/morph/quran-morphology.txt',out=ROOT+'/data/morph/atoms.json'):
+def build(src=DATA+'/morph/quran-morphology.txt',out=DATA+'/morph/atoms.json'):
     words=collections.defaultdict(lambda: collections.defaultdict(list))
     for ln in open(src,encoding='utf8'):
         loc,form,tag,feat=ln.rstrip('\n').split('\t'); s,a,w,k=loc.split(':'); words[f'{s}:{a}'][int(w)].append((form,tag,feat.split('|')))
@@ -45,16 +45,11 @@ def atoms(s,a,n=None):
     """list (one per word of verse s:a) of the atom lists"""
     global _A
     if _A is None:
-        p=ROOT+'/data/morph/atoms.json'
+        p=DATA+'/morph/atoms.json'
         if not os.path.exists(p): build()
         _A=json.load(open(p))
     r=_A[f'{s}:{a}']
     return r if n is None or len(r)==n else [r[i] if i<len(r) else ['W:?'] for i in range(n)]
-if __name__=="__main__":
-    r=build(); print('verses',len(r),'words',sum(len(v) for v in r.values())); import sys
-    for k in ('18:45','24:7','19:58'):
-        print(k)
-        for w in r[k][:8]: print('   ',w)
 
 # ---------------------------------------------------------------- tightly bound word pairs (a caption boundary between them is a syntax error)
 _TIGHT={}
@@ -64,10 +59,10 @@ def tight_pairs():
     C  a noun in the construct state and its genitive (kitabu | allahi)      D  a noun and its adjective      E  a demonstrative / relative pronoun and what follows
     Found by 2:254 'ya'tiya | yawmun' (a Day comes) cut by the break model at p = 0.17 because the phrase was long: the editors break at such pairs in 12 of 524 cases, 9 of the 12 where the model's p >= 0.72."""
     if _TIGHT: return _TIGHT
-    p=ROOT+'/data/morph/tight.json'
+    p=DATA+'/morph/tight.json'
     if os.path.exists(p): _TIGHT.update(json.load(open(p))); return _TIGHT
     words=collections.defaultdict(lambda: collections.defaultdict(list))
-    for ln in open(ROOT+'/data/morph/quran-morphology.txt',encoding='utf8'):
+    for ln in open(DATA+'/morph/quran-morphology.txt',encoding='utf8'):
         loc,form,tag,feat=ln.rstrip('\n').split('\t'); s,a,w,k=map(int,loc.split(':')); words[(s,a)][w].append((tag,set(feat.split('|'))))
     def wf(s,a,w):
         segs=words[(s,a)][w]; stem=[x for x in segs if 'PREF' not in x[1] and 'SUFF' not in x[1]]; st=stem[0] if stem else segs[0]; f=st[1]
@@ -80,7 +75,7 @@ def tight_pairs():
         if y['tag']=='N' and 'ADJ' in y['feat'] and x['tag']=='N': return 'D'
         if x['tag']=='N' and ('DEM' in x['feat'] or 'REL' in x['feat']): return 'E'
         return ''
-    from qtext import Q
+    from quran_engine.core.qtext import Q
     out={}
     for s in Q:
         for v in Q[s]['verses']:

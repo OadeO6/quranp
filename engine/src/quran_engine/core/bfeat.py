@@ -1,10 +1,8 @@
 """Feature extraction for phrase-break classification between consecutive recited words."""
 import sys,os,glob,numpy as np,re
-_ENGINE_ROOT=__import__('os').path.dirname(__import__('os').path.dirname(__import__('os').path.abspath(__file__)))          # where THIS copy of the engine is (never a fixed path: a copy on another machine / folder must not import the original)
-sys.path.insert(0,_ENGINE_ROOT+'/tools')
-from qtext import WORDS,Q,skel
-import boundary_data as BD
-import sahih_split2 as SS
+from quran_engine.core.qtext import WORDS,Q,skel
+from quran_engine.core import boundary_data as BD
+from quran_engine.core import sahih_split2 as SS
 CONN=set(['و','ف','ثم','ان','اذا','لو','ولو','ولقد','لقد','ام','ا','يا','قل','ما','من','الذين','ومن','وان','اذ','كذلك','بل','الا','لا','ولا','فان','فاذا','حتي','لكن','ولكن','او','اولءك','هم','انه','وهو','هو','ذلك','فلا'])
 def st(x,ref=100.0): 
     return 12*np.log2(np.maximum(x,1)/ref)
@@ -84,20 +82,3 @@ def dataset(keys):
         for i,r in enumerate(rows):
             X.append([r[f] for f in FEATS]); y.append(int(lab[i])); grp.append(k); meta.append((k,i,seq[i]['end'],seq[i+1]['start']))
     return np.array(X,float),np.array(y),np.array(grp),meta
-if __name__=="__main__":
-    from sklearn.ensemble import GradientBoostingClassifier,RandomForestClassifier
-    from sklearn.linear_model import LogisticRegression
-    from sklearn.model_selection import LeaveOneGroupOut
-    from sklearn.metrics import precision_recall_fscore_support
-    keys=[os.path.basename(f)[:-4] for f in sorted(glob.glob(BD.ROOT+'/work/analysis/*.pkl')) if os.path.exists(f'{BD.ROOT}/data/stage1/{os.path.basename(f)[:-4]}.json')]
-    X,y,grp,meta=dataset(keys); print(X.shape,y.sum(),"videos",len(keys))
-    for name,mk in [('GB',lambda:GradientBoostingClassifier(n_estimators=150,max_depth=3,learning_rate=0.05,subsample=0.8,random_state=0)),
-                    ('RF',lambda:RandomForestClassifier(n_estimators=300,min_samples_leaf=2,class_weight='balanced',random_state=0))]:
-        P=np.zeros(len(y))
-        for tr,te in LeaveOneGroupOut().split(X,y,grp):
-            m=mk().fit(np.nan_to_num(X[tr]),y[tr]); P[te]=m.predict_proba(np.nan_to_num(X[te]))[:,1]
-        best=max(((precision_recall_fscore_support(y,P>t,average='binary',zero_division=0)[2],t) for t in np.arange(0.2,0.7,0.05)))
-        t=best[1]; p,r,f,_=precision_recall_fscore_support(y,P>t,average='binary',zero_division=0)
-        print(name,"best thr",round(t,2),"P",round(p,3),"R",round(r,3),"F1",round(f,3))
-    # baseline: gap>0.4
-    p,r,f,_=precision_recall_fscore_support(y,X[:,0]>0.4,average='binary',zero_division=0); print("rule gap>0.4: P",round(p,3),"R",round(r,3),"F1",round(f,3))
