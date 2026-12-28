@@ -52,4 +52,4 @@ A **processing job's key** is the audio hash, the options that change processing
 
 This is why reuse and joining a running job work with one mechanism. Repeating a call safely needs the holder too ([0076](../decisions.md#the-job-system)).
 
-An **`extract` job's key** is the file hash plus the extractor version, so a file is never extracted twice.
+An **`extract` job's key** is our file ID, the tag storage gave the content when it was confirmed, and the extractor version ([0090](../decisions.md#the-three-systems)), so a file is never extracted twice. It can't be the file hash: files go straight to storage, and the extract worker is the first to read one. The worker returns that hash with its result.

@@ -33,6 +33,7 @@ Rules 1 and 2 together give "exactly once" in effect: "at least once", plus "the
 |---|---|---|
 | a request is accepted and its job asked for | *requests*' database + the job system | rule 1 through transactional enqueue; rule 2 in the job system (job key and holder, [0076](decisions.md#the-job-system)) |
 | *files* asks for an `extract` job | the same | the same |
+| a request is cancelled and lets go of its job, or is rerun | the same | the same: a release goes through the outbox like an enqueue, and a rerun is an enqueue ([0091](decisions.md#the-job-system)) |
 | a request changes state, its file is recorded, its translation saved | *requests*' database only | one ordinary transaction: the modules share the database |
 | a job changes state and *requests* must hear | the job system's database + *requests* | the job system's built-in outbox; rule 2 in *requests* (event IDs) |
 | a front end uploads straight to storage, then confirms | object storage + *files*' tables | rule 3: the object is written first; *files* marks the file `uploaded` only after checking it. A confirmation that never comes leaves a `registered` file, which harms nothing |

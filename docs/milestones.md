@@ -63,7 +63,7 @@ Agreed with the owner on 2026-12-24. It replaces two larger drafts ([where to st
 
 ## Milestone 2: real captions, end to end, on CPU
 
-Agreed with the owner on 2026-12-28, after milestone 1 was reviewed and found done. Handed to a new building session with [this brief](notes/2026-12-28-milestone-2-handover.md).
+Agreed with the owner on 2026-12-28, after milestone 1 was reviewed and found done. Handed to a new building session with [this brief](notes/2026-12-28-milestone-2-handover.md). Progress: [the log](notes/2026-12-28-milestone-2-log.md).
 
 **The goal:** a real recording, uploaded through our API, asked for on CPU, comes back as real captions with a translation, **identical to today's engine**, through the whole system and with every guarantee of milestone 1 still holding. This is the first milestone that does the product's actual work.
 

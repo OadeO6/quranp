@@ -53,6 +53,7 @@ Requests of that mode **fail with a clear error**: `gpu_unavailable` or `cpu_una
 * "Can't work" means no usable worker of that mode for longer than a grace period (2 min to start): every Modal account paused, out of credit or failing, or no CPU node alive.
 * Jobs already waiting in that mode fail with the same reason; jobs already running carry on.
 * When all workers are merely **busy**, jobs wait as usual.
+* **Nobody's request suffers for somebody else's choice** ([0089](decisions.md#the-job-system)): whoever asked for a mode that can't work fails, and only they. A GPU request for audio that already waits for the CPU doesn't take that job along: it fails alone, and the CPU job stays where it is.
 * **A request never switches mode by itself.** The caller decides whether to rerun later or send it in the other mode. The one exception is the owner's limited CPU-to-GPU moves below.
 * Failed requests are kept for rerun ([requests](requests.md#failed-requests-and-reruns)).
 

@@ -68,7 +68,7 @@ Processing is **one piece**. It finishes or starts again from the beginning; it 
 
 Asking later for another source repeats only step 5. With `force`, step 3 processes again, and the older result is kept for comparison.
 
-**Two requests for the same audio** share one job, and each keeps its own sources. If one asks for GPU while the job still waits in the CPU queue, the job moves to the GPU queue. If one is cancelled, the job goes on for the other.
+**Two requests for the same audio** share one job, and each keeps its own sources. If one asks for GPU while the job still waits in the CPU queue, the job moves to the GPU queue, unless the GPU can't work: then only that request fails ([0089](decisions.md#the-job-system)). If one is cancelled, the job goes on for the other.
 
 **When something dies**, see [operations](operations.md#when-things-fail). In short: a worker that dies loses its attempt and the job starts again elsewhere; a service that restarts carries on from its records; a job that runs twice keeps the first result.
 

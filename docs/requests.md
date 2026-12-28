@@ -55,7 +55,7 @@ A request that ends without a result is **failed**, with a reason ([contracts/ap
 * Failed requests are kept in **one list**, with their reason, mode and time, and can be filtered by them.
 * **A user** sees their own failed requests and can rerun one.
 * **An operator** sees everyone's, and can rerun one, all, or those matching a filter, for example every `gpu_unavailable` from last night.
-* A rerun uses the request's own mode unless the call names another. It goes through the usual states from `received` on. Its job's tries start again, and who reran it and when is recorded.
+* A rerun uses the request's own mode unless the call names another. It goes through the usual states from `received` on. It asks for its job again as a new holder ([0091](decisions.md#the-job-system)), so the tries start again, and who reran it and when is recorded.
 * There are **no automatic reruns** for now.
 
 ## The files module
@@ -105,7 +105,7 @@ The first time a file is used, an `extract` background job ([queues](queues.md#k
 
 | identity | what it is | what it catches |
 |---|---|---|
-| **file hash** | hash of the file as received | exactly the same file again. Checked first, and it saves the extraction. With the extractor version, it is the `extract` job's key |
+| **file hash** | hash of the file as received, made by the extract worker, the first to read the whole file ([0090](decisions.md#the-three-systems)) | exactly the same file again, for the records |
 | **audio hash** | hash of the extracted audio, with the extractor version | the same sound in another file, such as a video and the audio copied out of it into `.m4a` (F29). Results are stored under it |
 
 Doing this first means paid GPU time is never spent decoding video, and the length is known before placing, so waits can be estimated and a long recording isn't sent to a machine without enough memory. Another extractor version may decode slightly differently: that can cause a repeat, never a wrong match.
