@@ -1,0 +1,62 @@
+# What every job needs before its checks: the tools at their pinned versions. Everything that comes
+# over the network is tried again when it fails, and kept in GitHub's cache as soon as it is here:
+# also when a check fails afterwards, so that the next run doesn't download it all once more.
+name: prepare
+description: Install the pinned tools, with retries and a cache
+
+inputs:
+  go-modules:
+    description: Folders of the Go modules whose packages and tools the job needs; none for no Go
+    default: ''
+  images:
+    description: Whether the job starts containers
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+    - name: Be patient with the network
+      shell: bash
+      run: |
+        echo "UV_HTTP_RETRIES=8" >>"$GITHUB_ENV"
+        echo "UV_HTTP_TIMEOUT=60" >>"$GITHUB_ENV"
+    - name: Python tools
+      shell: bash
+      run: uv sync --locked --all-packages
+
+    - if: inputs.go-modules != ''
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: jobline/server/go.mod
+        # Its own cache is only saved when the whole job passes.
+        cache: false
+    - if: inputs.go-modules != ''
+      id: go
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/go/pkg/mod
+          ~/.cache/go-build
+        key: go-${{ runner.os }}-${{ inputs.go-modules }}-${{ hashFiles('**/go.sum', '**/go.mod') }}
+        restore-keys: go-${{ runner.os }}-${{ inputs.go-modules }}-
+    - if: inputs.go-modules != ''
+      name: Go modules and tools
+      shell: bash
+      env:
+        MODULES: ${{ inputs.go-modules }}
+      run: |
+        read -ra modules <<<"$MODULES"
+        tools/fetch.sh go "${modules[@]}"
+    - if: inputs.go-modules != '' && steps.go.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/go/pkg/mod
+          ~/.cache/go-build
+        key: ${{ steps.go.outputs.cache-primary-key }}
+
+    - if: inputs.images == 'true'
+      name: Images
+      shell: bash
+      run: tools/fetch.sh images
