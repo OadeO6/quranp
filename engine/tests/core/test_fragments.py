@@ -7,10 +7,9 @@ Found by QAB witr-muawwidhat (a prayer phrase 'bi-rahmatika ya arhama r-rahimin'
   5. a fragment with no sound under it is removed
 usage: python tests/test_fragments.py"""
 import sys,os
-ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0,ROOT+'/tools'); sys.path.insert(0,ROOT)
 os.environ.setdefault('QURAN_FORCE_UNVERIFIED','1')
-import numpy as np,probe as PB,ctcdec as C,repair as RP
-from qtext import VERSE_START,WORDS,Q
+import numpy as np; from quran_engine.core import probe as PB,ctcdec as C,repair as RP
+from quran_engine.core.qtext import VERSE_START,WORDS,Q
 bad=[]
 def check(name,ok,info=''):
     print(('PASS ' if ok else 'FAIL ')+name+(('  '+str(info)) if info and not ok else ''))

@@ -6,10 +6,9 @@
   6. a caption never stays on screen minutes past its last word (a noisy recording whose voice never dips)
 usage: python tests/test_viewer.py"""
 import sys,os,tempfile
-ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0,ROOT+'/tools'); sys.path.insert(0,ROOT)
 os.environ.setdefault('QURAN_FORCE_UNVERIFIED','1')
-import numpy as np,soundfile as sf,probe as PB,ctcdec as C,repair as RP,analyze_video as AV,ear2 as E2,qjson2 as QJ,tail as TL
-from qtext import VERSE_START,WORDS
+import numpy as np,soundfile as sf; from quran_engine.core import probe as PB,ctcdec as C,repair as RP,analyze_video as AV,ear2 as E2,qjson2 as QJ,tail as TL
+from quran_engine.core.qtext import VERSE_START,WORDS
 bad=[]
 def check(name,ok,info=''):
     print(('PASS ' if ok else 'FAIL ')+name+(('  '+str(info)) if info and not ok else ''))

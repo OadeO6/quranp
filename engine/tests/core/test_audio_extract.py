@@ -1,6 +1,6 @@
 """Self-test of tools/audio_extract.py on synthetic inputs (run on any new machine:  python3 tests/test_audio_extract.py ).  Needs ffmpeg + ffprobe only."""
 import os,sys,subprocess,tempfile
-sys.path.insert(0,os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','tools')); import audio_extract as AE
+from quran_engine.core import audio_extract as AE
 def ff(*a): subprocess.run(['ffmpeg','-v','error','-y',*a],check=True)
 ok=True
 def check(name,cond,extra=''):

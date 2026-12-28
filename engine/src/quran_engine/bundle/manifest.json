@@ -1,0 +1,683 @@
+{
+ "format": 1,
+ "files": [
+  {
+   "path": "align/bengali_rwwad__xlm-roberta-base_L8.npz",
+   "size": 5572118,
+   "sha256": "cef2043f3e0ca3002e66fe2d0ca401ac33766794f7d7ff85f30e48bb908103ad",
+   "use": "translate"
+  },
+  {
+   "path": "align/french_hamidullah__xlm-roberta-base_L8.npz",
+   "size": 5721786,
+   "sha256": "dc1d3ba70be797b5d56f9b046f61d9bc05b8b53ecedc49ea2e9bf73dcb5f8c21",
+   "use": "translate"
+  },
+  {
+   "path": "align/german_bubenheim__xlm-roberta-base_L8.npz",
+   "size": 5572255,
+   "sha256": "7a7c73310e47f5d4b59a61651e7ef02bbfc1213e87ea207cd3307349496119ea",
+   "use": "translate"
+  },
+  {
+   "path": "align/persian_rwwad__xlm-roberta-base_L8.npz",
+   "size": 6102434,
+   "sha256": "ee14aded4d45787c80b3e75aec8a594e4b9e2fd345b6a6b7770f4714857028d4",
+   "use": "translate"
+  },
+  {
+   "path": "align/russian_kuliev__xlm-roberta-base_L8.npz",
+   "size": 4894128,
+   "sha256": "a0d8e36b9f648f6142cfde1e9b6aa198ff86b1df8701981cb99a1b0d8e2be60c",
+   "use": "translate"
+  },
+  {
+   "path": "align/spanish_garcia__xlm-roberta-base_L8.npz",
+   "size": 5563276,
+   "sha256": "d49556f25a49fbee34cf8cde6f6db9c19a91d0261aaa8ebbc3f48995a6bf1df4",
+   "use": "translate"
+  },
+  {
+   "path": "align/turkish_ozek__xlm-roberta-base_L8.npz",
+   "size": 4474152,
+   "sha256": "a824c26187c8e18ce2f32febcbc55cfefea7d1fed8a9f8f07de15fab7043ed4c",
+   "use": "translate"
+  },
+  {
+   "path": "break_model_v2.pkl",
+   "size": 4737411,
+   "sha256": "810e60aa1e897860cbd22813d866ddc9d34221b12bd2e2523fd66b4102019120",
+   "use": "process"
+  },
+  {
+   "path": "chunks/abdel_haleem.json",
+   "size": 3258572,
+   "sha256": "80258653952f460f5f0a7a0f169d469d92b59b3ca704f5e56ba0689109705989",
+   "use": "translate"
+  },
+  {
+   "path": "chunks/bengali_rwwad.json",
+   "size": 2503828,
+   "sha256": "4c83daf614925171893b8ec26a6fa78269b3feb17554f39422440dc75d0aaf23",
+   "use": "translate"
+  },
+  {
+   "path": "chunks/french_hamidullah.json",
+   "size": 3494309,
+   "sha256": "f32199f900af9d9a01a0e8cdc7b43db27b19db72153f31f1e54008841cf99d6b",
+   "use": "translate"
+  },
+  {
+   "path": "chunks/german_bubenheim.json",
+   "size": 3384874,
+   "sha256": "25a789a34c5471cd1c6ed92a59aec32ca5cd7167f7b94f2503d1dfba2ab86b4e",
+   "use": "translate"
+  },
+  {
+   "path": "chunks/hindi_umari.json",
+   "size": 3065567,
+   "sha256": "71dbcb0b5a96595625778c68e28f49cc871c678ef63659cae6051daa578ede92",
+   "use": "translate"
+  },
+  {
+   "path": "chunks/indonesian_kemenag.json",
+   "size": 3330902,
+   "sha256": "d4e615ab23a217945c2baab6acce49607b1a32ee565ce4a736ba27e2192d7e58",
+   "use": "translate"
+  },
+  {
+   "path": "chunks/persian_rwwad.json",
+   "size": 3809495,
+   "sha256": "c3ed2981eace387d4f9a67c8684b480a5d5deb88683757548ea8c8685541f1ab",
+   "use": "translate"
+  },
+  {
+   "path": "chunks/pickthall.json",
+   "size": 3459964,
+   "sha256": "efa07d46a67e15ef360c13a24ca4d6709b61cee7db10191c082fc125e78e98e8",
+   "use": "translate"
+  },
+  {
+   "path": "chunks/russian_kuliev.json",
+   "size": 2812333,
+   "sha256": "f44964011447520ff2a5d6fe0635c863b794d8d50ca2c13d151b969b4fc3b31f",
+   "use": "translate"
+  },
+  {
+   "path": "chunks/spanish_garcia.json",
+   "size": 3350637,
+   "sha256": "d6d558ef442fe9a15607b56b00397a2394bbee5b1deff3990f388ec0c7831671",
+   "use": "translate"
+  },
+  {
+   "path": "chunks/turkish_ozek.json",
+   "size": 2594672,
+   "sha256": "1b0dc5cd5b34885020647bc147dfa04fc53b0ced423614361c50246d876d30f5",
+   "use": "translate"
+  },
+  {
+   "path": "chunks/urdu_jalandhari.json",
+   "size": 3261816,
+   "sha256": "79989208cc8a726437b7a4ea1f95a7de8fa553c49d083dd695589d6bb40fae5a",
+   "use": "translate"
+  },
+  {
+   "path": "chunks/urdu_junagarhi.json",
+   "size": 3248016,
+   "sha256": "2910bc706d63dfe0e01d32c0f27a99ba88382629608356f83072a129633c3091",
+   "use": "translate"
+  },
+  {
+   "path": "chunks/yusuf_ali.json",
+   "size": 3728150,
+   "sha256": "868d3bae68d094d7cee7b0d9eaaa1fa7ac25cb2329c4cda9ee848663f6467981",
+   "use": "translate"
+  },
+  {
+   "path": "ctc_text.json",
+   "size": 1600216,
+   "sha256": "48ce3e979decfad607c6c31d66ddb60b17128c4003fa13c3f15ff924dc6ce0e9",
+   "use": "translate"
+  },
+  {
+   "path": "fuzzy_index.pkl",
+   "size": 10449606,
+   "sha256": "45604c340d44f770a8c2fd0faa4f172bb283c5412cca991cd1e1fb2c4d21f85a",
+   "use": "process"
+  },
+  {
+   "path": "glosses/fr.json",
+   "size": 377037,
+   "sha256": "e0fccfd9f0b9643bba6b7bb2383ea6fdb36870d213cdc33cc9cd13ad7bcf703c",
+   "use": "translate"
+  },
+  {
+   "path": "glosses/hi.json",
+   "size": 2369857,
+   "sha256": "210db0b2eb095f0da978541fa182cd1998ddf35fc23eea676c1e2f069ae3fccc",
+   "use": "translate"
+  },
+  {
+   "path": "glosses/id.json",
+   "size": 1307418,
+   "sha256": "7bb83c3ffff3175fc9118b897d9deedd6f64c3c8ab7d4c60af4a880864615d62",
+   "use": "translate"
+  },
+  {
+   "path": "glosses/ur.json",
+   "size": 1736928,
+   "sha256": "0b09bd5495ee7976dbde84ad75e7dd17b5ba127b5176894f9f4ab5021f9d9788",
+   "use": "translate"
+  },
+  {
+   "path": "ibm.pkl",
+   "size": 12748618,
+   "sha256": "c66f457d6a4762e44f576fb9d2b95afe01b375e3933d4805128b6bb93efeace3",
+   "use": "translate"
+  },
+  {
+   "path": "ibm_abdel_haleem.pkl",
+   "size": 12915443,
+   "sha256": "7c5399f81ea317803964dd951d36dee2ed4b80967651f2c7d335a48c10af19a4",
+   "use": "translate"
+  },
+  {
+   "path": "ibm_bengali_rwwad.pkl",
+   "size": 18918710,
+   "sha256": "7d4036694c8a67b10f69ffd45f29a0416a07b6606b64af4b900ccc8d3e122337",
+   "use": "translate"
+  },
+  {
+   "path": "ibm_french_hamidullah.pkl",
+   "size": 15498810,
+   "sha256": "f31c3fbccba7aa95948456d9d1eaf8f50c91ea8dec95dc63a3fdc0ffa6641f5a",
+   "use": "translate"
+  },
+  {
+   "path": "ibm_german_bubenheim.pkl",
+   "size": 14674111,
+   "sha256": "7d0671e9ee01a403fb4ef9b659442bb31600f87154ff608a39f938a062314c5f",
+   "use": "translate"
+  },
+  {
+   "path": "ibm_hindi_umari.pkl",
+   "size": 17655663,
+   "sha256": "4379cf44b7e5ac334de3596e933d7667c98edb98ae46fc004e8c067e9dead188",
+   "use": "translate"
+  },
+  {
+   "path": "ibm_indonesian_kemenag.pkl",
+   "size": 14120165,
+   "sha256": "b95d0faa6ca9d8f0a271ab7e7bfae7fe40003f095675cd6a71e6b288b6cd6a6a",
+   "use": "translate"
+  },
+  {
+   "path": "ibm_persian_rwwad.pkl",
+   "size": 17612575,
+   "sha256": "57cd8f68c4cc0405b037d46830f7c2fefcab96391a2b9a4e48cca1e807c5f57e",
+   "use": "translate"
+  },
+  {
+   "path": "ibm_pickthall.pkl",
+   "size": 13247297,
+   "sha256": "fd174c27fa75e1ab4b22a6842d4c9867aeddc5a6086841fb02b1f010abb4f831",
+   "use": "translate"
+  },
+  {
+   "path": "ibm_russian_kuliev.pkl",
+   "size": 15654494,
+   "sha256": "2b4354f10a5b305318f96a4d7c5a213f49e7a580dde5ac596c2473f01a2f9028",
+   "use": "translate"
+  },
+  {
+   "path": "ibm_spanish_garcia.pkl",
+   "size": 15184422,
+   "sha256": "90b1baa5152b4b48aec9cf28cb48c73f564b6a517ef26d82b25595a692b8e608",
+   "use": "translate"
+  },
+  {
+   "path": "ibm_turkish_ozek.pkl",
+   "size": 16859194,
+   "sha256": "7bbfedf395e37019c8eab4d6f3d6696be676e1cada408eb1d830445cdbaaf973",
+   "use": "translate"
+  },
+  {
+   "path": "ibm_urdu_jalandhari.pkl",
+   "size": 16576686,
+   "sha256": "c28fc86123e99d1ee36ebf254f4133183adae180a6b7c265c42e21f078af4c9c",
+   "use": "translate"
+  },
+  {
+   "path": "ibm_urdu_junagarhi.pkl",
+   "size": 17097479,
+   "sha256": "1c3d4864aa903b884f25a7efa0bd67828c06ab14531f7b07bfc24f318dec5e94",
+   "use": "translate"
+  },
+  {
+   "path": "ibm_yusuf_ali.pkl",
+   "size": 14130597,
+   "sha256": "8f3944f9c4634012fe843db8efbdbaf5b9f0d4b748e0d38e720b6d85a78678bb",
+   "use": "translate"
+  },
+  {
+   "path": "models/fc-quran-ctc/onnx/fb.bin",
+   "size": 82240,
+   "sha256": "c945728a2dd8fd71de1febfa8698060aee309ba36890f1850f9662e1755861ef",
+   "use": "process"
+  },
+  {
+   "path": "models/fc-quran-ctc/onnx/model_int8.onnx",
+   "size": 173847393,
+   "sha256": "acfecea696b8ab2e99cf40cd7463bc3a4e323a4771dd7e54db372d076d51a97c",
+   "use": "process"
+  },
+  {
+   "path": "models/fc-quran-ctc/vocab.json",
+   "size": 371,
+   "sha256": "49db68a5952c24c1f9a1e5f07792b8ed25541a0dade16f46add7e0e22767748b",
+   "use": "process"
+  },
+  {
+   "path": "models/fw-base-quran/README.md",
+   "size": 5417,
+   "sha256": "06b0e8e3e7be7b535ce2fc5bedb33e69a89eac24f2140926c01f4f3e503e1098",
+   "use": "process"
+  },
+  {
+   "path": "models/fw-base-quran/added_tokens.json",
+   "size": 2108,
+   "sha256": "5687ef031827f4c9fa3e7cbdd7fd915de0d6c7c6416463a28c63cbe1cf99a07a",
+   "use": "process"
+  },
+  {
+   "path": "models/fw-base-quran/config.json",
+   "size": 2139,
+   "sha256": "74ae07510d79935e99d12b4ce8184b2fa491d8c3671468d5a5c116c58a20bf75",
+   "use": "process"
+  },
+  {
+   "path": "models/fw-base-quran/model.bin",
+   "size": 145217607,
+   "sha256": "49cd91cffb609d8ecbe026748f332c1026c4f65e3cdba9610a8729dd3ae4148b",
+   "use": "process"
+  },
+  {
+   "path": "models/fw-base-quran/normalizer.json",
+   "size": 52666,
+   "sha256": "bf1c507dc8724ca9cf9903640dacfb69dae2f00edee4f21ceba106a7392f26dd",
+   "use": "process"
+  },
+  {
+   "path": "models/fw-base-quran/preprocessor_config.json",
+   "size": 184990,
+   "sha256": "9b5cd03a36fbb8a627c64d98a5b5b126ead95a77720723944487311f0110b666",
+   "use": "process"
+  },
+  {
+   "path": "models/fw-base-quran/special_tokens_map.json",
+   "size": 2064,
+   "sha256": "87870d95726faac1641b583cbbb6d8a0c22deab726bcaeac9bb06c350bc638b1",
+   "use": "process"
+  },
+  {
+   "path": "models/fw-base-quran/tokenizer.json",
+   "size": 2480466,
+   "sha256": "27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566",
+   "use": "process"
+  },
+  {
+   "path": "models/fw-base-quran/tokenizer_config.json",
+   "size": 827,
+   "sha256": "70e1ec9195ccd4baebf920c7e9f8cdd90f37a2b8aebcf305095c2dff074d1260",
+   "use": "process"
+  },
+  {
+   "path": "models/fw-base-quran/vocabulary.json",
+   "size": 1119969,
+   "sha256": "ec4bc27240fb6d7bb8b3d084a1257d98c0b04c16f76142ca0263459ce04436a2",
+   "use": "process"
+  },
+  {
+   "path": "models/w2v-quran-large/README.md",
+   "size": 1645,
+   "sha256": "ca32b5774f2a2b31e5abbe2fe7f9f4cf07c6947df80be4ce4f4cbff070d18158",
+   "use": "process"
+  },
+  {
+   "path": "models/w2v-quran-large/config.json",
+   "size": 2244,
+   "sha256": "56868371643cb1a350fa336b246882505c3aa87d86b31990808b426bb8175230",
+   "use": "process"
+  },
+  {
+   "path": "models/w2v-quran-large/model.safetensors",
+   "size": 1262037080,
+   "sha256": "bf65674a26eb4ef7042cedade96c3c8f8cbd04f3a7d1a68eadceec8ed0f99ecb",
+   "use": "process"
+  },
+  {
+   "path": "models/w2v-quran-large/preprocessor_config.json",
+   "size": 256,
+   "sha256": "ffc72f475cd79680d5d659fbaefc691cdbcee5c9703a15faf708a5e91452a8d8",
+   "use": "process"
+  },
+  {
+   "path": "models/w2v-quran-large/special_tokens_map.json",
+   "size": 96,
+   "sha256": "9046da57c270c8e74d0f38832b4adce269c9d914ef21d2a0925e7772152dd793",
+   "use": "process"
+  },
+  {
+   "path": "models/w2v-quran-large/tokenizer_config.json",
+   "size": 1120,
+   "sha256": "84233fa817d20ba6e3470dc33df489b8fa89d5f53323fd9fe8ea08a5b315d709",
+   "use": "process"
+  },
+  {
+   "path": "models/w2v-quran-large/vocab.json",
+   "size": 672,
+   "sha256": "60b9e6174798b6e1a92c92fb5935e32522aebaca4cdd1f481fd220346471644c",
+   "use": "translate"
+  },
+  {
+   "path": "models/w2vbert-quran/README.md",
+   "size": 9730,
+   "sha256": "a6d3dc2f7ee6f1e7d148820ba0b6b4e7bcaea983cc6121f7d738a83a8edae51d",
+   "use": "process"
+  },
+  {
+   "path": "models/w2vbert-quran/config.json",
+   "size": 1911,
+   "sha256": "1ecd17a99e081a6d686323db9302139a09aa9f4bafc1f303dfdb8f362151b711",
+   "use": "process"
+  },
+  {
+   "path": "models/w2vbert-quran/model.safetensors",
+   "size": 2422995060,
+   "sha256": "e55c952817e69643d0268385cf20441f9d66a24fc39d6af5e555a9527f51c80b",
+   "use": "process"
+  },
+  {
+   "path": "models/w2vbert-quran/vocab.json",
+   "size": 618,
+   "sha256": "7cb4881727ab13b93be13e2e793684d2f55b23c11b4b011dad41100f43241f98",
+   "use": "process"
+  },
+  {
+   "path": "morph/tight.json",
+   "size": 150986,
+   "sha256": "44aae5aee7e1bbdbdc802844f59eed1f705fce24ff208e6910709c87c624fb8d",
+   "use": "process"
+  },
+  {
+   "path": "pivot/abdel_haleem__sahih_international.npz",
+   "size": 1104074,
+   "sha256": "fa82abfb1e21dd3190432be4519a7164c39060834184eac6ef6c40924e5205e2",
+   "use": "translate"
+  },
+  {
+   "path": "pivot/bengali_rwwad__sahih_international.npz",
+   "size": 2492547,
+   "sha256": "c9afa76eecba9f5999b46b8b38879d80b7fffd488f3926a34fa080067721646f",
+   "use": "translate"
+  },
+  {
+   "path": "pivot/french_hamidullah__sahih_international.npz",
+   "size": 2047254,
+   "sha256": "9e40f8422de612f8bb4a414b53f81326f116f72fc7e7729184aa271e558c7fd3",
+   "use": "translate"
+  },
+  {
+   "path": "pivot/german_bubenheim__sahih_international.npz",
+   "size": 1606562,
+   "sha256": "8257216cf3206ff4ca1e558beeaee07d564dd3773499143feb0f8149242419bf",
+   "use": "translate"
+  },
+  {
+   "path": "pivot/hindi_umari__sahih_international.npz",
+   "size": 1533762,
+   "sha256": "b3bf460d254f3931af3f6c15b41c2c597e06f44b8daabb5e1ec489c4656ceb6e",
+   "use": "translate"
+  },
+  {
+   "path": "pivot/indonesian_kemenag__sahih_international.npz",
+   "size": 1538459,
+   "sha256": "d59372585806e547a8d94031ac8e9e81fcd12da7b1de3f2eff603fdfc94c7236",
+   "use": "translate"
+  },
+  {
+   "path": "pivot/persian_rwwad__sahih_international.npz",
+   "size": 2443428,
+   "sha256": "db676909d1bacd3e9890bf68fa758d1c7e34a962a31244f04f4b9fdf21caa61d",
+   "use": "translate"
+  },
+  {
+   "path": "pivot/pickthall__sahih_international.npz",
+   "size": 1068107,
+   "sha256": "72c28b91e05da20f65cbda7ebf956c990bbcc956176bf696291b77d5dba932b3",
+   "use": "translate"
+  },
+  {
+   "path": "pivot/russian_kuliev__sahih_international.npz",
+   "size": 2400222,
+   "sha256": "38830e609d6e2f1ba985a2fb0b6af3f3ae219b4caddae18140a1b6893f44d526",
+   "use": "translate"
+  },
+  {
+   "path": "pivot/spanish_garcia__sahih_international.npz",
+   "size": 2187401,
+   "sha256": "99486f5df52623f41c2027df630fce990ca7c605ec61c627fddf15ba4a303685",
+   "use": "translate"
+  },
+  {
+   "path": "pivot/turkish_ozek__sahih_international.npz",
+   "size": 3516731,
+   "sha256": "daac0545e3d3b858305508fff5b4150883ee7056bc1ca66bbc3c3b66fb7a18c8",
+   "use": "translate"
+  },
+  {
+   "path": "pivot/urdu_jalandhari__sahih_international.npz",
+   "size": 1631081,
+   "sha256": "aa6598e1bf8561aace02ac469d113c9b038ca9d7748c7e8ae2026d8e5f61771a",
+   "use": "translate"
+  },
+  {
+   "path": "pivot/urdu_junagarhi__sahih_international.npz",
+   "size": 1701015,
+   "sha256": "72eb7672d8e90ccf7939b9e551e8f32db66033de3042bf537125ddc81b127a00",
+   "use": "translate"
+  },
+  {
+   "path": "pivot/yusuf_ali__sahih_international.npz",
+   "size": 1152344,
+   "sha256": "6de92feedbc14f7424e2a86d3394135d9f6d497a4da40880929f3210a495d872",
+   "use": "translate"
+  },
+  {
+   "path": "profiles/abdel_haleem.json",
+   "size": 1764,
+   "sha256": "89fb72014161902c7f44e07bd529e146fff1b961cf5d86181d673795deae03b7",
+   "use": "translate"
+  },
+  {
+   "path": "profiles/bengali_rwwad.json",
+   "size": 4442,
+   "sha256": "a5c3b69b761977a2fd52a79684f165d78d70e192f0a029b33e8079ac6c06ddb3",
+   "use": "translate"
+  },
+  {
+   "path": "profiles/french_hamidullah.json",
+   "size": 1733,
+   "sha256": "d255fda182cf1bcac59474e030d3a7c8765e624e684dd9d73733e686c8ccdaf6",
+   "use": "translate"
+  },
+  {
+   "path": "profiles/german_bubenheim.json",
+   "size": 1771,
+   "sha256": "4e0a2b0157372c32e636617e26a4de45aac878a715a4a7629530702552083fac",
+   "use": "translate"
+  },
+  {
+   "path": "profiles/hindi_umari.json",
+   "size": 4687,
+   "sha256": "13d294c381bee0bdfb1c66b050fd808c2810800cac13957b336be3f59f73ea2f",
+   "use": "translate"
+  },
+  {
+   "path": "profiles/indonesian_kemenag.json",
+   "size": 2165,
+   "sha256": "366b56318a5f0a57a8ec57ca7d14779fbec932a5b5ed2241576c8c8c7bc1bb20",
+   "use": "translate"
+  },
+  {
+   "path": "profiles/persian_rwwad.json",
+   "size": 2908,
+   "sha256": "10963a8341771c3ace76258584c83c4bd64aeaf6f5935e2357f8eae83e964a98",
+   "use": "translate"
+  },
+  {
+   "path": "profiles/pickthall.json",
+   "size": 1739,
+   "sha256": "c23bba43679fa5d9453a12d509f0ca1758b19243d877c9b35a2fdd3fcfa80351",
+   "use": "translate"
+  },
+  {
+   "path": "profiles/russian_kuliev.json",
+   "size": 2057,
+   "sha256": "36890ed73a8edfbe8b0ad6686cf488b531337d268128c1e3c2b9c6f8c632c89a",
+   "use": "translate"
+  },
+  {
+   "path": "profiles/spanish_garcia.json",
+   "size": 1774,
+   "sha256": "649490cc7a36bfa57e9dabb8e0d9a7ce4f44c8ef55712a9909f53dc8aaacc79c",
+   "use": "translate"
+  },
+  {
+   "path": "profiles/turkish_ozek.json",
+   "size": 2214,
+   "sha256": "4755d2fcca1db269ea28e64f03f7aa6f7dc31ba73bc237f92fc6bb16d4881c64",
+   "use": "translate"
+  },
+  {
+   "path": "profiles/urdu_jalandhari.json",
+   "size": 3138,
+   "sha256": "70a2e29baf0088b00fa6c7ceb61957efe81b51a501c213a0cb9fc2b600342d26",
+   "use": "translate"
+  },
+  {
+   "path": "profiles/urdu_junagarhi.json",
+   "size": 3175,
+   "sha256": "ee377f852ea5febad93fba68996319a88983b1bb6abfee815b9bbb877e7725cc",
+   "use": "translate"
+  },
+  {
+   "path": "profiles/yusuf_ali.json",
+   "size": 1859,
+   "sha256": "35ad618ced01d0e1f62d154a58e01aea52e39129c22fecdbfa256ddb4f12c812",
+   "use": "translate"
+  },
+  {
+   "path": "qgraph.pkl",
+   "size": 9505195,
+   "sha256": "42b7ed870af8b38d2cc9321a1942f68fd490d1695cca6b2997087e804657580f",
+   "use": "process"
+  },
+  {
+   "path": "quran.json",
+   "size": 8806308,
+   "sha256": "c88e80b9ea4afe8fa879eee33b2441fb4be5b50065a153c7e091ff7db6dd8b3a",
+   "use": "translate"
+  },
+  {
+   "path": "translation_sources.json",
+   "size": 24721,
+   "sha256": "d27290e3ebbdfb4a9edb426a19effa0b41007b322f2a064288011bcba95fc485",
+   "use": "translate"
+  },
+  {
+   "path": "translations/abdel_haleem.json",
+   "size": 864729,
+   "sha256": "d7fa912f383ba2b7f0b169c655aeff9e392a532485570eac8a0d98dcec9f520b",
+   "use": "translate"
+  },
+  {
+   "path": "translations/bengali_rwwad.json",
+   "size": 5430456,
+   "sha256": "e127c8600cd861ec03b1a96aaa0bb4c26c9a3f1d1c72493080c2e1fdc9876326",
+   "use": "translate"
+  },
+  {
+   "path": "translations/french_hamidullah.json",
+   "size": 1015765,
+   "sha256": "98ea6f4856f14d6f4aa4146be3b9aed5f2877dc9a1286394cc68fb78c3f01086",
+   "use": "translate"
+  },
+  {
+   "path": "translations/german_bubenheim.json",
+   "size": 2039664,
+   "sha256": "85c30bbfc7b626946d9529c1f41565c258c4be9fca61dd906b7f9a4f92893147",
+   "use": "translate"
+  },
+  {
+   "path": "translations/hindi_umari.json",
+   "size": 5537342,
+   "sha256": "73c1600e37fa3e3defe602f98ef9b7c8e874f1981d96900af297eeaa585cbb08",
+   "use": "translate"
+  },
+  {
+   "path": "translations/indonesian_kemenag.json",
+   "size": 2481598,
+   "sha256": "54cbfe6302878174cba86c53b6165d344b18da4dd658747b4b4ca8ca76b4d6c4",
+   "use": "translate"
+  },
+  {
+   "path": "translations/persian_rwwad.json",
+   "size": 3295825,
+   "sha256": "29b5ac0ea71c50e68e7f7f8bdb6e9f721ae9b68935f7fb0fdb4c9b7351b87309",
+   "use": "translate"
+  },
+  {
+   "path": "translations/pickthall.json",
+   "size": 902683,
+   "sha256": "9c96e3003b182c267d2ab30c95fa1406361e6f08809aa2321bf6fe7b723337a2",
+   "use": "translate"
+  },
+  {
+   "path": "translations/russian_kuliev.json",
+   "size": 1491850,
+   "sha256": "dbfc90d34825f3c196a83b9bc8160224b23b87e8413c96fadfda209870b377e7",
+   "use": "translate"
+  },
+  {
+   "path": "translations/spanish_garcia.json",
+   "size": 2210581,
+   "sha256": "7c8cf53ee7fa05e9c41d5847e868603c1118240750191ee99d339c6b3d17a96f",
+   "use": "translate"
+  },
+  {
+   "path": "translations/turkish_ozek.json",
+   "size": 1987688,
+   "sha256": "ebc36808f5b1e1fa9af256df6b288710ef9e0586d8ea5e6d25f29940eeeab4b5",
+   "use": "translate"
+  },
+  {
+   "path": "translations/urdu_jalandhari.json",
+   "size": 1487944,
+   "sha256": "1d00d8ea0057948f481290d235ea81c40732c9fa0567eae3948a8511d08f24d8",
+   "use": "translate"
+  },
+  {
+   "path": "translations/urdu_junagarhi.json",
+   "size": 7433539,
+   "sha256": "bf3bfaa27f3aa2afccbf6f6a3385599b23053a9318451dee3794642801aea0a0",
+   "use": "translate"
+  },
+  {
+   "path": "translations/yusuf_ali.json",
+   "size": 980894,
+   "sha256": "9895fbc734276b0259f72fc3d296e7a7ef0cbfbc2595dfce7ca75ba0181b4209",
+   "use": "translate"
+  }
+ ]
+}

@@ -1,10 +1,9 @@
 """tests/test_complete.py - voiced islands (tools/slots.py), acoustic repeat matching (tools/dtwmatch.py) and repeat-by-example (tools/complete.py) on synthetic input.
 usage: python tests/test_complete.py   (every check prints PASS / FAIL; exit code 1 on a failure)"""
 import sys,os
-ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0,ROOT+'/tools'); sys.path.insert(0,ROOT)
 import numpy as np
-import slots as SL,dtwmatch as DM,complete as CP
-from qtext import VERSE_START,WORDS,Q
+from quran_engine.core import slots as SL,dtwmatch as DM,complete as CP
+from quran_engine.core.qtext import VERSE_START,WORDS,Q
 bad=[]
 def check(name,ok,info=''):
     print(('PASS ' if ok else 'FAIL ')+name+(('  '+str(info)) if info and not ok else ''));
@@ -61,7 +60,7 @@ class Counter:
     n=0
     def __call__(self): Counter.n+=1; return None
 g1=VERSE_START[(1,2)]; wd=[dict(g=g1+i,start=1.0+0.5*i,end=1.4+0.5*i) for i in range(4)]
-Fq=unit(rng.randn(800,D)); lpq=np.log(np.full((800,len(__import__('ctcdec').VOCAB)),1.0/len(__import__('ctcdec').VOCAB),np.float32))
+Fq=unit(rng.randn(800,D)); lpq=np.log(np.full((800,len(__import__('quran_engine.core.ctcdec',fromlist=['_']).VOCAB)),1.0/len(__import__('quran_engine.core.ctcdec',fromlist=['_']).VOCAB),np.float32))
 Counter.n=0; CP.repeat_by_example(wd,[(1.0,3.4)],Fq,16.0,ears=(lpq,Counter()))
 check('repeat_by_example: no suspect stretch -> the second ear is never loaded',Counter.n==0,Counter.n)
 # ---- several repeats of one phrase in one recording are all found (no repair-count limit)

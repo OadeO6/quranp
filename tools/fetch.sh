@@ -2,6 +2,7 @@
 # Downloads what the checks need, and tries again when the network hiccups.
 # Usage: tools/fetch.sh go <module folder>...   the modules, and the Go tools they name, built
 #        tools/fetch.sh images                  the images the tests start
+#        tools/fetch.sh ffmpeg                  ffmpeg, on a CI machine
 #
 # Without it one lost connection in the middle of a check fails the whole check. Everything is
 # pinned elsewhere: in the go.mod and go.sum files, dev/compose.yml and uv.lock.
@@ -43,13 +44,19 @@ fetch_images() {
   try_again docker pull --quiet "$cleaner"
 }
 
+fetch_ffmpeg() {
+  try_again sudo apt-get update --quiet
+  try_again sudo apt-get install --yes --quiet --no-install-recommends ffmpeg
+}
+
 what=${1:-}
 shift || true
 case "$what" in
   go) fetch_go "$@" ;;
   images) fetch_images ;;
+  ffmpeg) fetch_ffmpeg ;;
   *)
-    echo "usage: tools/fetch.sh go <module folder>... | images" >&2
+    echo "usage: tools/fetch.sh go <module folder>... | images | ffmpeg" >&2
     exit 2
     ;;
 esac

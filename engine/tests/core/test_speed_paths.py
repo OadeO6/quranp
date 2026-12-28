@@ -5,13 +5,12 @@
   3. the second model's whole-file windows read side by side == one after the other (needs its files; skipped without them)
 usage: python tests/test_speed_paths.py      (1 and 2 load no model)"""
 import sys,os,tempfile
-ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0,ROOT+'/tools'); sys.path.insert(0,ROOT)
 import numpy as np,soundfile as sf,torch
 bad=[]
 def check(name,ok,info=''):
     print(('PASS ' if ok else 'FAIL ')+name+(('  '+str(info)) if info and not ok else ''),flush=True)
     if not ok: bad.append(name)
-import ctcll as CL
+from quran_engine.core import ctcll as CL
 # ---- 1. likelihoods
 def torch_ll(lpw,seqs):
     T=lpw.shape[0]; N=len(seqs); L=max(1,max(len(s) for s in seqs)); tg=torch.zeros(N,L,dtype=torch.long); tl=torch.zeros(N,dtype=torch.long)
@@ -31,7 +30,7 @@ n=7; first=CL.null_stats(lpw,n); again=CL.null_stats(lpw.copy(),n)
 st=np.random.RandomState(7+n).randint(0,len(CL._LS)-n-1,size=40); nl=CL.ll_batch(lpw,[CL._LS[s:s+n] for s in st])/n
 check('null_stats from its cache equals the value computed afresh, and another window gets its own',first==again==(float(nl.mean()),float(nl.std())) and CL.null_stats(lpw[::-1].copy(),n)!=first)
 # ---- 2. who reads what
-import repair as RP,analyze_video as AV,ear2 as E2
+from quran_engine.core import repair as RP,analyze_video as AV,ear2 as E2
 class _W:
     calls=[]
     def transcribe(self,x,**k):
@@ -81,7 +80,7 @@ if E2.available():
         check('the second model\'s windows read side by side give the posteriors of one after the other',np.array_equal(a,b),float(np.abs(a-b).max()))
 else: print('SKIP the second model\'s files are not installed')
 # the word spotter (probe.spot and its random-string baseline) against the recursion written out in Python
-import probe as PB
+from quran_engine.core import probe as PB
 def ref_spot(w,toks):
     T=len(w); n=len(toks); NEG=np.float32(-1e9)
     if n==0 or T<n: return -99.0,[]
@@ -108,7 +107,7 @@ for T,n,hole in ((40,6,False),(25,25,False),(8,12,False),(60,9,True),(90,1,False
     same&=all(x==y or (x!=x and y!=y) for x,y in zip(m1,m2))
 check('the compiled word spotter and its random-string baseline equal the written-out recursion',same)
 # the third model's position term: the same numbers as the library's own function
-import ear3 as E3
+from quran_engine.core import ear3 as E3
 try:
     import types,transformers.models.wav2vec2_bert.modeling_wav2vec2_bert as MB
     lib=MB._apply_relative_key_position_encoding
@@ -120,7 +119,7 @@ try:
         check('the third model\'s position term equals the library\'s',a.shape==b.shape and float((a-b).abs().max())<1e-6,float((a-b).abs().max()))
 except (ImportError,AttributeError) as e: print('SKIP the library has no such function:',e)
 # the third model is asked only for sound the first ear barely hears
-import analysis2 as A2,ctcdec as CD
+from quran_engine.core import analysis2 as A2,ctcdec as CD
 def spikes(per_s,dur=4.0):
     lp=np.full((int(dur/0.02),len(CD.VOCAB)),np.log(1e-4),np.float32); lp[:,CD.BLANK]=np.log(0.99); lt=[CD.VOCAB[c] for c in 'بتجدرسقلمن']
     for i in range(int(per_s*dur)):
@@ -132,13 +131,13 @@ A2._ear3('kq','w',spikes(6.0))(0.0,4.0); loud=list(asked)
 A2._ear3('kq','w',spikes(1.5))(0.0,4.0)
 check('a stretch the first ear follows (6 letters/s) is not sent to the third model; a barely heard one (1.5) is',not loud and asked==[(0.0,4.0)],(round(A2.heard_rate(spikes(6.0),0,4),1),round(A2.heard_rate(spikes(1.5),0,4),1),loud,asked))
 # the second acoustic pass over an enhanced copy is not made for sound the first ear follows
-import voiceflow as VFM
+from quran_engine.core import voiceflow as VFM
 db=np.full(int(8.0/VFM.FR),-20.0,np.float32); f0=np.full(len(db),150.0,np.float32); vf8=VFM.VoiceFlow(db,f0)
 two=np.concatenate([spikes(6.0),spikes(1.0)])          # 4 s heard at 6 letters/s, then 4 s at 1
 r_all=A2.unexplained_rate(two,vf8,[]); r_late=A2.unexplained_rate(two,vf8,[(0.0,3.7)]); r_early=A2.unexplained_rate(two,vf8,[(4.3,8.0)])
 check('the heard rate is taken over the unexplained sound only',3.0<r_all<4.0 and r_late<1.5 and r_early>5.0,(round(r_all,2),round(r_late,2),round(r_early,2)))
 # a pass does not run on from one surah into the next without a basmala
-from qtext import WORDS as _WO,VERSE_START
+from quran_engine.core.qtext import WORDS as _WO,VERSE_START
 def said(txt,dur=20.0):
     lp=np.full((int(dur/0.02),len(CD.VOCAB)),np.log(1e-4),np.float32); lp[:,CD.BLANK]=np.log(0.99); f=100
     for ch in txt:

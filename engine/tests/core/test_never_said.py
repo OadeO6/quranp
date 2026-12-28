@@ -5,10 +5,9 @@
   4. verbatim_verses: a verse spelled by an uncovered stretch is added with word times inside it; ordinary letters, a covered stretch, a stretch spelling half a verse are not
 usage: python tests/test_never_said.py"""
 import sys,os
-ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0,ROOT+'/tools'); sys.path.insert(0,ROOT)
 os.environ.setdefault('QURAN_FORCE_UNVERIFIED','1')
-import numpy as np,probe as PB,ctcdec as C,repair as RP,complete as CP
-from qtext import VERSE_START,WORDS
+import numpy as np; from quran_engine.core import probe as PB,ctcdec as C,repair as RP,complete as CP
+from quran_engine.core.qtext import VERSE_START,WORDS
 bad=[]
 def check(name,ok,info=''):
     print(('PASS ' if ok else 'FAIL ')+name+(('  '+str(info)) if info and not ok else ''))
@@ -107,31 +106,31 @@ lpq_=speech(speech(synth(sp1+sq+sb,t),s0,s0+6.0,1),s1,s1+5.8,2); wq=[W(g,a,b) fo
 newq,rowsq=CP.lookalikes([dict(w) for w in wq],lpq_)
 check('a quotation inside a talk is never rewritten into the text the order expects',rowsq==[] and [w['g'] for w in newq]==[w['g'] for w in wq],rowsq)
 # a verse recited with one word left out (first, middle, last) is never captioned whole
-v=[G(59,22,i) for i in range(1,len(__import__('qtext').Q['59']['verses'][21]['words'])+1)]
+v=[G(59,22,i) for i in range(1,len(__import__('quran_engine.core.qtext',fromlist=['_']).Q['59']['verses'][21]['words'])+1)]
 for name_,said in (('first',v[1:]),('a middle',v[:3]+v[4:]),('the last',v[:-1])):
     s_=[(2.0+0.8*i,2.7+0.8*i,g) for i,g in enumerate(said)]; lp_=synth(s_,s_[-1][1]+3)
     ad,_,_=CP.verbatim_verses([],[(1.9,s_[-1][1]+0.1)],lp_)
     check('a verse with %s word left out is not captioned whole'%name_,not any(w['g'] not in set(said) for w in ad),[WORDS[w['g']][:3] for w in ad if w['g'] not in set(said)])
 # the ending of a verse said again is not another verse that reads the same (3:50 ends like 26:108)
-v350=[G(3,50,i) for i in range(1,len(__import__('qtext').Q['3']['verses'][49]['words'])+1)]
+v350=[G(3,50,i) for i in range(1,len(__import__('quran_engine.core.qtext',fromlist=['_']).Q['3']['verses'][49]['words'])+1)]
 fs=[(1.0+0.8*i,1.7+0.8*i,g) for i,g in enumerate(v350)]; e1=fs[-1][1]; rp=[(e1+1.5+0.8*i,e1+2.2+0.8*i,g) for i,g in enumerate(v350[-3:])]
 lp_=synth(fs+rp,rp[-1][1]+2); ad,_,_=CP.verbatim_verses([W(g,a,b) for a,b,g in fs],[(0.9,e1+0.1),(e1+1.4,rp[-1][1]+0.1)],lp_)
 check('a repeated verse ending is not captioned as another verse with the same words',ad==[],[WORDS[w['g']][:3] for w in ad])
 # speech between a basmala and the second verse is not the surah's spelled letters
-FB=[len(__import__('qtext').WORDS)-4+i for i in range(4)]
+FB=[len(__import__('quran_engine.core.qtext',fromlist=['_']).WORDS)-4+i for i in range(4)]
 class VFo:
     pass
 okl=True
 for s_ in (2,29,36):
     bm=[(0.5+0.7*i,0.5+0.7*i+0.6,g) for i,g in enumerate(FB)]; t0_=bm[-1][1]+0.8; t1_=t0_+4.0
-    chain=[G(s_,2,i) for i in range(1,len(__import__('qtext').Q[str(s_)]['verses'][1]['words'])+1)][:5]
+    chain=[G(s_,2,i) for i in range(1,len(__import__('quran_engine.core.qtext',fromlist=['_']).Q[str(s_)]['verses'][1]['words'])+1)][:5]
     cs=[(t1_+0.3+0.8*i,t1_+1.0+0.8*i,g) for i,g in enumerate(chain)]; total=cs[-1][1]+1
     lp_=speech(synth(cs,total),t0_,t1_,s_); b1=synth([(a,b,G(1,1,i+1)) for i,(a,b,_) in enumerate(bm)],total); lp_[:int(bm[-1][1]/FR)+2]=b1[:int(bm[-1][1]/FR)+2]
     words_=[W(g,a,b) for a,b,g in bm+cs]; un=[(0.45,bm[-1][1]+0.05),(t0_,t1_),(cs[0][0]-0.02,total-0.9)]
     _,rows_=CP.opening_words(words_,un,[(a,b) for a,b,g in bm],ears=(lp_,None)); okl=okl and not rows_
 check('speech between a basmala and the second verse is never captioned as the opening letters',okl)
 # ---- 7. follow-up review: a captioned word next to a spelled verse is never thrown out; a verse ending recited for the first time is not another verse; a second of talk is not the opening letters
-from qtext import Q as Q_
+from quran_engine.core.qtext import Q as Q_
 verse_=lambda s,a:[G(s,a,i) for i in range(1,len(Q_[str(s)]['verses'][a-1]['words'])+1)]
 def at(ids,t0,d=0.8): return [(t0+d*i,t0+d*i+d-0.1,g) for i,g in enumerate(ids)]
 lost_=[]
@@ -160,7 +159,7 @@ def letters_case(s_,sound_s,letters):
     for k,(dt,ch) in enumerate(letters): f=int((t0_+dt)/FR); lp_[f,:]=np.log(1e-4); lp_[f,ch]=np.log(0.97)
     b1=synth([(a,b,G(1,1,i+1)) for i,(a,b,_) in enumerate(bm)],total); lp_[:int(bm[-1][1]/FR)+2]=b1[:int(bm[-1][1]/FR)+2]
     words_=[W(g,a,b) for a,b,g in bm+cs]; _,rows_=CP.opening_words(words_,[(0.45,bm[-1][1]+0.05),(t0_,t1_),(cs[0][0]-0.02,total-0.9)],[(a,b) for a,b,g in bm],ears=(lp_,None)); return rows_
-import probe as PB_
+from quran_engine.core import probe as PB_
 own36=[int(x) for x in PB_.word_letters(G(36,1,1))]
 check('a breath or a hum (voiced, no letters) between a basmala and verse 2 is not captioned as the opening letters',all(not letters_case(36,L,[]) for L in (1.7,2.5,4.0)))
 check('the same stretch with the opener\'s own letters at the pace of held letter names IS the opening letters',bool(letters_case(36,4.0,[(0.3,own36[0]),(1.8,own36[1])])),letters_case(36,4.0,[(0.3,own36[0]),(1.8,own36[1])]))

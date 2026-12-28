@@ -11,11 +11,10 @@
   6. a caption of another surah inside a one-surah recitation goes (5:7:14-17 between 35:22 and 35:23); not with evidence of its own, not when the clip readers write it, not without a dominant surah
 usage: python tests/test_round27.py"""
 import sys,os,warnings,types; warnings.filterwarnings('ignore')
-ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0,ROOT+'/tools'); sys.path.insert(0,ROOT)
 os.environ.setdefault('QURAN_FORCE_UNVERIFIED','1')
 import verse_audit as VAU
-import numpy as np,probe as PB,ctcdec as C,repair as RP,realign as RA,narrative as NA,edgecomp as EC
-from qtext import VERSE_START,WORDS
+import numpy as np; from quran_engine.core import probe as PB,ctcdec as C,repair as RP,realign as RA,narrative as NA,edgecomp as EC
+from quran_engine.core.qtext import VERSE_START,WORDS
 bad=[]
 def check(name,ok,info=''):
     print(('PASS ' if ok else 'FAIL ')+name+(('  '+str(info)) if info and not ok else ''))

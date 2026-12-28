@@ -32,6 +32,22 @@ process-cpu = [
 requires = ["uv_build>=0.13.6,<0.14"]
 build-backend = "uv_build"
 
+[tool.pytest.ini_options]
+addopts = ["--import-mode=importlib", "--strict-markers", "--strict-config"]
+markers = [
+  "bundle: reads the model and data bundle",
+  "core: came with the core, and needs the speech models' libraries",
+]
+filterwarnings = [
+  "error",
+  # The core opens its tables without closing them, and stays as it was moved (0092).
+  "ignore:unclosed file:ResourceWarning",
+]
+xfail_strict = true
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+timeout = 120
+
 [tool.uv.sources]
 torch = [{ index = "pytorch-cpu", extra = "process-cpu" }]
 

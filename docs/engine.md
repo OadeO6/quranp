@@ -26,6 +26,18 @@ text   = translate(result, source="yusuf_ali")        # no models needed
 * Failures come back as clear kinds: unusable audio, too long, out of memory, cancelled, internal error.
 * What `process` returns is in [contracts/result](contracts/result.md).
 
+## The light parts, and the bundle
+
+`quran_engine.audio` and `quran_engine.translate` are what the backend installs. They need no speech models and load no large library.
+
+* **`audio`** makes the working audio of a file, 16 kHz mono FLAC, and its audio hash. **Which ffmpeg decodes a file can change its samples**, so exactly one version is accepted, 6.1.1, and the extractor's own version is part of the hash. It refuses what isn't audio or is too long, and containers that name other files (a playlist called `.mp4` would make ffmpeg read them). A recording that is too long is refused before the work only if its file states its length: MP4 and its family with a length in the index, WAV, FLAC, AIFF, CAF, W64 and MP3. For the others the length would be guessed from time stamps, so they are decoded first. **A failure is never taken for an answer.** The core would go on when a look at the file fails, and could make silence of a good recording; so it only gets to see programs that did their work. And the result is looked at too: if it is quiet, the channels are mixed the other way as well, and if that is many times louder, they had cancelled each other, and it is taken. If a program couldn't do its work for a reason that lies with us (killed, not started, no answer, no thread or room left, couldn't read on), the extraction may be tried again; if the file made it fail, or kept it busy for longer than it may compute, the file is refused.
+* **The samples also depend a little on the processor:** ffmpeg calculates with FMA where the processor has it, as every x86 server of the last ten years does, and slightly differently without it (173 of 320,250 samples in one AAC recording). The same sound extracted on both kinds gets two audio hashes and is processed twice; a wrong match is impossible. So the extract workers all run on x86 with AVX2 and FMA; an ARM machine would be a change of the extractor.
+* **`translate`** lists the sources with their status and credit line and makes the text of one for the captions of a result. One call at a time; a source is loaded when it is first used.
+
+**The bundle** is the folder with the models and texts, 113 files and 4.4 GB, of which `translate` needs 86. It isn't in the repository: `quran_engine/bundle/manifest.json` names every file with its size and checksum, and is. A program checks its folder against the manifest when it starts (a file too many counts too, because the core uses some texts whenever they are there), and `just check-engine-whole` reads every byte of it. For now the bundle lies on our development machine; where it is kept for servers comes with releases ([processor](processor.md#releasing-a-new-engine-build)).
+
+**One file in it was a hidden download:** the Whisper model came without its `tokenizer.json`, so the library fetched openai/whisper-tiny's from the internet, or from a cache that happened to be there. Our checks run the engine offline, so a missing file shows.
+
 ## What we leave behind from the experiment
 
 | today | the trouble it causes | instead |

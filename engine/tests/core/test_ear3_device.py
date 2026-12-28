@@ -5,8 +5,7 @@
   4. with CUDA present the switch is taken as given
 usage: python tests/test_ear3_device.py      (no model is loaded)"""
 import sys,os
-ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0,ROOT+'/tools'); sys.path.insert(0,ROOT)
-import ear3,torch
+import torch; from quran_engine.core import ear3
 bad=[]
 def check(name,ok,info=''):
     print(('PASS ' if ok else 'FAIL ')+name+(('  '+str(info)) if info and not ok else ''),flush=True)

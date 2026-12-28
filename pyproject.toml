@@ -64,10 +64,15 @@ ignore = [
   "TC001", "TC002", "TC003",  # Pydantic and FastAPI need annotations at run time
 ]
 
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"quran_engine.core".msg = "Use quran_engine.audio, .translate or .process; the core is the engine's own (0092)."
+
 [tool.ruff.lint.per-file-ignores]
+"engine/**" = ["TID251"]  # the package around the core is what may use it
 "**/tests/**" = [
   "T201",     # what a test measured is worth printing
   "ASYNC110", # asking again until something is so is what many tests are about
+  "ASYNC221", "ASYNC240", # a test has the event loop to itself, and may block it
   "INP001",   # test folders are not packages
   "PLR2004",  # expected numbers are clearest written where they are checked
   "PT012",    # a transaction that must fail as a whole is more than one statement
@@ -86,7 +91,17 @@ strict = true
 plugins = ["pydantic.mypy"]
 python_version = "3.12"
 warn_unreachable = true
+exclude = ["engine/src/quran_engine/core/", "engine/tests/core/"]
 enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool", "possibly-undefined"]
+
+[[tool.mypy.overrides]]
+module = "quran_engine.core.*"  # it has no types (decision 0092)
+follow_imports = "skip"
+ignore_errors = true
+
+[[tool.mypy.overrides]]
+module = "soundfile"  # it has none either
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 addopts = ["--import-mode=importlib", "--strict-markers", "--strict-config"]

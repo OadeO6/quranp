@@ -4,10 +4,9 @@
   2. nothing else moves: a clean recitation, a repeat of a whole verse, a run whose label came from independent evidence, a phrase with too many look-alikes, a surah that opens after the basmala
 usage: python tests/test_narrative.py"""
 import sys,os,warnings; warnings.filterwarnings('ignore')
-ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0,ROOT+'/tools'); sys.path.insert(0,ROOT)
 os.environ.setdefault('QURAN_FORCE_UNVERIFIED','1')
-import narrative as NA
-from qtext import VERSE_START,WORDS
+from quran_engine.core import narrative as NA
+from quran_engine.core.qtext import VERSE_START,WORDS
 bad=[]
 def check(name,ok,info=''):
     print(('PASS ' if ok else 'FAIL ')+name+(('  '+str(info)) if info and not ok else ''))

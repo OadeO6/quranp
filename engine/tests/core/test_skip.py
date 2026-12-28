@@ -5,9 +5,8 @@ The care the owner asked for (no invented word, no verse mixed up): chains of >=
 by 'huwa' in 2:255 and by 'ana' in 20:14) is refused, at most two words, no pause inside a verse, no stray between, no repeat on screen, no unexplained voiced sound in the pause at an edge.
 Every refusal fails when its guard is removed.   usage: python3 tests/test_skip.py   (exit 1 on a failure)"""
 import sys,os,warnings; warnings.filterwarnings('ignore')
-ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0,ROOT+'/tools'); sys.path.insert(0,ROOT)
-import repair as RP,probe as PB,qjson2 as QJ
-from qtext import VERSE_START,WORDS,Q
+from quran_engine.core import repair as RP,probe as PB,qjson2 as QJ
+from quran_engine.core.qtext import VERSE_START,WORDS,Q
 g=lambda s,a,w: VERSE_START[(s,a)]+w-1
 nw=lambda s,a: len(Q[str(s)]['verses'][a-1]['words'])
 fails=[]

@@ -7,10 +7,9 @@
   4. quotations inside speech (the owner's decision on the taraweeh supplications): a short stretch of verse captions with voiced sound that no caption explains on BOTH sides is flagged `quoted`, nothing else changes
 usage: python tests/test_round28.py"""
 import sys,os,warnings; warnings.filterwarnings('ignore')
-ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0,ROOT+'/tools'); sys.path.insert(0,ROOT)
 os.environ.setdefault('QURAN_FORCE_UNVERIFIED','1')
-import narrative as NA,repair as RP,complete as CP
-from qtext import VERSE_START,WORDS
+from quran_engine.core import narrative as NA,repair as RP,complete as CP
+from quran_engine.core.qtext import VERSE_START,WORDS
 bad=[]
 def check(name,ok,info=''):
     print(('PASS ' if ok else 'FAIL ')+name+(('  '+str(info)) if info and not ok else ''))
@@ -57,7 +56,7 @@ ist3=[W(16,98,1,49.76,50.32),W(16,98,2,50.52,51.16),W(16,98,3,51.28,52.32),W(16,
 r7=RP.pass_formula_in_verse([dict(w) for w in ist3],[])
 check('formula in verse: verse word 4 stretched over the whole formula: 16:98:1-8, word 4 ends where word 5 begins, the lone a\'udhu on it goes',[lab(w) for w in sorted(r7,key=lambda w:w['start'])]==[(16,98,k) for k in range(1,9)] and not any(WORDS[w['g']][0]<=0 for w in r7) and abs([w for w in r7 if lab(w)==(16,98,4)][0]['end']-53.44)<1e-6,[(lab(w),w['start'],w['end']) for w in r7])
 # ---- 3. repeat by example: held ends (the consequence of a refused copy)
-import complete as CP
+from quran_engine.core import complete as CP
 inst=[W(96,6,1,32.05,32.56),W(96,6,2,34.3,35.34),W(96,6,3,35.42,37.22),W(96,6,4,37.22,37.42)]
 tail=[W(96,7,1,38.16,38.30,'L'),W(96,7,2,38.30,38.64,'L')]
 cur=[dict(w) for w in inst+tail+[W(96,8,1,39.72,41.2)]]; tw=[cur[0],cur[1],cur[2],cur[3],cur[4],cur[5]]; rows=[]
@@ -70,7 +69,7 @@ cur3=[dict(w) for w in inst+[W(96,7,2,38.30,38.64,'L')]]; r3=CP.held_ends(cur3,[
 check('repeat: next-verse words that do not start at its first word are not touched',len(r3)==len(cur3))
 check('repeat: the restart window is part of the gate (2 s)',CP.P_GATE.get('restart_s')==2.0)
 # ---- 5. confidence and review
-import qjson2 as QJ
+from quran_engine.core import qjson2 as QJ
 segs=[dict(ws=[W(96,12,1,73.6,74.0)]),dict(ws=[W(36,1,1,0.0,2.7)]),dict(ws=[W(2,255,1,10.0,14.0),W(2,255,2,14.1,15.0)]),dict(ws=[W(2,2,1,5.0,5.4)])]
 out=[dict(id=i+1,type='verse') for i in range(4)]
 fake=[dict(i=0,z=0.5,dur=0.4,alike=3,rate=6.0),dict(i=1,z=1.4,dur=2.7,alike=0,rate=12.0),dict(i=2,z=9.0,dur=5.0,alike=0,rate=4.0),dict(i=3,z=8.0,dur=0.4,alike=0,rate=11.0)]
@@ -84,7 +83,7 @@ check('confidence: faster than any recitation is too_fast',out[3].get('doubt')==
 check('confidence: the rule constants are the calibrated ones',QJ.CONF_RULE==dict(z=2.0,short=0.8,alike=1,rate=10.0))
 check('review: informational codes do not ask for a review, the others do',{'quoted_in_speech','stereo_out_of_phase','no_sound','words_skipped'}.isdisjoint(QJ.REVIEW_CODES) and {'words_missing','mostly_unexplained','verse_open_start'}<=QJ.REVIEW_CODES)
 # ---- 4. quotations inside speech
-import qjson2 as QJ
+from quran_engine.core import qjson2 as QJ
 class VF:
     def __init__(s,units): s.u=units
     def units(s,m): return s.u
@@ -136,7 +135,7 @@ check('quotation: a hole of 5 s between captions that continue each other joins 
 o,w=run([(0,9.5),(10,45)],[seg(10,16,2,201,(4,8)),seg(22.5,28.5,3,5,(1,6))],dur=60.0)
 check('quotation: a hole before a JUMP to another surah is no hole inside a chain: two blocks',len(w)==1 and len(w[0]['ranges'])==2 and all(d.get('quoted') for d in o),(o,w))
 # ---- 6. the Fatiha between takbirs; every word of a quotation is heard
-import numpy as np, probe as PB, ctcdec as C
+import numpy as np; from quran_engine.core import probe as PB,ctcdec as C
 o,w=run([(0,9.5),(10,40),(40.5,60)],[seg(10,13,1,2,(1,4)),seg(13.4,16,1,3,(1,2)),seg(16.4,40,1,7,(1,9))])
 check('quotation: a chain that OPENS a surah (the Fatiha from 1:2, between takbirs) is a recitation, never marked',not any(d.get('quoted') for d in o) and w==[],(o,w))
 o,w=run([(0,9.5),(10,40),(40.5,60)],[seg(10,25,36,12,(1,8)),seg(25.4,40,36,13,(1,6))])

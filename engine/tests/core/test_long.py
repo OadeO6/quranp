@@ -6,8 +6,8 @@
   4. a SIXTY MINUTE recording through audio_feats under a hard address-space limit: it must finish, with a peak resident memory far below the 0.36 GB per minute of the whole-file code
      (control: the whole-file formulas of the earlier code do NOT fit under the same limit at 12 minutes, so the limit bites)
 usage: python tests/test_long.py [--quick]      (--quick: 15 minutes instead of 60 in check 4; no models are loaded, no GPU, ~3 min)"""
+from quran_engine.places import DATA
 import sys,os,subprocess,tempfile,json,time
-ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0,ROOT+'/tools'); sys.path.insert(0,ROOT)
 import numpy as np,soundfile as sf
 bad=[]
 def check(name,ok,info=''):
@@ -16,7 +16,7 @@ def check(name,ok,info=''):
 import long_reference as LR
 from long_reference import SR,voiced,ref_feats,ref_logmel,ref_hf_level
 # ---- 1. block-wise features == whole-file formulas
-import analyze_video as AV,periodicity as PR,dtwmatch as DM
+from quran_engine.core import analyze_video as AV,periodicity as PR,dtwmatch as DM
 with tempfile.TemporaryDirectory() as td:
     x=voiced(40.0); w=td+'/a.wav'; sf.write(w,x,SR,subtype='FLOAT'); old=ref_feats(x); fb0,pb0=AV.FEAT_BLOCK,PR.PER_BLOCK
     voiced_=lambda f:(f>75)&(f<480)
@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory() as td:
     for L in (640,1000,1601,3217): xs=voiced(L/SR,seed=L)[:L]; sf.write(w,xs,SR,subtype='FLOAT'); AV.FEAT_BLOCK=17; PR.PER_BLOCK=9; o=ref_feats(xs); nw=AV.audio_feats('t',w); AV.FEAT_BLOCK,PR.PER_BLOCK=fb0,pb0; check('audio_feats of a recording of only %d samples equals the whole-file formulas'%L,same(o,nw),worst(o,nw))
     xm=voiced(30.0,seed=5); DM.FEAT_BLOCK=700; f_new=DM.features(xm); DM.FEAT_BLOCK=6000; f_new2=DM.features(xm); f_old=ref_logmel(xm)
     check('dtwmatch.features in blocks of 700 and 6000 frames equals the whole-file formula',np.array_equal(f_new,f_old) and np.array_equal(f_new2,f_old),float(np.abs(f_new-f_old).max()))
-    import hf_features as HF; xh=voiced(35.0,seed=11); sf.write(w,xh,SR,subtype='FLOAT'); eh=ref_hf_level(sf.read(w,dtype='float32')[0]); hb0=HF.HF_BLOCK
+    from quran_engine.core import hf_features as HF; xh=voiced(35.0,seed=11); sf.write(w,xh,SR,subtype='FLOAT'); eh=ref_hf_level(sf.read(w,dtype='float32')[0]); hb0=HF.HF_BLOCK
     for hb in (6000,333,7): HF.HF_BLOCK=hb; check('hf_features.hf_level in blocks of %d frames equals the spectrogram of the whole recording'%hb,np.array_equal(HF.hf_level('t',w),eh))
     HF.HF_BLOCK=hb0
     # ---- 2. read_window == slicing
@@ -44,8 +44,8 @@ with tempfile.TemporaryDirectory() as td:
     check('read_window returns exactly what slicing a read of the whole file returns (mono, stereo, edges, empty, past the end)',okw,why)
 # ---- 3a. alignment tables are bounded: a long continuous recitation is retrieved in pieces (the rescue retrieval once asked for 24 GB on an 80 minute recording)
 os.environ.setdefault('QURAN_FORCE_UNVERIFIED','1')
-import ctcdec as C,align_spans as A,probe as PB
-from qtext import VERSE_START,WORDS
+from quran_engine.core import ctcdec as C,align_spans as A,probe as PB
+from quran_engine.core.qtext import VERSE_START,WORDS
 def synth_recitation(g0,nwords,per_word=0.55,gap=0.1,pause_every=12,pause=0.7):
     t=0.2; spec=[]
     for i in range(nwords):
@@ -58,7 +58,7 @@ def synth_recitation(g0,nwords,per_word=0.55,gap=0.1,pause_every=12,pause=0.7):
         f=int((b+0.02)/0.02); lp[f,:]=np.log(1e-4); lp[f,C.WORD_SEP]=np.log(0.97)
     return lp,spec
 lpL,spec=synth_recitation(VERSE_START[(2,1)],1400)          # about 15 minutes of al-Baqarah without a break
-rwL=C.greedy(lpL); big=__import__('retrieve').decode(rwL)
+rwL=C.greedy(lpL); big=__import__('quran_engine.core.retrieve',fromlist=['_']).decode(rwL)
 check('the synthetic long recitation is long enough that one retrieved span would not fit',max(A.cells_of(lpL,rwL,x,0.25) for x in big if not x.get('formula'))>A.ALIGN_MAX_CELLS,[A.cells_of(lpL,rwL,x,0.25) for x in big][:4])
 t_=time.time(); sp=A.bounded_decode(lpL,rwL,margin=0.25)
 cells=[A.cells_of(lpL,rwL,x,0.25) for x in sp if not x.get('formula')]
@@ -70,13 +70,13 @@ for x in sp:
 want={g for _,_,g in spec}
 check('bounded_decode: the pieces still cover the recitation (>= 95 %% of its words; got %.1f %%)'%(100*len(got&want)/len(want)),len(got&want)>=0.95*len(want))
 short,_=synth_recitation(VERSE_START[(55,1)],60); rws=C.greedy(short)
-check('bounded_decode leaves a short recording exactly as retrieve.decode gives it',A.bounded_decode(short,rws)==__import__('retrieve').decode(rws))
+check('bounded_decode leaves a short recording exactly as retrieve.decode gives it',A.bounded_decode(short,rws)==__import__('quran_engine.core.retrieve',fromlist=['_']).decode(rws))
 try: C.forced_align(np.zeros((200000,len(C.VOCAB)),np.float32),[5]*10000); okf=False
 except MemoryError as e: okf='align shorter pieces' in str(e)
 check('forced_align refuses a table over its bound with a clear message instead of allocating it',okf)
 # ---- 3. memguard
-import memguard as MG
-import ear3 as E3
+from quran_engine.core import memguard as MG
+from quran_engine.core import ear3 as E3
 _old=os.environ.get('QURAN_EAR3')
 os.environ['QURAN_EAR3']='off'; off=E3.available()
 if _old is None: os.environ.pop('QURAN_EAR3',None)
@@ -103,14 +103,14 @@ finally: os.environ.clear(); os.environ.update(env0)
 check('describe_exit: SIGKILL says out-of-memory killer; the engine\'s own stop says memory; 0 / other codes / signals are described',
       'out-of-memory' in MG.describe_exit(-9) and 'memory' in MG.describe_exit(MG.EXIT_MEMORY) and 'normally' in MG.describe_exit(0) and 'SIGTERM' in MG.describe_exit(-15) and '3' in MG.describe_exit(3))
 code="""
-import sys,os,json; sys.path.insert(0,%r)
-import memguard as MG, numpy as np
+import sys,os,json; from pathlib import Path; from quran_engine import places; places.use(data=Path(%r))
+from quran_engine.core import memguard as MG; import numpy as np
 def rep(msg): sys.stdout.write(json.dumps(dict(event='error',fatal=True,error=msg))+'\\n'); sys.stdout.flush()
 MG.Watchdog(on_exceed=rep,ceiling_gb=0.6,interval=0.05).start()
 import time; a=[]
 for i in range(40): a.append(np.ones(25_000_000,np.uint8)); time.sleep(0.05)        # 1 GB in 25 MB steps
 print('NOT STOPPED'); sys.exit(0)
-"""%(ROOT+'/tools')
+"""%DATA
 r=subprocess.run([sys.executable,'-c',code],capture_output=True,text=True,timeout=120)
 check('the watchdog stops a process over its ceiling with a reported reason and EXIT_MEMORY (instead of a silent kill later)',r.returncode==MG.EXIT_MEMORY and 'out of memory' in r.stdout and 'NOT STOPPED' not in r.stdout,(r.returncode,r.stdout[:200],r.stderr[-200:]))
 # ---- 4. a long recording under a hard address-space limit
@@ -120,12 +120,12 @@ def write_long(path,minutes):
     with sf.SoundFile(path,'w',samplerate=SR,channels=1,subtype='PCM_16') as f:
         for i in range(minutes): f.write(base*(0.6+0.4*((i*7)%5)/4))
 run_code="""
-import sys,resource,json,time; sys.path.insert(0,%r)
+import sys,resource,json,time; from pathlib import Path; from quran_engine import places; places.use(data=Path(%r))
 cap=int(float(sys.argv[2])*1e9)
 resource.setrlimit(resource.RLIMIT_AS,(cap,cap))
-import analyze_video as AV,numpy as np
+from quran_engine.core import analyze_video as AV; import numpy as np
 t=time.time(); f=AV.audio_feats('t',sys.argv[1]); print(json.dumps(dict(frames=len(f['db']),peak_gb=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1e6,seconds=time.time()-t,finite=bool(np.isfinite(f['db']).all()))))
-"""%(ROOT+'/tools')
+"""%DATA
 old_code="""
 import sys,resource,json; sys.path.insert(0,%r)
 cap=int(float(sys.argv[2])*1e9); resource.setrlimit(resource.RLIMIT_AS,(cap,cap))

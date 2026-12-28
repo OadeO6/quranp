@@ -6,10 +6,9 @@
   5. the rescue never moves a decoded word, and needs ROOM for the words it adds between two decoded ones
 usage: python tests/test_round26.py"""
 import sys,os,warnings; warnings.filterwarnings('ignore')
-ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0,ROOT+'/tools'); sys.path.insert(0,ROOT)
 os.environ.setdefault('QURAN_FORCE_UNVERIFIED','1')
-import numpy as np,probe as PB,ctcdec as C,repair as RP,analysis2 as A2,tail as TL,twins as TW
-from qtext import VERSE_START,WORDS
+import numpy as np; from quran_engine.core import probe as PB,ctcdec as C,repair as RP,analysis2 as A2,tail as TL,twins as TW
+from quran_engine.core.qtext import VERSE_START,WORDS
 bad=[]
 def check(name,ok,info=''):
     print(('PASS ' if ok else 'FAIL ')+name+(('  '+str(info)) if info and not ok else ''))
@@ -77,7 +76,7 @@ noisy=spans([(35,2,1,8,10),(35,11,1,8,60),(35,12,1,8,100),(35,25,1,8,200),(35,31
 d=A2.prior_dominance(noisy); check('(setup) the noisy recording has a dominant surah under the share bar',d[0]==35 and d[1]<A2.PRIOR_SHARE,d[:2])
 check('the coherence of its decode is one passage: 35 far ahead of every other surah',A2.coherent_words(noisy)[35]>=60 and max(v for k,v in A2.coherent_words(noisy).items() if k!=35)<=8,A2.coherent_words(noisy))
 pv=A2.surah_prior_verses(noisy,1100.0); check('a dominant surah under the share bar that forms one passage keeps its prior (verses of 35)',pv is not None and all(s==35 for s,a in pv) and (35,16) in pv,pv and pv[:3])
-from qtext import Q
+from quran_engine.core.qtext import Q
 def pas(sur,n=2,w=8,t0=0.0,gap=20.0):
     """a coherent passage: n consecutive verses of surah `sur`, each with >= w words, the first w words of each"""
     for a in range(1,len(Q[str(sur)]['verses'])-n):
@@ -104,7 +103,7 @@ check('three words squeezed into 0.5 s of sound between two decoded words have n
 check('the same words with 2.5 s of voiced sound between the neighbours have room',A2.rescue_room(dict(vf=VF([(0.5,6.0)])),[dict(r) for r in rs],run,[dict(rs[0]),dict(rs[4],start=4.0,end=4.4)]))
 check('a pause between the neighbours (no voiced sound) is no room',not A2.rescue_room(dict(vf=VF([(0.5,1.6),(3.9,6.0)])),[dict(r) for r in rs],run,[dict(rs[0]),dict(rs[4],start=4.0,end=4.4)]))
 # ---- 6. the formula and the letter opener are asked of BOTH readers
-import fuzzy as FZ
+from quran_engine.core import fuzzy as FZ
 BASM='بِسْمِ ٱللَّهِ ٱلرَّحْمَـٰنِ ٱلرَّحِيمِ'; lp0=np.full((300,V),np.log(1e-8),np.float32); lp0[:,0]=np.log(0.98)
 saved=(RP.unit_text,RP.second_unit_text)
 RP.unit_text=lambda k,wav,a,b: 'إِذْ إِلَهٌ رَحْمَانِ الرَّحِيمِ'          # Whisper in a noisy hall

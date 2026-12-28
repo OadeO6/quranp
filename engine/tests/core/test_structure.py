@@ -5,9 +5,8 @@ opens late.  Refused: no voiced sound (a pause), much more or much less sound th
 Every positive is checked with the structural fill switched off (it must then fail: the fill is what does it), and the words it places are listed in an['inferred'] and reported as the warning `words_inferred`.
 Synthetic posteriors, no audio, no model.   usage: python3 tests/test_structure.py   (exit 1 on a failure)"""
 import sys,os,warnings; warnings.filterwarnings('ignore')
-ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0,ROOT+'/tools'); sys.path.insert(0,ROOT)
-import numpy as np,repair as RP,probe as PB,ctcdec as C,qjson2 as QJ
-from qtext import VERSE_START,WORDS
+import numpy as np; from quran_engine.core import repair as RP,probe as PB,ctcdec as C,qjson2 as QJ
+from quran_engine.core.qtext import VERSE_START,WORDS
 FR=0.02; V=len(C.VOCAB)
 g=lambda s,a,w: VERSE_START[(s,a)]+w-1
 def synth(T,spoken,speech=()):

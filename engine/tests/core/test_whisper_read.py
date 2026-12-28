@@ -5,9 +5,8 @@
   4. a loop that never gets below the limit stops (depth / shortest piece)
 usage: python tests/test_whisper_read.py      (no model is loaded: a fake one)"""
 import sys,os
-ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0,ROOT+'/tools'); sys.path.insert(0,ROOT)
 os.environ.setdefault('QURAN_FORCE_UNVERIFIED','1')
-import numpy as np,analyze_video as AV
+import numpy as np; from quran_engine.core import analyze_video as AV
 bad=[]
 def check(name,ok,info=''):
     print(('PASS ' if ok else 'FAIL ')+name+(('  '+str(info)) if info and not ok else ''),flush=True)

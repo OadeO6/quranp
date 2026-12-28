@@ -58,9 +58,10 @@ engine/
 │   ├─ audio.py              read a file, make the working audio and its audio hash (ffmpeg only)
 │   ├─ translate.py          the sources, and the text of one for a result (no speech models)
 │   ├─ process/              (later) the run as the rest of the system sees it: marks, stop, error kinds
+│   ├─ result.py             what was found in a recording, in the words of contracts/
+│   ├─ bundle/               the model and data bundle: manifest.json names every file with its size and checksum (the files live outside git)
 │   ├─ places.py             where the bundle and the work folder are
 │   └─ core/                 the decoding and repair passes, carried over with their history (0092)
-├─ bundle/manifest.json      the model and data bundle: every file, its size and checksum (the files live outside git)
 └─ tests/                    core/: the tests that came with the core; they need the bundle
 ```
 

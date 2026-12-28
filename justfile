@@ -13,6 +13,9 @@ compose := "docker compose -f dev/compose.yml"
 observed := compose + " -f dev/observability.yml"
 golangci := "go tool -modfile=tools/go.mod golangci-lint"
 
+# The engine whole, with 1.6 GB of speech libraries, has an environment of its own.
+engine_env := justfile_directory() / ".venv-engine"
+
 # Builds Jobline once for all processes of a test run; each would build it for itself.
 with_jobline := """
   built=$(mktemp -d); trap 'rm -r "$built"' EXIT
@@ -50,11 +53,26 @@ dev-reset:
     {{ observed }} down --volumes
 
 # Everything CI runs. One part after another: each uses the whole machine already
-check: check-repository check-jobline check-backend check-together
+check: check-repository check-engine check-jobline check-backend check-together
 
 # Tools, scripts, workflows, borders and docs
 [parallel]
 check-repository: _lint-python _types-tools _test-tools _lint-scripts _borders _docs _compose
+
+# The engine's light parts and the manifest of its bundle; no models needed
+check-engine: _lint-python
+    uv run mypy engine/src engine/tests checks
+    uv run pytest -q --numprocesses 2 -m "not bundle" engine
+
+# Install the engine whole, in .venv-engine
+setup-engine:
+    UV_PROJECT_ENVIRONMENT={{ engine_env }} uv sync --locked --package quran-engine --extra process-cpu --group dev
+
+# What needs the models and texts too. Name their folder in QURAN_ENGINE_BUNDLE; takes long
+check-engine-whole: setup-engine
+    test -d "${QURAN_ENGINE_BUNDLE:?set it to the folder of the model bundle}"
+    # Longer than usual, because reading 4 GB on a busy machine takes minutes.
+    HF_HUB_OFFLINE=1 {{ engine_env }}/bin/python -m pytest -q --timeout=1800 -m bundle engine
 
 # Jobline: its contracts, server and Python libraries
 check-jobline: _jobline-quick _jobline-server _jobline-python

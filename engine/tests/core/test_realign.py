@@ -4,10 +4,9 @@
   3. a word the sound does not hold goes; a word that every clip reader writes stays; a word that Whisper added stays
 usage: python tests/test_realign.py"""
 import sys,os,warnings; warnings.filterwarnings('ignore')
-ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0,ROOT+'/tools'); sys.path.insert(0,ROOT)
 os.environ.setdefault('QURAN_FORCE_UNVERIFIED','1')
-import numpy as np,probe as PB,ctcdec as C,realign as RA
-from qtext import VERSE_START,WORDS
+import numpy as np; from quran_engine.core import probe as PB,ctcdec as C,realign as RA
+from quran_engine.core.qtext import VERSE_START,WORDS
 bad=[]
 def check(name,ok,info=''):
     print(('PASS ' if ok else 'FAIL ')+name+(('  '+str(info)) if info and not ok else ''))

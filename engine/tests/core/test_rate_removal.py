@@ -5,10 +5,9 @@
   4. Round 25: pass_Q reads nothing when no reading could delete a word; pass_R asks Whisper only when the sound holds the missing word
 usage: python tests/test_rate_removal.py      (no model: synthetic acoustic output, Whisper replaced by a fixed text)"""
 import sys,os
-ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0,ROOT+'/tools'); sys.path.insert(0,ROOT)
 os.environ.setdefault('QURAN_FORCE_UNVERIFIED','1')
-import numpy as np,probe as PB,ctcdec as C,repair as RP,fuzzy as FZ
-from qtext import VERSE_START,WORDS
+import numpy as np; from quran_engine.core import probe as PB,ctcdec as C,repair as RP,fuzzy as FZ
+from quran_engine.core.qtext import VERSE_START,WORDS
 bad=[]
 def check(name,ok,info=''):
     print(('PASS ' if ok else 'FAIL ')+name+(('  '+str(info)) if info and not ok else ''))

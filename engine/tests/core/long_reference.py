@@ -1,6 +1,5 @@
 """the whole-file frame features of the code before round 22 (reference for tests/test_long.py) and a synthetic recitation-like signal"""
 import sys,os
-sys.path.insert(0,os.path.dirname(os.path.dirname(os.path.abspath(__file__)))+'/tools')
 import numpy as np
 SR=16000
 def voiced(seconds,seed=1):
@@ -20,7 +19,7 @@ def ref_feats(a,sr=SR):
     pk=(ac[:,lo:hi]/(r0[:,None]*wa[None,lo:hi])).max(1); per=np.clip(pk,0,1.2).astype(np.float32); per=np.pad(per,(0,max(0,n-len(per))),constant_values=0)[:n]
     return dict(db=db.astype(np.float32),f0=f0[:n].astype(np.float32),per=per.astype(np.float32))
 def ref_logmel(x):
-    import dtwmatch as DM
+    from quran_engine.core import dtwmatch as DM
     x=np.asarray(x,np.float32); n=1+(len(x)-DM.WIN)//DM.HOP
     fr=np.lib.stride_tricks.as_strided(x,shape=(n,DM.WIN),strides=(x.strides[0]*DM.HOP,x.strides[0])).copy(); fr*=np.hanning(DM.WIN).astype(np.float32); P=np.abs(np.fft.rfft(fr,axis=1))**2
     M=np.log(P@DM._fb().T+1e-8); M-=np.median(M,axis=0,keepdims=True); return (M/(np.linalg.norm(M,axis=1,keepdims=True)+1e-6)).astype(np.float32)

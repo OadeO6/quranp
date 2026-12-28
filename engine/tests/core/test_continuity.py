@@ -3,9 +3,8 @@ real skip, a pause and other sound alone; pass J lays a run of words that no sou
 word; give_back returns the time a pass-U word took from its neighbour when that word is gone.  Synthetic posteriors (every letter of a word has a spike of 0.9 at a chosen frame, blank 0.9 elsewhere), no audio, no model.
 usage: python3 tests/test_continuity.py   (exit 1 on a failure)"""
 import sys,os,warnings; warnings.filterwarnings('ignore')
-ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0,ROOT+'/tools'); sys.path.insert(0,ROOT)
-import numpy as np,repair as RP,probe as PB,ctcdec as C
-from qtext import VERSE_START,WORDS
+import numpy as np; from quran_engine.core import repair as RP,probe as PB,ctcdec as C
+from quran_engine.core.qtext import VERSE_START,WORDS
 FR=0.02; V=len(C.VOCAB)
 g=lambda s,a,w: VERSE_START[(s,a)]+w-1
 LET=[int(x) for x in PB.LETTER_STREAM]

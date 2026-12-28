@@ -1,6 +1,7 @@
 # What every job needs before its checks: the tools at their pinned versions. Everything that comes
-# over the network is tried again when it fails, and kept in GitHub's cache as soon as it is here:
-# also when a check fails afterwards, so that the next run doesn't download it all once more.
+# over the network is tried again when it fails. Go's modules and tools, by far the most, are kept
+# in GitHub's cache as soon as they are here, also when a check fails afterwards; uv keeps the
+# Python packages when the job passes; images and ffmpeg come fresh each time.
 name: prepare
 description: Install the pinned tools, with retries and a cache
 

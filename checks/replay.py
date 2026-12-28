@@ -1,7 +1,7 @@
 """Run one version of the engine over a list of recordings, and keep each result as JSON.
 
-The caption gate runs this twice, for the old and the new code, on the same machine, and then
-`compare_replays.py` over the two folders. How and why: docs/engine.md, "How the engine moves".
+The caption gate runs this twice, for the old and the new code, on the same machine, and then every
+difference between the two folders is read. How and why: docs/engine.md, "How the engine moves".
 
     replay.py --old FOLDER ...       the engine as it was, in its old repository's shape
     replay.py --package FOLDER ...   a frozen copy of engine/src
@@ -71,7 +71,8 @@ def old_engine(folder: Path, work: Path) -> Engine:
 
 
 def packaged_engine(folder: Path, bundle: Path, work: Path) -> Engine:
-    """Load the engine as a package."""
+    """Load the engine as a package. The bundle must be all it needs, so it can't download."""
+    os.environ |= {"HF_HUB_OFFLINE": "1", "HF_HOME": str(work / "nothing-from-here")}
     sys.path.insert(0, str(folder))
     importlib.import_module("quran_engine.places").use(data=bundle, work=work)
     pipeline = importlib.import_module("quran_engine.core.pipeline2")
@@ -143,6 +144,10 @@ def main() -> int:
     folder = (given.old or given.package).resolve()
     bundle, work = given.bundle.resolve(), given.work.resolve()
     recordings = [Path(line) for line in given.list.read_text().splitlines() if line]
+    names = [recording.stem for recording in recordings]
+    if twice := sorted({name for name in names if names.count(name) > 1}):
+        # A result is named after its recording, and the second would pass for done.
+        sys.exit(f"two recordings are called {', '.join(twice)}; give one of them another name")
     given.out.mkdir(parents=True, exist_ok=True)
 
     wait_for_room()

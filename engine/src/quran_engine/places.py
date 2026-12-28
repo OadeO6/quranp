@@ -10,19 +10,23 @@ them.
 import os
 from pathlib import Path
 
+_NOWHERE = Path("/dev/null/no-work-folder")
 _places: dict[str, str] = {}
 
 
-def use(*, data: Path, work: Path) -> None:
-    """Say where the bundle and the work folder are; once, for as long as the process lives."""
-    wanted = {"DATA": str(data.resolve()), "WORK": str(work.resolve())}
+def use(*, data: Path, work: Path | None = None) -> None:
+    """Say where the bundle and the work folder are; once, for as long as the process lives.
+
+    Translating needs no work folder. Without one, whatever tries to write there fails.
+    """
+    wanted = {"DATA": str(data.resolve()), "WORK": str(work.resolve() if work else _NOWHERE)}
     if _places and _places != wanted:
         message = f"the engine already works with {_places}"
         raise RuntimeError(message)
     if not (data / "quran.json").is_file():
         message = f"there is no model bundle in {data}"
         raise FileNotFoundError(message)
-    if not os.access(work, os.W_OK):
+    if work and not os.access(work, os.W_OK):
         message = f"the work folder {work} can't be written to"
         raise PermissionError(message)
     _places.update(wanted)
