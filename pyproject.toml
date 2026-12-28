@@ -42,7 +42,13 @@ jobline-worker = { workspace = true }
 line-length = 100
 target-version = "py312"
 src = ["jobline/python/*/src", "backend/requests/src"]
-extend-exclude = ["docs", "origin-docs", "api_models.py"]  # the last is generated
+extend-exclude = [
+  "docs", "origin-docs",
+  "api_models.py",  # generated
+  # The engine's core as it came from the old repository: formatting it would hide its history from
+  # `git blame`, which says why each threshold is what it is (decision 0092).
+  "engine/src/quran_engine/core", "engine/tests/core",
+]
 
 [tool.ruff.lint]
 select = [
