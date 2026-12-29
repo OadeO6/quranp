@@ -7,8 +7,8 @@ It was cut off before it could write its handover, so your first job is to rebui
 ## Where the work is
 
 * **Worktree `~/quranp-m2`, branch `milestone-2`.** Work there, not in `~/quranp` (another session uses that one).
-* **Committed:** the decisions 0089 to 0092 and 0101, CI hardening, the engine's core moved in with its history (not yet proven by the caption gate), and part 1 (the engine's light parts and the bundle manifest), last commit `2c31be9`.
-* **Written, not committed:** about 129 files: Jobline's part 4, parts 5 to 7 (uploads in parts, the extract worker, translations and result format 1, requests), and the command-line tool.
+* **Committed:** the decisions 0089 to 0092, CI hardening, the engine's core moved in with its history (not yet proven by the caption gate), and part 1 (the engine's light parts and the bundle manifest), last commit `2c31be9`.
+* **Written, not committed:** 181 files (git's short list folds them into 129 entries), among them the decisions 0093 to 0101 and the owner's two rules in `AGENTS.md`: Jobline's part 4, parts 5 to 7 (uploads in parts, the extract worker, translations and result format 1, requests), and the command-line tool.
 
 ## Read first
 
