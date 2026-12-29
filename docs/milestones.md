@@ -96,8 +96,10 @@ Agreed with the owner on 2026-12-28, after milestone 1 was reviewed and found do
 
 ### Done when
 
-1. `quranp process` on a real recording gives captions **identical** to today's engine run on the same machine, for a raw video and for a separate audio file, with the translation, and the result validates against format 1. Shown on a pilot set of 30 to 35 of the 101 real videos.
-2. The engine move passes the caption gate: on the pilot set first; on the full replay sets (the 101 videos, the census and the truth sets) where the owner decides they may run.
+1. A real recording gives captions **identical** to today's engine. Two things show it together ([0101](decisions.md#the-engine)):
+   * the pilot set of 35 real videos through the engine's `process` on Modal, old and new in the same container;
+   * 10 to 15 recordings through `quranp process` on CPU on our server, the whole system, each compared with today's engine run on CPU on the same machine. At least three are raw videos and three are separate audio files, each with a translation, and every result validates against format 1.
+2. The engine passes the caption gate ([0101](decisions.md#the-engine)): the pilot set through the moved core alone, then through `process`; and once, through `process`, the full replay sets (the 101 videos, the census and the truth sets).
 3. The same audio from two guests is processed once; a second request joins the running job; a GPU request joining a waiting CPU job moves it; adding a source after the result needs no new processing.
 4. A file that isn't audio fails with `not_audio`, one over 60 minutes with `too_long`, a GPU request with no GPU worker with `gpu_unavailable` after the grace period; each can be rerun; content swapped after its confirmation is refused.
 5. Progress moves at least every ~15 s on CPU, and a cancel stops the work within one mark.
