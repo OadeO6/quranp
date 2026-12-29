@@ -31,6 +31,13 @@ The full layout, and where we abstract and where we don't: [docs/repository.md](
 * **No ignored error, lint or type complaint** without its reason written beside it. No `TODO` without an entry in the docs.
 * **Versions are pinned here, not on your machine:** Python tools in `pyproject.toml` and `uv.lock`, Go tools in the `go.mod` files of `tools/` and `jobline/server/tools/`, images in `dev/compose.yml`, actions by commit.
 
+## Finishing a part, and a session
+
+Both are the owner's standing instructions (2026-12-28).
+
+* **A part is done when an isolated subagent with a fresh context has verified it, clean.** Give it the part's paths, its docs and the rules of the machine, and leave out what you believe or claim about it. It runs the part's tests and checks itself, tries to break the part's guarantees, and judges from the code, the docs and its own results. Fix every real finding, then have it verified again, until a round finds nothing real. Commit after that round.
+* **Hand over to a fresh session at a clean point once your context has grown large:** when a part is committed, or a long wait begins. Start nothing new. Bring the milestone's log in `docs/notes/` up to date, so that the next session needs nothing else: what is committed; what is written and not committed, and why; every process still queued or running, with its ID and what it waits for; open items and decisions; the exact next steps. Stop every process of yours that the log doesn't name.
+
 ## Never
 
 * Commit secrets, models or recordings. Secrets come from the environment or an untracked `.env`.

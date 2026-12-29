@@ -2,7 +2,7 @@
 
 One line per decision, with its main reason. The full record of each (the situation, every reason, the options turned down, what it costs, what would change our mind) is in [`origin-docs/decisions/`](../origin-docs/decisions/README.md): follow the number. Where a line here and the full record differ, **this line wins**: later decisions refined some of them.
 
-**Owner** decisions are changed only by the owner. **Engineering** decisions can be changed by whoever does the engineering, with a written reason. New decisions continue from 0093 and get a line here; a full write-up in `decisions/` only when one is hard to reverse and would surprise a reader.
+**Owner** decisions are changed only by the owner. **Engineering** decisions can be changed by whoever does the engineering, with a written reason. New decisions continue from 0102 (0093 to 0100 belong to parts of milestone 2 that are being verified, and come with them) and get a line here; a full write-up in `decisions/` only when one is hard to reverse and would surprise a reader.
 
 ## Scope and way of working
 
@@ -107,6 +107,7 @@ One line per decision, with its main reason. The full record of each (the situat
 | [0051](../origin-docs/decisions/0051-progress-marks.md) | The engine makes a mark at least every ~15 s: progress, stopping and stuck from one mechanism | no prediction needed to notice a hang | engineering |
 | [0011](../origin-docs/decisions/0011-version-zero-traceable.md) | Version 0 until launch, but every result traceable to its build | no false promise of stability; a wrong caption must be explainable | owner |
 | 0092 | **The engine's core keeps its formatting and stays outside ruff and mypy**, in one place: `engine/src/quran_engine/core/`, with its tests in `engine/tests/core/`. Nobody outside `quran_engine` imports it. The package's own modules around it (`audio`, `translate`, `process`) are formatted, typed and linted like all our code ([layout](repository.md#engine-the-engine-package)) (2026-12-28) | `git blame` says why each of its thresholds is what it is, and reformatting 11,000 dense lines would end that. It also stays one folder instead of the parts first drawn, because `translate` and `process` share most of its modules. Ends module by module, when the engine's inner cleanup comes | engineering |
+| 0101 | **The engine's move is checked on Modal's GPU, once, for 10 dollars at most**, then with 10 to 15 recordings on this server for what only the CPU does (2026-12-28) | an exception to the engine's standing rule 15, "never run whole-corpus sets on Modal": this server is too loaded for the gate. The cap covers the pilot, the full set and every failed try together. A second full run needs the owner's yes. How: [the engine](engine.md#how-the-engine-moves) | owner |
 | [0024](../origin-docs/decisions/0024-build-and-two-versions.md) | Record the exact build; version processing and translation separately | a model change shows; a translation fix doesn't redo processing | engineering |
 
 ## Files
