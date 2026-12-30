@@ -19,7 +19,7 @@ If `just` stops with an unknown attribute, it is older than the pinned version: 
 
 | port | what |
 |---|---|
-| 18200 | the backend: the public API, `/healthz`, `/readyz` |
+| 18200 | the backend: the public API, `/healthz`, `/readyz`, and `/docs`, a page to try every call |
 | 18201 | Postgres, with the databases `quranp` and `jobline` |
 | 18202 | object storage (SeaweedFS, S3 API) |
 | 18203 | Jobline: `/healthz`, `/readyz`, `/metrics` and its API |
