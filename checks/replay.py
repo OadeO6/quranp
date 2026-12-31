@@ -85,6 +85,8 @@ def check_origin(folder: Path) -> None:
     for name, module in list(sys.modules.items()):
         file = getattr(module, "__file__", None)
         flat_or_packaged = "." not in name or name.startswith("quran_engine.")
+        if name == __name__:  # the old repository has a `replay` too, which its engine never loads
+            continue
         if file and flat_or_packaged and name.rsplit(".", 1)[-1] in ours:
             if name in sys.stdlib_module_names or Path(file).resolve().is_relative_to(folder):
                 continue

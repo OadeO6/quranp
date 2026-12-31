@@ -61,7 +61,7 @@ check-repository: _lint-python _types-tools _test-tools _lint-scripts _borders _
 
 # The engine's light parts and the manifest of its bundle; no models needed
 check-engine: _lint-python
-    uv run mypy engine/src engine/tests checks
+    uv run mypy engine/src engine/tests
     uv run pytest -q --numprocesses 2 -m "not bundle" engine
 
 # Install the engine whole, in .venv-engine
@@ -114,7 +114,7 @@ _lint-python:
     uv run ruff check
 
 _types-tools:
-    uv run mypy tools
+    uv run mypy tools checks
 
 _test-tools:
     uv run pytest -q tools
