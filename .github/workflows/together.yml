@@ -2,8 +2,9 @@
 name: together
 
 on:
+  workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, 'milestone-*', 'ci/**']
     paths: &paths
       - backend/**
       - jobline/**

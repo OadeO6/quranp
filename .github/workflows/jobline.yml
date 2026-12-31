@@ -1,8 +1,9 @@
 name: jobline
 
 on:
+  workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, 'milestone-*', 'ci/**']
     paths: &paths
       - jobline/**
       - tools/check_jobline_alone.sh

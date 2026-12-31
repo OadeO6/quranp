@@ -1,8 +1,9 @@
 name: repository
 
 on:
+  workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, 'milestone-*', 'ci/**']
   pull_request:
 
 permissions:

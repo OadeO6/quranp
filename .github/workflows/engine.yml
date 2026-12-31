@@ -3,8 +3,9 @@
 name: engine
 
 on:
+  workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, 'milestone-*', 'ci/**']
     paths: &paths
       - engine/**
       - checks/**
