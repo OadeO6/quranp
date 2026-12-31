@@ -1,8 +1,9 @@
 """The client library of Jobline.
 
 `enqueue` writes a job into an outbox table inside your own transaction, so your change and its
-job are saved together or not at all. The `Relay` delivers it afterwards, repeating until Jobline
-has it. `EventVerifier` checks the events Jobline sends back.
+job are saved together or not at all; `release` lets go of one in the same way. The `Relay`
+delivers both afterwards, repeating until Jobline has them. `EventVerifier` checks the events
+Jobline sends back.
 """
 
 from jobline_client.api_models import (
@@ -12,6 +13,7 @@ from jobline_client.api_models import (
     JobChangedEvent,
     JobState,
     NewJob,
+    ReleaseByKey,
     Reran,
     Rerun,
     RerunMany,
@@ -24,10 +26,18 @@ from jobline_client.client import (
 )
 from jobline_client.events import EventVerifier, InvalidEventError
 from jobline_client.message import InvalidJobError
-from jobline_client.outbox import OUTBOX_SCHEMA, OutboxState, enqueue, outbox_state
+from jobline_client.outbox import (
+    OUTBOX_CHANGES,
+    OUTBOX_SCHEMA,
+    OutboxState,
+    enqueue,
+    outbox_state,
+    release,
+)
 from jobline_client.relay import Relay
 
 __all__ = [
+    "OUTBOX_CHANGES",
     "OUTBOX_SCHEMA",
     "EventVerifier",
     "FailedPage",
@@ -44,9 +54,11 @@ __all__ = [
     "NewJob",
     "OutboxState",
     "Relay",
+    "ReleaseByKey",
     "Reran",
     "Rerun",
     "RerunMany",
     "enqueue",
     "outbox_state",
+    "release",
 ]

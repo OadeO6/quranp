@@ -151,6 +151,22 @@ func TestAnAskEndsEmptyWhenItsTimeIsOver(t *testing.T) {
 	})
 }
 
+func TestOfTwoAsksOfOneSessionTheNewOneCounts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, _ := start(t)
+		began := time.Now()
+		older := make(chan time.Duration, 1)
+		go func() { d.Ask(t.Context(), slots(1, 1), time.Minute); older <- time.Since(began) }()
+		time.Sleep(5 * time.Second)
+		if d.Ask(t.Context(), slots(1, 1), time.Minute) != nil || time.Since(began) != 65*time.Second {
+			t.Errorf("the new ask ended after %s", time.Since(began))
+		}
+		if took := <-older; took != 5*time.Second {
+			t.Errorf("the older one stayed open for %s", took)
+		}
+	})
+}
+
 func TestALostAnswerIsGivenAgainInsteadOfNewWork(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d, _ := start(t, "a", "b")

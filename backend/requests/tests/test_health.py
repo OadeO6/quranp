@@ -102,7 +102,7 @@ async def test_an_operator_learns_them_also_without_the_database(
         async with client_of(make_public_app(backend)) as http:
             assert (await ready(http))[0] == 200
             name = database.rsplit("/", 1)[1]
-            with psycopg.connect(f"{postgres}/test", autocommit=True) as connection:
+            with psycopg.connect(f"{postgres}/postgres", autocommit=True) as connection:
                 connection.execute(f"ALTER DATABASE {name} ALLOW_CONNECTIONS false")
                 connection.execute(
                     "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s",

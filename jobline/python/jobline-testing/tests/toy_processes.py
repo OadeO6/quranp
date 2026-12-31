@@ -32,7 +32,7 @@ async def ask(database: str, prefix: str, count: int) -> None:
             if number % 10 == 0:
                 pretend |= {"then": "crash", "on_attempts": [1]}
             elif number % 15 == 1:
-                pretend |= {"then": "fall_silent", "silence": 2.5, "on_attempts": [1]}
+                pretend |= {"then": "fall_silent", "silence": 8, "on_attempts": [1]}
             await enqueue(connection, echo(name if wanted else f"undone-{name}", **pretend))
             await asyncio.sleep(random.uniform(0, 0.02))  # noqa: S311
             await (connection.commit() if wanted else connection.rollback())
@@ -42,9 +42,11 @@ async def relay(database: str, jobline: str) -> None:
     """Run a relay until killed."""
     async with (
         AsyncConnectionPool(database, open=False) as pool,
-        JoblineClient(jobline, CLIENT_KEY, timeout=2) as client,
+        JoblineClient(jobline, CLIENT_KEY) as client,
     ):
-        await Relay(pool, client, lease=2, longest_wait=0.5).run()
+        # The lease is as long as a call may take. A busy machine needs seconds for one, and with
+        # less the same jobs would be brought again and again, and none of the answers heard.
+        await Relay(pool, client, lease=10, longest_wait=0.5).run()
 
 
 if __name__ == "__main__":

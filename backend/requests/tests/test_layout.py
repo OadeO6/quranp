@@ -4,9 +4,9 @@ import psycopg
 import sqlalchemy as sa
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
-from support import new_database
 
 from jobline_client import OUTBOX_SCHEMA
+from jobline_testing.databases import Databases
 from quranp_backend.main import migrate
 from quranp_backend.platform.database import Base
 
@@ -38,8 +38,8 @@ def outbox_columns(url: str) -> list[tuple[object, ...]]:
         return connection.execute(query).fetchall() + connection.execute(indexes).fetchall()
 
 
-def test_the_outbox_is_the_one_the_library_wants(database: str, postgres: str) -> None:
-    wanted = new_database(postgres)
+def test_the_outbox_is_the_one_the_library_wants(database: str, databases: Databases) -> None:
+    wanted = databases.new()
     with psycopg.connect(wanted) as connection:
         connection.execute(OUTBOX_SCHEMA)
     assert outbox_columns(database) == outbox_columns(wanted)

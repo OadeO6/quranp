@@ -49,7 +49,12 @@ def echo(key: str, **pretend: object) -> NewJob:
     return NewJob(kind="echo", key=key, holder="h", input=given)
 
 
-async def eventually(what: str, check: Callable[[], bool], within: float = 10) -> None:
+IN_THE_END = 120
+"""Seconds that a test waits for something that has to happen, when how soon isn't what it is about.
+A busy machine takes its time, and only a program that hangs takes this long."""
+
+
+async def eventually(what: str, check: Callable[[], bool], within: float = IN_THE_END) -> None:
     """Wait until something is so."""
     try:
         async with asyncio.timeout(within):

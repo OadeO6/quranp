@@ -18,6 +18,7 @@ import (
 	"jobline/server/internal/api/common"
 	"jobline/server/internal/api/worker"
 	"jobline/server/internal/jobs"
+	"jobline/server/internal/store"
 	"jobline/server/internal/telemetry"
 )
 
@@ -27,6 +28,9 @@ type hand struct {
 	name    string
 	session string
 	pools   []string
+	build   string
+	// largest is the largest job it takes; nil takes any.
+	largest *float64
 }
 
 func (b *bench) worker(name string, pools ...string) *hand {
@@ -38,36 +42,49 @@ func (b *bench) worker(name string, pools ...string) *hand {
 
 func (h *hand) hello() {
 	h.b.t.Helper()
-	if _, err := h.b.Hello(h.b.t.Context(), h.name, worker.Hello{Session: h.session, Pools: h.pools, Slots: 10}); err != nil {
+	hello := worker.Hello{Session: h.session, Pools: h.pools, Slots: 10, MaxSize: h.largest}
+	if h.build != "" {
+		hello.Build = &h.build
+	}
+	if _, err := insistOn(func() (worker.Welcome, error) { return h.b.Hello(h.b.t.Context(), h.name, hello) }); err != nil {
 		h.b.t.Fatal(err)
 	}
+}
+
+// workerFor is a worker that takes jobs up to a size.
+func (b *bench) workerFor(name string, largest float64, pools ...string) *hand {
+	b.t.Helper()
+	h := &hand{b: b, name: name, session: "session-of-" + name + "-0001", pools: pools, largest: &largest}
+	h.hello()
+	return h
 }
 
 // take asks for work the way the HTTP side and the dispatcher do together.
 func (h *hand) take(free int, holding ...worker.AttemptRef) []worker.GivenJob {
 	h.b.t.Helper()
-	session, err := h.b.Asking(h.b.t.Context(), h.name, h.session)
-	if err != nil {
-		h.b.t.Fatal(err)
-	}
-	asking := []jobs.Slots{{Session: *session, Free: free, Holding: holding}}
-	missed, err := h.b.Missed(h.b.t.Context(), asking)
-	if err != nil {
-		h.b.t.Fatal(err)
-	}
-	if given := missed[session.ID]; len(given) > 0 {
-		return given
-	}
-	for _, pool := range h.pools {
-		handout, err := h.b.HandOut(h.b.t.Context(), pool, asking)
+	given, err := insistOn(func() ([]worker.GivenJob, error) {
+		session, err := h.b.Asking(h.b.t.Context(), h.name, h.session)
 		if err != nil {
-			h.b.t.Fatal(err)
+			return nil, err
 		}
-		if given := handout[session.ID]; len(given) > 0 {
-			return given
+		asking := []jobs.Slots{{Session: *session, Free: free, Holding: holding}}
+		// What an ask before was given without hearing of it is among these.
+		missed, err := h.b.Missed(h.b.t.Context(), asking)
+		if given := missed[session.ID]; err != nil || len(given) > 0 {
+			return given, err
 		}
+		for _, pool := range h.pools {
+			handout, err := h.b.HandOut(h.b.t.Context(), pool, asking)
+			if given := handout[session.ID]; err != nil || len(given) > 0 {
+				return given, err
+			}
+		}
+		return nil, nil
+	})
+	if err != nil {
+		h.b.t.Fatal(err)
 	}
-	return nil
+	return given
 }
 
 func (h *hand) takeOne() worker.GivenJob {
@@ -81,7 +98,9 @@ func (h *hand) takeOne() worker.GivenJob {
 
 func (h *hand) start(job worker.GivenJob) worker.Verdict {
 	h.b.t.Helper()
-	answer, err := h.b.Started(h.b.t.Context(), h.name, worker.Started{Session: h.session, Job: job.Job, Attempt: job.Attempt})
+	answer, err := insistOn(func() (worker.AttemptVerdict, error) {
+		return h.b.Started(h.b.t.Context(), h.name, worker.Started{Session: h.session, Job: job.Job, Attempt: job.Attempt})
+	})
 	if err != nil {
 		h.b.t.Fatal(err)
 	}
@@ -90,8 +109,10 @@ func (h *hand) start(job worker.GivenJob) worker.Verdict {
 
 func (h *hand) report(job worker.GivenJob, marks ...worker.Mark) worker.Verdict {
 	h.b.t.Helper()
-	answer, err := h.b.Report(h.b.t.Context(), h.name, worker.Report{
-		Session: h.session, Attempts: []worker.AttemptReport{{Job: job.Job, Attempt: job.Attempt, Marks: marks}},
+	answer, err := insistOn(func() (worker.Verdicts, error) {
+		return h.b.Report(h.b.t.Context(), h.name, worker.Report{
+			Session: h.session, Attempts: []worker.AttemptReport{{Job: job.Job, Attempt: job.Attempt, Marks: marks}},
+		})
 	})
 	if err != nil {
 		h.b.t.Fatal(err)
@@ -108,7 +129,7 @@ func (h *hand) finish(job worker.GivenJob, outcome worker.FinishOutcome) error {
 		call.Failure = &common.Failure{Reason: "broken", Message: new("in two")}
 	case worker.Stopped:
 	}
-	return h.b.Finish(h.b.t.Context(), h.name, call)
+	return insist(func() error { return h.b.Finish(h.b.t.Context(), h.name, call) })
 }
 
 func (h *hand) mustFinish(job worker.GivenJob, outcome worker.FinishOutcome) {
@@ -122,14 +143,23 @@ func (h *hand) mustFinish(job worker.GivenJob, outcome worker.FinishOutcome) {
 // workers giving signs of life.
 func (b *bench) pass(d time.Duration, alive ...*hand) {
 	b.t.Helper()
-	for range int(d / time.Second) {
-		b.clock.Advance(time.Second)
+	// A long time passes in larger steps, still short enough for the timers to have
+	// listened all along.
+	step := time.Second
+	if d > 30*time.Second {
+		step = 4 * time.Second
+	}
+	for ; d > 0; d -= step {
+		step = min(step, d)
+		b.clock.Advance(step)
 		for _, h := range alive {
-			if _, err := b.Report(b.t.Context(), h.name, worker.Report{Session: h.session}); err != nil {
+			if _, err := insistOn(func() (worker.Verdicts, error) {
+				return b.Report(b.t.Context(), h.name, worker.Report{Session: h.session})
+			}); err != nil {
 				b.t.Fatal(err)
 			}
 		}
-		if err := b.timers.Sweep(b.t.Context()); err != nil {
+		if err := insist(func() error { return b.timers.Sweep(b.t.Context()) }); err != nil {
 			b.t.Fatal(err)
 		}
 	}
@@ -892,48 +922,83 @@ func TestATurnThatCameToNothingIsGivenBack(t *testing.T) {
 // but it mustn't stay with a session that is gone.
 func TestByeWaitsForAHandOut(t *testing.T) {
 	b := newBench(t)
-	h := b.worker("w", "echo")
-	session, err := b.Asking(t.Context(), h.name, h.session)
+	// On a slow machine one of the two may give up before the other has come so far. Then
+	// it begins again, with another worker and another job.
+	for try := 0; ; try++ {
+		h := b.worker(fmt.Sprintf("w%d", try), "echo")
+		job, _ := b.enqueue(ask("echo", fmt.Sprintf("k%d", try), "h"))
+		if !b.byeDuringAHandOut(h) {
+			t.Log("one of them gave up; again")
+			b.release(job.Id, "h")
+			continue
+		}
+		if got := b.get(job.Id); got.State != client.Waiting || len(got.Attempts) != 1 {
+			t.Errorf("after the bye the job is %s with %d attempts", got.State, len(got.Attempts))
+		}
+		return
+	}
+}
+
+// byeDuringAHandOut lets a worker say bye while a hand-out has seen that it is there and
+// waits for a lock. It says whether both came so far, and then both have ended.
+func (b *bench) byeDuringAHandOut(h *hand) bool {
+	b.t.Helper()
+	session, err := insistOn(func() (*store.WorkerSession, error) { return b.Asking(b.t.Context(), h.name, h.session) })
 	if err != nil {
-		t.Fatal(err)
+		b.t.Fatal(err)
 	}
-	job, _ := b.enqueue(ask("echo", "a", "h"))
-	hold, err := b.db.Begin(t.Context())
+	hold, err := b.db.Begin(b.t.Context())
 	if err != nil {
-		t.Fatal(err)
+		b.t.Fatal(err)
 	}
-	defer hold.Rollback(context.WithoutCancel(t.Context())) //nolint:errcheck // done already when all goes well
-	if _, err := hold.Exec(t.Context(), "LOCK TABLE job_active IN ACCESS EXCLUSIVE MODE"); err != nil {
-		t.Fatal(err)
+	defer hold.Rollback(context.WithoutCancel(b.t.Context())) //nolint:errcheck // done already when all goes well
+	if err := insist(func() error {
+		_, err := hold.Exec(b.t.Context(), "LOCK TABLE job_attempt IN ACCESS EXCLUSIVE MODE")
+		return err
+	}); err != nil {
+		b.t.Fatal(err)
 	}
-	blocked := func(count int) {
-		t.Helper()
-		for waiting := 0; waiting < count; time.Sleep(time.Millisecond) {
-			if err := b.db.QueryRow(t.Context(), "SELECT count(DISTINCT pid) FROM pg_locks WHERE NOT granted AND pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())").Scan(&waiting); err != nil {
-				t.Fatal(err)
+	ended := make(chan error, 2)
+	// blocked waits until so many wait for a lock, or one of them has given up.
+	blocked := func(count int) bool {
+		b.t.Helper()
+		for waiting := 0; ; time.Sleep(time.Millisecond) {
+			if err := b.db.QueryRow(b.t.Context(), "SELECT count(DISTINCT pid) FROM pg_locks WHERE NOT granted AND pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())").Scan(&waiting); err != nil {
+				b.t.Fatal(err)
+			}
+			if waiting >= count {
+				return true
+			}
+			if len(ended) > 0 {
+				return false
 			}
 		}
 	}
-	var both sync.WaitGroup
-	both.Go(func() {
-		if _, err := b.HandOut(t.Context(), "echo", []jobs.Slots{{Session: *session, Free: 1}}); err != nil {
-			t.Error(err)
+	finish := func(count int) (gaveUp bool) {
+		b.t.Helper()
+		if err := hold.Rollback(b.t.Context()); err != nil {
+			b.t.Fatal(err)
 		}
-	})
-	blocked(1) // the hand-out has seen that the session lives, and waits for the jobs
-	both.Go(func() {
-		if err := b.Bye(t.Context(), h.name, worker.Bye{Session: h.session}); err != nil {
-			t.Error(err)
+		for range count {
+			if err := <-ended; store.Unavailable(err) {
+				gaveUp = true
+			} else if err != nil {
+				b.t.Fatal(err)
+			}
 		}
-	})
-	blocked(2)
-	if err := hold.Commit(t.Context()); err != nil {
-		t.Fatal(err)
+		return gaveUp
 	}
-	both.Wait()
-	if got := b.get(job.Id); got.State != client.Waiting || len(got.Attempts) != 1 {
-		t.Errorf("after the bye the job is %s with %d attempts", got.State, len(got.Attempts))
+	go func() {
+		_, err := b.HandOut(b.t.Context(), "echo", []jobs.Slots{{Session: *session, Free: 1}})
+		ended <- err
+	}()
+	if !blocked(1) {
+		finish(1)
+		return false
 	}
+	go func() { ended <- b.Bye(b.t.Context(), h.name, worker.Bye{Session: h.session}) }()
+	both := blocked(2)
+	return !finish(2) && both
 }
 
 // holding names every attempt the server thinks the worker has.
@@ -1016,11 +1081,11 @@ func TestAJobIsFoundWhileItMoves(t *testing.T) {
 					return
 				default:
 				}
-				if _, err := b.Get(t.Context(), failed.Id); err != nil {
+				if _, err := insistOn(func() (client.Job, error) { return b.Get(t.Context(), failed.Id) }); err != nil {
 					t.Errorf("get: %v", err)
 					return
 				}
-				if _, err := b.Release(t.Context(), failed.Id, "stranger"); err != nil {
+				if _, err := insistOn(func() (client.Job, error) { return b.Release(t.Context(), failed.Id, "stranger") }); err != nil {
 					t.Errorf("release: %v", err)
 					return
 				}
@@ -1029,7 +1094,9 @@ func TestAJobIsFoundWhileItMoves(t *testing.T) {
 		})
 	}
 	for range 60 {
-		if _, err := b.Rerun(t.Context(), failed.Id, client.Rerun{By: "ada", FailedUntil: b.clock.Now()}); err != nil {
+		if _, err := insistOn(func() (client.Job, error) {
+			return b.Rerun(t.Context(), failed.Id, client.Rerun{By: "ada", FailedUntil: b.clock.Now()})
+		}); err != nil {
 			t.Fatal(err)
 		}
 		// A claim passes over a job that somebody has locked at that moment, and

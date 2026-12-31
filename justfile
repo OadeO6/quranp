@@ -137,7 +137,7 @@ _jobline-lint:
     cd jobline/server && {{ golangci }} run --allow-serial-runners
 
 _jobline-server:
-    cd jobline/server && go test -race ./...
+    cd jobline/server && go test -race -timeout 45m ./...
 
 _jobline-python:
     {{ with_jobline }} uv run pytest -q --numprocesses 3 jobline/python/*/

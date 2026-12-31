@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"jobline/server/internal/api/client"
@@ -29,25 +30,27 @@ func (s *Service) Hello(ctx context.Context, name string, hello worker.Hello) (w
 			return worker.Welcome{}, invalidf("there is no pool %s", pool)
 		}
 	}
-	err := s.change(ctx, func(ctx context.Context, u *unit) error {
-		session, err := optional(u.SaveSession(ctx, store.SaveSessionParams{
-			Worker: name, Session: hello.Session, Pools: hello.Pools, Slots: hello.Slots,
-			MaxSize: hello.MaxSize, Build: hello.Build, HelloAt: u.now,
-		}))
-		if err == nil && session == nil {
-			return ErrSessionOver
-		}
-		return err
-	})
+	ctx, cancel := store.Limited(ctx)
+	defer cancel()
+	session, err := optional(store.New(s.pulse).SaveSession(ctx, store.SaveSessionParams{
+		Worker: name, Session: hello.Session, Pools: hello.Pools, Slots: hello.Slots,
+		MaxSize: hello.MaxSize, Build: hello.Build, HelloAt: s.clock.Now(),
+	}))
+	if err == nil && session == nil {
+		err = ErrSessionOver
+	}
 	return worker.Welcome{
 		ReportEveryS: s.config.Workers.ReportEvery.Std().Seconds(),
 		AskWaitS:     s.config.Workers.AskWait.Std().Seconds(),
 	}, err
 }
 
-// see takes any call of a worker as a sign of life.
-func (u *unit) see(ctx context.Context, name, session string) (*store.WorkerSession, error) {
-	found, err := optional(u.SeeSession(ctx, store.SeeSessionParams{Worker: name, Session: session, LastSeenAt: u.now}))
+// see takes any call of a worker as a sign of life. That is saved by itself and before
+// anything else, so that it doesn't wait for what the call is about.
+func (s *Service) see(ctx context.Context, name, session string) (*store.WorkerSession, error) {
+	ctx, cancel := store.Limited(ctx)
+	defer cancel()
+	found, err := optional(store.New(s.pulse).SeeSession(ctx, store.SeeSessionParams{Worker: name, Session: session, LastSeenAt: s.clock.Now()}))
 	if err == nil && found == nil {
 		return nil, ErrSessionOver
 	}
@@ -56,12 +59,7 @@ func (u *unit) see(ctx context.Context, name, session string) (*store.WorkerSess
 
 // Asking notes that a session asks for work, and returns the session.
 func (s *Service) Asking(ctx context.Context, name, session string) (*store.WorkerSession, error) {
-	var found *store.WorkerSession
-	err := s.change(ctx, func(ctx context.Context, u *unit) (err error) {
-		found, err = u.see(ctx, name, session)
-		return err
-	})
-	return found, err
+	return s.see(ctx, name, session)
 }
 
 func (s *Service) givenMessage(job *store.JobActive) (worker.GivenJob, error) {
@@ -83,11 +81,11 @@ func belongs(job *store.JobActive, session *store.WorkerSession, attempt int) bo
 // Started lets a worker begin an attempt, if it is still its own.
 func (s *Service) Started(ctx context.Context, name string, call worker.Started) (worker.AttemptVerdict, error) {
 	answer := worker.AttemptVerdict{Job: call.Job, Attempt: call.Attempt, Verdict: worker.Over}
-	err := s.change(ctx, func(ctx context.Context, u *unit) error {
-		session, err := u.see(ctx, name, call.Session)
-		if err != nil {
-			return err
-		}
+	session, err := s.see(ctx, name, call.Session)
+	if err != nil {
+		return answer, err
+	}
+	err = s.change(ctx, func(ctx context.Context, u *unit) error {
 		job, err := optional(u.LockActive(ctx, call.Job))
 		if err != nil {
 			return err
@@ -107,7 +105,7 @@ func (s *Service) Started(ctx context.Context, name string, call worker.Started)
 		if err := u.saveAttempt(ctx, job, name, store.AttemptRunning, nil); err != nil {
 			return err
 		}
-		if err := u.changed(ctx, job, store.Given, store.Running, nil, nil); err != nil {
+		if err := u.changed(ctx, job, store.Given, store.Running, nil); err != nil {
 			return err
 		}
 		return u.save(ctx, job)
@@ -139,12 +137,11 @@ func (u *unit) saveAttempt(ctx context.Context, job *store.JobActive, name strin
 // do with each attempt it named.
 func (s *Service) Report(ctx context.Context, name string, report worker.Report) (worker.Verdicts, error) {
 	answer := worker.Verdicts{Attempts: make([]worker.AttemptVerdict, 0, len(report.Attempts))}
-	err := s.change(ctx, func(ctx context.Context, u *unit) error {
-		answer.Attempts = answer.Attempts[:0]
-		session, err := u.see(ctx, name, report.Session)
-		if err != nil || len(report.Attempts) == 0 {
-			return err
-		}
+	session, err := s.see(ctx, name, report.Session)
+	if err != nil || len(report.Attempts) == 0 {
+		return answer, err
+	}
+	err = s.change(ctx, func(ctx context.Context, u *unit) error {
 		ids := make([]string, 0, len(report.Attempts))
 		for _, attempt := range report.Attempts {
 			ids = append(ids, attempt.Job)
@@ -231,11 +228,11 @@ func (s *Service) Finish(ctx context.Context, name string, call worker.Finish) e
 	if call.Result != nil && len(*call.Result) > maxPayload {
 		return invalidf("the result is over %d bytes", maxPayload)
 	}
+	session, err := s.see(ctx, name, call.Session)
+	if err != nil {
+		return err
+	}
 	return s.change(ctx, func(ctx context.Context, u *unit) error {
-		session, err := u.see(ctx, name, call.Session)
-		if err != nil {
-			return err
-		}
 		job, err := u.lockWithKey(ctx, call.Job)
 		if err != nil {
 			return err
@@ -294,14 +291,13 @@ func (s *Service) endAttempt(ctx context.Context, u *unit, job *store.JobActive,
 	if err != nil {
 		return err
 	}
-	holders, err := u.Holders(ctx, job.ID)
+	wished, err := u.wished(ctx, job)
 	if err != nil {
-		return fmt.Errorf("list the holders: %w", err)
+		return err
 	}
-	needed, _ := split(holders)
 	// The attempt's row needs the times that end clears.
 	before := *job
-	outcome := end(job, rules, ending, len(needed) > 0, u.now)
+	outcome := end(job, rules, ending, len(wished) > 0, u.now)
 	if err := u.saveAttempt(ctx, &before, name, outcome.Attempt, outcome.Failure); err != nil {
 		return err
 	}
@@ -314,15 +310,18 @@ func (s *Service) endAttempt(ctx context.Context, u *unit, job *store.JobActive,
 		}
 		return u.finish(ctx, job, outcome.Job, outcome.Failure, result)
 	}
-	if err := u.changed(ctx, job, before.State, store.Waiting, outcome.Failure, nil); err != nil {
+	if err := u.changed(ctx, job, before.State, store.Waiting, outcome.Failure); err != nil {
 		return err
 	}
 	if !outcome.wait && job.FairnessKey != nil {
 		// The turn came to nothing, so it didn't count, unless the key had another since.
-		err := u.GiveTurnBack(ctx, store.GiveTurnBackParams{Pool: job.Pool, FairnessKey: turnPrefix + *job.FairnessKey, ServedAt: *before.GivenAt})
+		err := u.GiveTurnBack(ctx, store.GiveTurnBackParams{Pool: before.Pool, FairnessKey: turnPrefix + *job.FairnessKey, ServedAt: *before.GivenAt})
 		if err != nil {
 			return fmt.Errorf("give the turn back: %w", err)
 		}
+	}
+	if err := s.placeAgain(ctx, u, job, wished, rules); err != nil {
+		return err
 	}
 	u.queue(job.Pool)
 	return u.save(ctx, job)
@@ -394,41 +393,94 @@ func (u *unit) workerOf(ctx context.Context, job *store.JobActive) (string, erro
 	return attempts[len(attempts)-1].Worker, nil
 }
 
-// Timers do what the time calls for, while this server is active.
+// Timers do what the time calls for, while this server is active. Its three looks are
+// each to be called every second or so, and don't wait for each other: Listen, so that
+// a silent worker is noticed whatever else there is to do, Watch and Settle.
 type Timers struct {
 	service *Service
+	// lost says that workers were lost, so that Watch doesn't have to wait.
+	lost chan struct{}
+
+	mu sync.Mutex
 	// hearing is since when workers can be heard without a break.
 	hearing time.Time
 	last    time.Time
 }
 
-// longestPause is the longest time between two sweeps that still counts as
-// having listened all along.
-const longestPause = 5 * time.Second
+const (
+	// longestPause is the longest time between two times of listening that still counts
+	// as having listened all along.
+	longestPause = 5 * time.Second
+	// dropAtOnce is how many expired jobs are dropped in one transaction at most, and
+	// dropFor how long one look goes on with that.
+	dropAtOnce = settleAtOnce
+	dropFor    = time.Second
+)
 
 // NewTimers returns the timers of a server that becomes active now.
 func (s *Service) NewTimers() *Timers {
 	now := s.clock.Now()
-	return &Timers{service: s, hearing: now, last: now}
+	return &Timers{service: s, lost: make(chan struct{}, 1), hearing: now, last: now}
 }
 
-// Sweep looks at everything time limits apply to, and is to be called every
-// second or so. If it wasn't for longer, this program stood still and heard
-// nobody, so silence counts from now on.
-func (t *Timers) Sweep(ctx context.Context) error {
+// Lost tells when Watch has something to do before its next second.
+func (t *Timers) Lost() <-chan struct{} { return t.lost }
+
+func (t *Timers) since() time.Time {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.hearing
+}
+
+// Listen notices workers that fell silent. If it didn't get to ask the database for
+// longer, this program stood still, or no sign of life could be saved either. Nobody
+// was heard then, so silence counts from now on.
+func (t *Timers) Listen(ctx context.Context) error {
 	now := t.service.clock.Now()
+	t.mu.Lock()
 	if now.Sub(t.last) > longestPause {
 		t.hearing = now
 	}
+	hearing := t.hearing
+	t.mu.Unlock()
+
+	var silentSince time.Time // nobody's
+	if lostAfter := t.service.config.Workers.LostAfter.Std(); now.Sub(hearing) >= lostAfter {
+		silentSince = now.Add(-lostAfter)
+	}
+	ctx, cancel := store.Limited(ctx)
+	defer cancel()
+	lost, err := store.New(t.service.pulse).LoseSilentSessions(ctx, silentSince)
+	if err != nil {
+		return fmt.Errorf("look for silent workers: %w", err)
+	}
+	t.mu.Lock()
 	t.last = now
-	return t.service.sweep(ctx, t.hearing)
+	t.mu.Unlock()
+	if len(lost) > 0 {
+		select {
+		case t.lost <- struct{}{}:
+		default: // it will look anyway
+		}
+	}
+	return nil
 }
 
-// sweep notices lost workers, stuck jobs and attempts that never started, and
-// drops jobs that expired. hearing is since when workers can be heard.
-func (s *Service) sweep(ctx context.Context, hearing time.Time) error {
-	now := s.clock.Now()
+// Watch looks after every job a worker has: it takes them back from workers that were
+// lost, and does what a passed time limit asks for.
+func (t *Timers) Watch(ctx context.Context) error {
+	s, hearing := t.service, t.since()
+	looking, cancel := store.Limited(ctx)
+	defer cancel()
 	queries := store.New(s.pool)
+	orphans, err := queries.JobsWithoutLiveWorker(looking)
+	if err != nil {
+		return fmt.Errorf("look for jobs without a worker: %w", err)
+	}
+	watched, err := queries.JobsWithWorkers(looking)
+	if err != nil {
+		return fmt.Errorf("look for passed time limits: %w", err)
+	}
 	var problems []error
 	attend := func(id string, err error) {
 		if err != nil {
@@ -436,26 +488,9 @@ func (s *Service) sweep(ctx context.Context, hearing time.Time) error {
 			problems = append(problems, fmt.Errorf("job %s: %w", id, err))
 		}
 	}
-
-	looking, cancel := store.Limited(ctx)
-	defer cancel()
-	if lostAfter := s.config.Workers.LostAfter.Std(); now.Sub(hearing) >= lostAfter {
-		if _, err := queries.LoseSilentSessions(looking, now.Add(-lostAfter)); err != nil {
-			return fmt.Errorf("look for silent workers: %w", err)
-		}
-	}
-	orphans, err := queries.JobsWithoutLiveWorker(looking)
-	if err != nil {
-		return fmt.Errorf("look for jobs without a worker: %w", err)
-	}
-	watched, err := queries.JobsUnderTimeLimits(looking, now)
-	if err != nil {
-		return fmt.Errorf("look for passed time limits: %w", err)
-	}
 	for _, id := range orphans {
 		attend(id, s.loseWithoutWorker(ctx, id))
 	}
-
 	for _, row := range watched {
 		rules, err := s.rules(row.Kind)
 		if err != nil {
@@ -464,13 +499,41 @@ func (s *Service) sweep(ctx context.Context, hearing time.Time) error {
 		}
 		job := &store.JobActive{
 			State: row.State, GivenAt: row.GivenAt, StartedAt: row.StartedAt, LastMarkAt: row.LastMarkAt,
-			StopReason: row.StopReason, StopAskedAt: row.StopAskedAt, ExpiresAt: row.ExpiresAt,
+			StopReason: row.StopReason, StopAskedAt: row.StopAskedAt,
 		}
-		if overdue(job, rules, now, hearing) != NothingDue {
+		if overdue(job, rules, s.clock.Now(), hearing) != NothingDue {
 			attend(row.PublicID, s.enforce(ctx, row.PublicID, hearing))
 		}
 	}
 	return errors.Join(problems...)
+}
+
+// Settle looks after the jobs that wait: it settles those whose pool can't work, and
+// drops those that expired. Of each only so many, and the rest with the next look.
+func (t *Timers) Settle(ctx context.Context) error {
+	hearing := t.since()
+	return errors.Join(t.service.settleWaiting(ctx, hearing), t.service.dropExpired(ctx, hearing))
+}
+
+func (s *Service) dropExpired(ctx context.Context, hearing time.Time) error {
+	return s.workOff(ctx, waitingWork{
+		limit: dropFor, pace: &s.dropping,
+		look: s.lookForExpired,
+		do: func(ctx context.Context, u *unit, job *store.JobActive) error {
+			return s.enforceLocked(ctx, u, job, hearing)
+		},
+		alone: func(ctx context.Context, id string) (more bool, err error) { return false, s.enforce(ctx, id, hearing) },
+	})
+}
+
+func (s *Service) lookForExpired(ctx context.Context) ([]string, error) {
+	ctx, cancel := store.Limited(ctx)
+	defer cancel()
+	expired, err := store.New(s.pool).JobsExpired(ctx, store.JobsExpiredParams{Now: s.clock.Now(), AtMost: dropAtOnce})
+	if err != nil {
+		return nil, fmt.Errorf("look for expired jobs: %w", err)
+	}
+	return expired, nil
 }
 
 // enforce looks at a job again, now locked, and does what its time limit asks.
@@ -480,23 +543,27 @@ func (s *Service) enforce(ctx context.Context, id string, hearing time.Time) err
 		if err != nil || job == nil {
 			return err
 		}
-		rules, err := s.rules(job.Kind)
-		if err != nil {
-			return err
-		}
-		switch overdue(job, rules, u.now, hearing) {
-		case StopStuck:
-			return u.requestStop(ctx, job, store.StopStuck)
-		case StopTooLong:
-			return u.requestStop(ctx, job, store.StopTimeLimit)
-		case EndNotStarted:
-			return s.lose(ctx, u, job, ReasonNotStarted)
-		case EndNotStopped:
-			return s.lose(ctx, u, job, string(*job.StopReason))
-		case DropExpired:
-			return u.finish(ctx, job, store.Cancelled, &Failure{Reason: ReasonExpired}, nil)
-		case NothingDue:
-		}
-		return nil
+		return s.enforceLocked(ctx, u, job, hearing)
 	})
+}
+
+func (s *Service) enforceLocked(ctx context.Context, u *unit, job *store.JobActive, hearing time.Time) error {
+	rules, err := s.rules(job.Kind)
+	if err != nil {
+		return err
+	}
+	switch overdue(job, rules, u.now, hearing) {
+	case StopStuck:
+		return u.requestStop(ctx, job, store.StopStuck)
+	case StopTooLong:
+		return u.requestStop(ctx, job, store.StopTimeLimit)
+	case EndNotStarted:
+		return s.lose(ctx, u, job, ReasonNotStarted)
+	case EndNotStopped:
+		return s.lose(ctx, u, job, string(*job.StopReason))
+	case DropExpired:
+		return u.finish(ctx, job, store.Cancelled, &Failure{Reason: ReasonExpired}, nil)
+	case NothingDue:
+	}
+	return nil
 }

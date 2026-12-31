@@ -6,6 +6,20 @@ Things we know will come but deliberately don't design now, choices made on purp
 
 Nothing at the moment. Last answered: who may choose GPU before plans exist: anyone, within a daily GPU spending limit ([0070](decisions.md#queues-and-placing)).
 
+## Before the first production deploy
+
+Until then an update of Jobline may stop the old program first ([0107](decisions.md#the-job-system)). Before it, an older and a newer version have to work side by side again, and these checks are due. The code for it is there; some of them passed on earlier states of it.
+
+* The older and the newer program on one database, both ways: no job lost, none run twice, no release that overtakes its job; also while both lead for a moment.
+* The older client and worker libraries with the newer server, and the other way round.
+* `jobline migrate` beside the older program at work, with 100,000 and 300,000 jobs waiting: no lock that keeps others waiting for much longer than a second.
+* The first update after that with both versions running, as [operations](operations.md) describes it.
+
+Not about versions, but not needed before that either:
+
+* **Handing out, settling and draining timed with 30,000 and more waiting, on a machine like the one in production.** Until then the tests that count pages and statements show that the cost doesn't grow with the backlog; a time taken on the busy machine we build on says more about that machine.
+* **A planted fault that nobody tried:** a server that counts the workers' silence from before its checks at the start, and not from when it is ready. If the checks take longer than 5 s, silence counts anew anyway, so it would call a worker lost 5 s early at most.
+
 ## Business logic
 
 Accounts, plans, free minutes, payments, per-user limits, and who may use GPU once plans exist (until then: [0070](decisions.md#queues-and-placing)). The owner has confirmed payments will come, in a later step. It will be a module of the requests service, our main backend, and become a service of its own only if building the full app shows the need ([0067](decisions.md#the-three-systems)).

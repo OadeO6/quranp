@@ -11,7 +11,7 @@ const whole = `
 workers: {report_every: 2s, lost_after: 6s, ask_wait: 5s}
 events: {timeout: 3s, first_wait: 100ms, longest_wait: 1m}
 pools:
-  cpu: {dispatch: placed, build: b1}
+  cpu: {dispatch: placed, build: b1, unavailable_after: 2m}
   gpu: {dispatch: placed}
   mail: {dispatch: direct}
 kinds:
@@ -44,8 +44,8 @@ func TestEveryValueIsRead(t *testing.T) {
 	switch {
 	case config.Workers != Workers{Duration(2 * time.Second), Duration(6 * time.Second), Duration(5 * time.Second)},
 		config.Events != Events{Duration(3 * time.Second), Duration(100 * time.Millisecond), Duration(time.Minute)},
-		config.Pools["cpu"] != Pool{Placed, "b1"},
-		config.Pools["mail"] != Pool{Direct, ""},
+		config.Pools["cpu"] != Pool{Placed, "b1", Duration(2 * time.Minute)},
+		config.Pools["mail"] != Pool{Direct, "", 0},
 		process.SameKey != Join, process.Tries != 2, *process.LostFree != 0,
 		process.Limits != Limits{
 			Duration(time.Second), Duration(10 * time.Minute), Duration(2 * time.Second),
@@ -137,6 +137,8 @@ func TestMistakesAreRefused(t *testing.T) {
 		"longer than time goes":    {"run: 1m", "run: 999999999h"},
 		"lost after one report":    {"lost_after: 6s", "lost_after: 5s"},
 		"longest wait is shortest": {"longest_wait: 1m", "longest_wait: 1ms"},
+		"moves in a circle":        {"{from: cpu, to: gpu}", "{from: cpu, to: gpu}, {from: gpu, to: cpu}"},
+		"unable while only late":   {"unavailable_after: 2m", "unavailable_after: 6s"},
 	}
 	for name, change := range mistakes {
 		t.Run(name, func(t *testing.T) {

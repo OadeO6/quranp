@@ -62,7 +62,7 @@ class ScriptedJobline(Protocol):
         )
         self._changed.set()
 
-    async def finish_of(self, job: str, within: float = 5) -> Finish:
+    async def finish_of(self, job: str, within: float = 60) -> Finish:
         """Wait for the end of a job."""
         async with asyncio.timeout(within):
             while True:

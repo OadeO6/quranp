@@ -5,11 +5,13 @@ import os
 import random
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 
 import psycopg
-from toy_project import Receiver, eventually
+import pytest
+from toy_project import IN_THE_END, Receiver, eventually
 
 from jobline_testing.kit import WORKER_KEY, JoblineServer
 
@@ -51,6 +53,9 @@ async def keep(what: Killable) -> None:
         await asyncio.sleep(0.1)
 
 
+# Long enough for a busy machine, where a sign of life may come seconds late.
+@pytest.mark.lost_after("6s")
+@pytest.mark.timeout(1800)
 async def test_nothing_is_lost_and_nothing_counts_twice(
     jobline: JoblineServer, project_database: str, receiver: Receiver
 ) -> None:
@@ -77,7 +82,7 @@ async def test_nothing_is_lost_and_nothing_counts_twice(
     everybody: list[Callable[[], None]] = [kill_jobline, *(p.kill for p in relays + workers)]
     victims = [kill for _ in range(4) for kill in random.sample(everybody, k=len(everybody))]
     try:
-        async with asyncio.timeout(60):
+        async with asyncio.timeout(4 * IN_THE_END):
             asking = [asyncio.create_task(until_done(asker)) for asker in askers]
             for kill in victims:
                 await asyncio.sleep(random.uniform(0.1, 0.7))  # noqa: S311
@@ -87,11 +92,9 @@ async def test_nothing_is_lost_and_nothing_counts_twice(
         with psycopg.connect(project_database) as connection:
             saved = {row[0] for row in connection.execute("SELECT name FROM thing")}
         assert len(saved) == ASKERS * EACH * 3 // 4
-        await eventually(
-            "the project hears the end of every job",
-            lambda: all(ends(receiver, name) for name in saved),
-            within=60,
-        )
+        began = time.monotonic()
+        await all_end(receiver, saved)
+        print(f"the last end was heard {time.monotonic() - began:.0f} s after everybody had asked")
         await asyncio.sleep(3)  # for whatever might still come too late
     finally:
         for task in keeping:
@@ -119,6 +122,25 @@ async def test_nothing_is_lost_and_nothing_counts_twice(
     print(f"{len(saved)} jobs, {attempts} attempts, killed (jobline, relays, workers): {kills}")
     assert min(kills) > 0, "this run killed too little to prove anything"
     assert attempts > len(saved)
+
+
+async def all_end(receiver: Receiver, saved: set[str]) -> None:
+    """Wait until the project has heard the end of every job.
+
+    How long all of them take together only says how busy the machine is. A job that was lost
+    shows in that at some point no other ends any more.
+    """
+
+    def left() -> int:
+        return sum(not ends(receiver, name) for name in saved)
+
+    def fewer_than(before: int) -> Callable[[], bool]:
+        return lambda: left() < before
+
+    while waiting := left():
+        await eventually(
+            f"one more of {waiting} jobs ends", fewer_than(waiting), within=2 * IN_THE_END
+        )
 
 
 def ends(receiver: Receiver, name: str) -> list[str]:

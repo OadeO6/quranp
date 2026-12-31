@@ -86,6 +86,11 @@ func serve(ctx context.Context) (err error) {
 		return err
 	}
 	defer store.Close(pool)
+	pulse, err := store.OpenPulse(ctx, url)
+	if err != nil {
+		return err
+	}
+	defer store.Close(pulse)
 	lock, err := leader.New(url, log)
 	if err != nil {
 		return err
@@ -94,10 +99,10 @@ func serve(ctx context.Context) (err error) {
 	metrics := telemetry.NewMetrics(pool, lock.Active)
 	deliverer := events.NewDeliverer(pool, settings.Events, eventsURL, secret, clock.Real{}, log)
 	dispatcher := dispatch.New(metrics.Claim, log)
-	service := jobs.NewService(pool, settings, clock.Real{}, signals{dispatcher, deliverer})
+	service := jobs.NewService(pool, pulse, settings, clock.Real{}, signals{dispatcher, deliverer})
 	server := &http.Server{
 		Handler: httpapi.New(httpapi.Parts{
-			Jobs: service, Asker: dispatcher, AskWait: settings.Workers.AskWait.Std(), Keys: access.NewKeys(pool, clock.Real{}), Schemas: schemas,
+			Jobs: service, Asker: dispatcher, AskWait: settings.Workers.AskWait.Std(), Keys: access.NewKeys(pulse, clock.Real{}), Schemas: schemas,
 			Readiness: health.NewReadiness(map[string]health.Check{
 				"database": pool.Ping,
 				"active":   func(context.Context) error { return lock.Standing() },
@@ -155,7 +160,6 @@ type term struct {
 }
 
 func (t *term) lead(ctx context.Context, ready func()) error {
-	timers := t.service.NewTimers()
 	if err := store.CheckMigrated(ctx, t.pool); err != nil {
 		return err
 	}
@@ -165,32 +169,41 @@ func (t *term) lead(ctx context.Context, ready func()) error {
 	if err := t.service.CheckConfig(ctx); err != nil {
 		return err
 	}
+	// Workers can be heard from here on, and their silence counts from here on.
+	timers := t.service.NewTimers()
 	ready()
 	defer t.metrics.Forget()
 
 	var loops sync.WaitGroup
 	loops.Go(func() { t.dispatcher.Run(ctx, t.service) })
 	loops.Go(func() { t.deliverer.Run(ctx) })
-	loops.Go(func() {
-		t.every(ctx, sweepEvery, "timers", func(ctx context.Context) error {
-			err := timers.Sweep(ctx)
-			t.metrics.Sweep(err)
-			return err
+	// Each in a loop of its own: that a worker fell silent is noticed however long the
+	// others take.
+	sweep := func(loop string, wake <-chan struct{}, look func(context.Context) error) {
+		loops.Go(func() {
+			t.every(ctx, sweepEvery, wake, loop, func(ctx context.Context) error {
+				err := look(ctx)
+				t.metrics.Sweep(err)
+				return err
+			})
 		})
-	})
+	}
+	sweep("silent workers", nil, timers.Listen)
+	sweep("time limits", timers.Lost(), timers.Watch)
+	sweep("waiting jobs", nil, timers.Settle)
 	loops.Go(func() {
-		t.every(ctx, lookEvery, "metrics", func(ctx context.Context) error {
+		t.every(ctx, lookEvery, nil, "metrics", func(ctx context.Context) error {
 			return t.metrics.Look(ctx, t.pool, clock.Real{}.Now())
 		})
 	})
-	loops.Go(func() { t.every(ctx, tidyEvery, "tidy", t.tidy) })
+	loops.Go(func() { t.every(ctx, tidyEvery, nil, "tidy", t.tidy) })
 	loops.Wait()
 	return nil
 }
 
-// every does something again and again until ctx ends. A failure is logged and
-// the next round tries again.
-func (t *term) every(ctx context.Context, pause time.Duration, loop string, do func(context.Context) error) {
+// every does something again and again until ctx ends, also when it is woken. A
+// failure is logged and the next round tries again.
+func (t *term) every(ctx context.Context, pause time.Duration, wake <-chan struct{}, loop string, do func(context.Context) error) {
 	ticker := time.NewTicker(pause)
 	defer ticker.Stop()
 	for {
@@ -200,6 +213,7 @@ func (t *term) every(ctx context.Context, pause time.Duration, loop string, do f
 		select {
 		case <-ctx.Done():
 			return
+		case <-wake:
 		case <-ticker.C:
 		}
 	}

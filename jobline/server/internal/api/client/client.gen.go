@@ -163,7 +163,7 @@ type JobChanged struct {
 	// From Absent when nothing changed for the job: the holders named have just asked for it, and this is where it stands.
 	From *JobState `json:"from,omitempty"`
 
-	// Holders Whom the event is for: everyone who needs the job, or, once nobody does, the last to let go.
+	// Holders Whom the event is for: everyone who needs the job, or, once nobody does, the last to let go. What it says holds for them alone: `failed` with `pool_unavailable` can come to those who asked for a pool that can't work, while the job goes on for others.
 	Holders []string `json:"holders"`
 	Job     string   `json:"job"`
 	Key     string   `json:"key"`
@@ -242,7 +242,7 @@ type NewJob struct {
 	Key  string `json:"key"`
 	Kind string `json:"kind"`
 
-	// Pool Needed only when the kind may run in more than one pool.
+	// Pool Where this holder wants the job to run; needed only when the kind may run in more than one pool. A job that waits elsewhere for others moves here if the configuration allows it, or if no worker there can take it, but only once this pool has a usable worker. If the pool can't work, this holder alone is told that its job failed with `pool_unavailable`, and the job goes on for the others.
 	Pool *string `json:"pool,omitempty"`
 
 	// Size For placed pools, how big the job is, in the unit the project chose.
@@ -255,6 +255,13 @@ type Problem = externalRef0.Problem
 // Release defines model for Release.
 type Release struct {
 	Holder string `json:"holder"`
+}
+
+// ReleaseByKey defines model for ReleaseByKey.
+type ReleaseByKey struct {
+	Holder string `json:"holder"`
+	Key    string `json:"key"`
+	Kind   string `json:"kind"`
 }
 
 // Reran defines model for Reran.
@@ -325,6 +332,9 @@ type ReleaseJobJSONRequestBody = Release
 // RerunJobJSONRequestBody defines body for RerunJob for application/json ContentType.
 type RerunJobJSONRequestBody = Rerun
 
+// ReleaseByKeyJSONRequestBody defines body for ReleaseByKey for application/json ContentType.
+type ReleaseByKeyJSONRequestBody = ReleaseByKey
+
 // JobChangedApplicationCloudeventsPlusJSONRequestBody defines body for JobChanged for application/cloudevents+json ContentType.
 type JobChangedApplicationCloudeventsPlusJSONRequestBody = JobChangedEvent
 
@@ -348,6 +358,9 @@ type ServerInterface interface {
 	// RerunJob Put a failed job back in its queue
 	// (POST /v1/jobs/{job}/rerun)
 	RerunJob(w http.ResponseWriter, r *http.Request, job JobId)
+	// ReleaseByKey A holder no longer needs the job it asked for
+	// (POST /v1/release)
+	ReleaseByKey(w http.ResponseWriter, r *http.Request)
 }
 
 // ServerInterfaceWrapper converts contexts to parameters.
@@ -576,6 +589,20 @@ func (siw *ServerInterfaceWrapper) RerunJob(w http.ResponseWriter, r *http.Reque
 	handler.ServeHTTP(w, r)
 }
 
+// ReleaseByKey operation middleware
+func (siw *ServerInterfaceWrapper) ReleaseByKey(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ReleaseByKey(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 type UnescapedCookieParamError struct {
 	ParamName string
 	Err       error
@@ -697,6 +724,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	}
 
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/jobs", wrapper.EnqueueJob)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/release", wrapper.ReleaseByKey)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/jobs/{job}", wrapper.GetJob)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/jobs/{job}/release", wrapper.ReleaseJob)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/jobs/{job}/rerun", wrapper.RerunJob)
@@ -991,6 +1019,39 @@ func (response RerunJobdefaultApplicationProblemPlusJSONResponse) VisitRerunJobR
 	return err
 }
 
+type ReleaseByKeyRequestObject struct {
+	Body *ReleaseByKeyJSONRequestBody
+}
+
+type ReleaseByKeyResponseObject interface {
+	VisitReleaseByKeyResponse(w http.ResponseWriter) error
+}
+
+type ReleaseByKey204Response struct {
+}
+
+func (response ReleaseByKey204Response) VisitReleaseByKeyResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type ReleaseByKeydefaultApplicationProblemPlusJSONResponse struct {
+	Body       externalRef0.Problem
+	StatusCode int
+}
+
+func (response ReleaseByKeydefaultApplicationProblemPlusJSONResponse) VisitReleaseByKeyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 // StrictServerInterface represents all server handlers.
 type StrictServerInterface interface {
 	// ListFailed The failed jobs, latest first
@@ -1011,6 +1072,9 @@ type StrictServerInterface interface {
 	// RerunJob Put a failed job back in its queue
 	// (POST /v1/jobs/{job}/rerun)
 	RerunJob(ctx context.Context, request RerunJobRequestObject) (RerunJobResponseObject, error)
+	// ReleaseByKey A holder no longer needs the job it asked for
+	// (POST /v1/release)
+	ReleaseByKey(ctx context.Context, request ReleaseByKeyRequestObject) (ReleaseByKeyResponseObject, error)
 }
 
 // StrictHandlerFunc and StrictMiddlewareFunc are type aliases rather than
@@ -1228,6 +1292,37 @@ func (sh *strictHandler) RerunJob(w http.ResponseWriter, r *http.Request, job Jo
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(RerunJobResponseObject); ok {
 		if err := validResponse.VisitRerunJobResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ReleaseByKey operation middleware
+func (sh *strictHandler) ReleaseByKey(w http.ResponseWriter, r *http.Request) {
+	var request ReleaseByKeyRequestObject
+
+	var body ReleaseByKeyJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ReleaseByKey(ctx, request.(ReleaseByKeyRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ReleaseByKey")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ReleaseByKeyResponseObject); ok {
+		if err := validResponse.VisitReleaseByKeyResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

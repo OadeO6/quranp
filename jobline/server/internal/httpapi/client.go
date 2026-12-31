@@ -33,6 +33,10 @@ func (c clientSide) ReleaseJob(ctx context.Context, call client.ReleaseJobReques
 	return client.ReleaseJob200JSONResponse(job), err
 }
 
+func (c clientSide) ReleaseByKey(ctx context.Context, call client.ReleaseByKeyRequestObject) (client.ReleaseByKeyResponseObject, error) {
+	return client.ReleaseByKey204Response{}, c.jobs.ReleaseByKey(ctx, *call.Body)
+}
+
 func (c clientSide) RerunJob(ctx context.Context, call client.RerunJobRequestObject) (client.RerunJobResponseObject, error) {
 	job, err := c.jobs.Rerun(ctx, call.Job, *call.Body)
 	return client.RerunJob200JSONResponse(job), err

@@ -21,17 +21,21 @@ import (
 
 const settings = `
 pools:
-  slow: {dispatch: placed}
-  fast: {dispatch: placed}
+  slow: {dispatch: placed, unavailable_after: 2m}
+  fast: {dispatch: placed, unavailable_after: 2m}
+  built: {dispatch: placed, unavailable_after: 2m, build: b2}
   echo: {dispatch: direct}
+  letters: {dispatch: direct, unavailable_after: 2m}
 kinds:
   render:
     pools: [slow, fast]
     moves: [{from: slow, to: fast}]
     tries: 2
     limits: {run: 10m}
+  built: {pools: [built], tries: 1, limits: {run: 1m}}
   echo: {pools: [echo], tries: 1, limits: {run: 1m}}
   mail: {pools: [echo], tries: 1, same_key: join, limits: {run: 1m}}
+  letter: {pools: [letters], tries: 1, limits: {run: 1m}}
 `
 
 // bench is a Service on a database of its own, with a clock the test moves.
@@ -72,10 +76,10 @@ func newBench(t *testing.T) *bench {
 		t.Fatal(err)
 	}
 	b := &bench{t: t, db: storetest.New(t), clock: clock.NewSimulated(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))}
-	if err := store.EnsurePartitions(t.Context(), b.db, b.clock.Now()); err != nil {
+	if err := insist(func() error { return store.EnsurePartitions(t.Context(), b.db, b.clock.Now()) }); err != nil {
 		t.Fatal(err)
 	}
-	b.Service = jobs.NewService(b.db, parsed, b.clock, &b.woken)
+	b.Service = jobs.NewService(b.db, b.db, parsed, b.clock, &b.woken)
 	b.timers = b.NewTimers()
 	return b
 }
@@ -84,9 +88,29 @@ func ask(kind, key, holder string) client.NewJob {
 	return client.NewJob{Kind: kind, Key: key, Holder: holder, Input: json.RawMessage(`{"n": 9007199254740993}`)}
 }
 
+// insist repeats a call while the database can't be asked. Over HTTP that is a 503,
+// and whoever gets one asks again: on a busy machine it is a right answer.
+func insist(call func() error) error {
+	for {
+		if err := call(); err == nil || !store.Unavailable(err) {
+			return err
+		}
+	}
+}
+
+func insistOn[T any](call func() (T, error)) (answer T, err error) {
+	err = insist(func() (err error) { answer, err = call(); return err })
+	return answer, err
+}
+
 func (b *bench) enqueue(wanted client.NewJob) (client.Job, bool) {
 	b.t.Helper()
-	job, made, err := b.Enqueue(b.t.Context(), wanted)
+	made := false
+	job, err := insistOn(func() (client.Job, error) {
+		job, first, err := b.Enqueue(b.t.Context(), wanted)
+		made = made || first
+		return job, err
+	})
 	if err != nil {
 		b.t.Fatal(err)
 	}
@@ -95,7 +119,7 @@ func (b *bench) enqueue(wanted client.NewJob) (client.Job, bool) {
 
 func (b *bench) get(id string) client.Job {
 	b.t.Helper()
-	job, err := b.Get(b.t.Context(), id)
+	job, err := insistOn(func() (client.Job, error) { return b.Get(b.t.Context(), id) })
 	if err != nil {
 		b.t.Fatal(err)
 	}
@@ -104,7 +128,7 @@ func (b *bench) get(id string) client.Job {
 
 func (b *bench) release(id, holder string) client.Job {
 	b.t.Helper()
-	job, err := b.Release(b.t.Context(), id, holder)
+	job, err := insistOn(func() (client.Job, error) { return b.Release(b.t.Context(), id, holder) })
 	if err != nil {
 		b.t.Fatal(err)
 	}
@@ -181,7 +205,11 @@ func TestTheSameKeyAtTheSameInstantIsOneJob(t *testing.T) {
 			<-start
 			// Every holder asks twice, as a relay does after a lost answer.
 			for range 2 {
-				job, made, err := b.Enqueue(t.Context(), ask("echo", "same", fmt.Sprintf("h%d", i)))
+				made := false
+				job, err := insistOn(func() (job client.Job, err error) {
+					job, made, err = b.Enqueue(t.Context(), ask("echo", "same", fmt.Sprintf("h%d", i)))
+					return job, err
+				})
 				if err != nil {
 					t.Error(err)
 					return
@@ -242,6 +270,24 @@ func TestAHolderThatLetGoIsStillRecognised(t *testing.T) {
 	}
 }
 
+// Two let go at almost the same moment. Whoever came second is the last, also by a
+// clock that says the same for both, or that of a transaction which began earlier.
+func TestOnlyTheLastToLetGoHearsTheEnd(t *testing.T) {
+	for name, later := range map[string]time.Duration{"at the same instant": 0, "having begun before the other": -time.Second} {
+		t.Run(name, func(t *testing.T) {
+			b := newBench(t)
+			job, _ := b.enqueue(ask("echo", "a", "h1"))
+			b.enqueue(ask("echo", "a", "h2"))
+			b.release(job.Id, "h1")
+			b.clock.Advance(later)
+			b.release(job.Id, "h2")
+			if told := b.lastTold(); told.To != client.Cancelled || !slices.Equal(told.Holders, []string{"h2"}) {
+				t.Errorf("told %+v", told)
+			}
+		})
+	}
+}
+
 func TestAJobGoesOnWhileSomebodyNeedsIt(t *testing.T) {
 	b := newBench(t)
 	job, _ := b.enqueue(ask("echo", "a", "h1"))
@@ -296,6 +342,7 @@ func TestAWaitingJobMovesOnlyWhereItsKindAllows(t *testing.T) {
 		wanted.Pool = &pool
 		return wanted
 	}
+	b.worker("w", "slow", "fast")
 	job, _ := b.enqueue(in("slow", "h1"))
 	if moved, _ := b.enqueue(in("fast", "h2")); moved.Id != job.Id || moved.Pool != "fast" {
 		t.Errorf("it should have moved: %+v", moved)

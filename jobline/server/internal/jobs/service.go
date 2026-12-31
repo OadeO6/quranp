@@ -32,15 +32,25 @@ type Signals interface {
 // Service changes and reads jobs. Each of its operations that changes something
 // is one transaction.
 type Service struct {
-	pool    *pgxpool.Pool
+	pool *pgxpool.Pool
+	// pulse has connections of its own for the workers' signs of life and for the look
+	// for those that give none. Only short steps go that way, so neither waits for other
+	// work: no worker is lost because this server was busy, and none goes unnoticed.
+	pulse   *pgxpool.Pool
 	config  *config.Config
 	clock   clock.Clock
 	signals Signals
+	// How many jobs are settled, and dropped, in one transaction.
+	settling, dropping pace
 }
 
-// NewService returns a Service that works on a database.
-func NewService(pool *pgxpool.Pool, config *config.Config, clock clock.Clock, signals Signals) *Service {
-	return &Service{pool: pool, config: config, clock: clock, signals: signals}
+// NewService returns a Service that works on a database. pulse is the same database,
+// for what mustn't wait for other work.
+func NewService(pool, pulse *pgxpool.Pool, config *config.Config, clock clock.Clock, signals Signals) *Service {
+	return &Service{
+		pool: pool, pulse: pulse, config: config, clock: clock, signals: signals,
+		settling: pace{most: settleAtOnce}, dropping: pace{most: dropAtOnce},
+	}
 }
 
 // ErrNotFound says that there is no such job.
@@ -88,6 +98,8 @@ type unit struct {
 	now    time.Time
 	queues []string
 	told   bool
+	// together collects what is written, in a transaction about many jobs.
+	together *together
 }
 
 func (s *Service) change(ctx context.Context, do func(context.Context, *unit) error) error {
@@ -116,8 +128,12 @@ func (u *unit) note(ctx context.Context, job int64, attempt int, kind string, da
 	if err != nil {
 		return fmt.Errorf("write the event %s: %w", kind, err)
 	}
-	err = u.AddEvent(ctx, store.AddEventParams{JobID: job, Attempt: attempt, Kind: kind, At: u.now, Data: body})
-	if err != nil {
+	row := store.AddEventParams{JobID: job, Attempt: attempt, Kind: kind, At: u.now, Data: body}
+	if u.together != nil {
+		u.together.note(row)
+		return nil
+	}
+	if err := u.AddEvent(ctx, row); err != nil {
 		return fmt.Errorf("save the event %s: %w", kind, err)
 	}
 	return nil
@@ -168,29 +184,39 @@ func (u *unit) tell(ctx context.Context, n news) error {
 	if err != nil {
 		return fmt.Errorf("write the event for the holders: %w", err)
 	}
+	u.told = true
+	if u.together != nil {
+		u.together.tell(id, n.job, body, event.Traceparent)
+		return nil
+	}
 	err = u.AddToOutbox(ctx, store.AddToOutboxParams{
 		EventID: id, JobID: n.job, Body: body, Traceparent: event.Traceparent, CreatedAt: u.now,
 	})
 	if err != nil {
 		return fmt.Errorf("save the event for the holders: %w", err)
 	}
-	u.told = true
 	return nil
 }
 
 // changed records that an active job went from one state to another, and tells
 // its holders. The job must be saved afterwards: its sequence moved on.
-func (u *unit) changed(ctx context.Context, job *store.JobActive, from, to store.State, failure *Failure, result json.RawMessage) error {
+func (u *unit) changed(ctx context.Context, job *store.JobActive, from, to store.State, failure *Failure) error {
+	holders, err := u.Holders(ctx, job.ID)
+	if err != nil {
+		return fmt.Errorf("list the holders: %w", err)
+	}
+	return u.changedFor(ctx, job, holders, from, to, failure, nil)
+}
+
+func (u *unit) changedFor(
+	ctx context.Context, job *store.JobActive, holders []store.JobHolder, from, to store.State, failure *Failure, result json.RawMessage,
+) error {
 	data := map[string]any{"from": from, "to": to}
 	if failure != nil {
 		data["reason"] = failure.Reason
 	}
 	if err := u.note(ctx, job.ID, job.Attempt, "state_changed", data); err != nil {
 		return err
-	}
-	holders, err := u.Holders(ctx, job.ID)
-	if err != nil {
-		return fmt.Errorf("list the holders: %w", err)
 	}
 	job.Sequence++
 	n := aboutActive(ctx, job, to)
@@ -253,6 +279,10 @@ func split(holders []store.JobHolder) (needed, released []string) {
 }
 
 func (u *unit) save(ctx context.Context, job *store.JobActive) error {
+	if u.together != nil {
+		u.together.save(job)
+		return nil
+	}
 	err := u.SaveActive(ctx, store.SaveActiveParams{
 		ID: job.ID, State: job.State, Pool: job.Pool, ExpiresAt: job.ExpiresAt, NextTryAt: job.NextTryAt,
 		Tries: job.Tries, LostFreeUsed: job.LostFreeUsed, Sequence: job.Sequence, Attempt: job.Attempt,
@@ -268,16 +298,12 @@ func (u *unit) save(ctx context.Context, job *store.JobActive) error {
 
 // finish moves an active job to the history, whole, and tells its holders.
 func (u *unit) finish(ctx context.Context, job *store.JobActive, to store.State, failure *Failure, result json.RawMessage) error {
-	if err := u.changed(ctx, job, job.State, to, failure, result); err != nil {
+	holders, attempts, err := u.recordOf(ctx, job)
+	if err != nil {
 		return err
 	}
-	holders, err := u.Holders(ctx, job.ID)
-	if err != nil {
-		return fmt.Errorf("list the holders: %w", err)
-	}
-	attempts, err := u.Attempts(ctx, job.ID)
-	if err != nil {
-		return fmt.Errorf("list the attempts: %w", err)
+	if err := u.changedFor(ctx, job, holders, job.State, to, failure, result); err != nil {
+		return err
 	}
 	attemptsBody, err := json.Marshal(attemptMessages(attempts))
 	if err != nil {
@@ -297,6 +323,10 @@ func (u *unit) finish(ctx context.Context, job *store.JobActive, to store.State,
 			row.FailureMessage = &failure.Message
 		}
 	}
+	if u.together != nil {
+		u.together.finish(row)
+		return nil
+	}
 	if err := u.InsertHistory(ctx, row); err != nil {
 		return fmt.Errorf("save the finished job: %w", err)
 	}
@@ -304,6 +334,22 @@ func (u *unit) finish(ctx context.Context, job *store.JobActive, to store.State,
 		return fmt.Errorf("take the job off the active ones: %w", err)
 	}
 	return nil
+}
+
+// recordOf returns everybody who asked for an active job, and all its attempts.
+func (u *unit) recordOf(ctx context.Context, job *store.JobActive) ([]store.JobHolder, []store.JobAttempt, error) {
+	if u.together != nil {
+		return u.together.holders[job.ID], u.together.attempts[job.ID], nil
+	}
+	holders, err := u.Holders(ctx, job.ID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("list the holders: %w", err)
+	}
+	attempts, err := u.Attempts(ctx, job.ID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("list the attempts: %w", err)
+	}
+	return holders, attempts, nil
 }
 
 // newID makes a public ID: a letter for what it names, and 128 random bits.

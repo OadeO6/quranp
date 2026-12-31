@@ -39,7 +39,7 @@
 | the backend isn't ready while a job has waited for Jobline for | system | 1 min | engineering | [operations](../operations.md#monitoring) |
 | a link to read a file works for | file | 1 hour | proposed | [operations](../operations.md#access-and-secrets) |
 | when to ask again (`poll_after`) | request | 2 s while processing, 10 s while queued | proposed | [api](api.md#state-and-progress) |
-| limits per guest | guest | 60 calls a minute, 20 requests waiting, 2 GB uploaded a day | proposed, against abuse and mistakes | [requests](../requests.md#who-is-calling) |
+| limits per guest | guest | 60 calls a minute, 20 requests waiting, 2 GB uploaded a day | proposed, against abuse and mistakes; not built yet. Waiting: never over 100 ([0105](../decisions.md#the-job-system)) | [requests](../requests.md#who-is-calling) |
 | new guest identities | network address | 10 an hour | proposed | [requests](../requests.md#who-is-calling) |
 | GPU spending a day, all Modal accounts together | system | $2 (about 200 short jobs at low traffic); resets at midnight UTC | owner's rule (0070); the amount is proposed, change it at will | [queues](../queues.md#the-daily-gpu-spending-limit) |
 | (later) webhooks repeated for | outside client | 1 day | proposed | [api](api.md#being-told-instead-of-asking-later) |

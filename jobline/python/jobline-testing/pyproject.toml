@@ -12,6 +12,9 @@ dependencies = [
   "pydantic>=2.14,<3",
 ]
 
+[project.optional-dependencies]
+databases = ["psycopg>=3.3,<4"]
+
 [project.scripts]
 jobline-pretend-worker = "jobline_testing.pretend:main"
 

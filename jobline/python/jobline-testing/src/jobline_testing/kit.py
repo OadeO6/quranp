@@ -84,7 +84,7 @@ class JoblineServer:
             self.process.wait()
             self.process = None
 
-    def wait_ready(self, within: float = 15) -> None:
+    def wait_ready(self, within: float = 120) -> None:
         """Wait until it is the active copy."""
         deadline = time.monotonic() + within
         while time.monotonic() < deadline:

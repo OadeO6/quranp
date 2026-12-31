@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -26,9 +27,23 @@ const (
 	// Postgres's two number spaces, so they never meet.
 	lockClass, lockNumber = 0x4a6f624c, 1
 
-	askEvery     = 500 * time.Millisecond
-	checkEvery   = time.Second
-	checkTimeout = 2 * time.Second
+	askEvery   = 500 * time.Millisecond
+	checkEvery = time.Second
+	closeIn    = 2 * time.Second
+
+	// If this machine vanishes without a word, Postgres asks after it when it has heard
+	// nothing for goneAfter, then every goneAgain, goneTries times. After that it frees the
+	// lock for a spare.
+	goneAfter = 5 * time.Second
+	goneAgain = 3 * time.Second
+	goneTries = 3
+
+	// answerIn is how long the database may take for an answer about the lock. To stop
+	// waiting for one is to give the lock away, because it lives as long as the
+	// connection: so a machine that is only slow mustn't look like one that is gone. It has
+	// to end before Postgres can free the lock by itself, so that a copy which can't hear
+	// the database any more stops before another begins.
+	answerIn = 10 * time.Second
 )
 
 // Leader competes for the lock.
@@ -55,14 +70,12 @@ func New(url string, log *slog.Logger) (*Leader, error) {
 		return nil, fmt.Errorf("read the database address: %w", err)
 	}
 	settings := pool.ConnConfig
-	settings.ConnectTimeout = checkTimeout
+	settings.ConnectTimeout = answerIn
 	settings.RuntimeParams["application_name"] = "jobline-leader"
-	// If this machine vanishes without a word, Postgres notices within about 15
-	// seconds and frees the lock for a spare.
-	settings.RuntimeParams["tcp_keepalives_idle"] = "5"
-	settings.RuntimeParams["tcp_keepalives_interval"] = "3"
-	settings.RuntimeParams["tcp_keepalives_count"] = "3"
-	settings.RuntimeParams["tcp_user_timeout"] = "15000"
+	settings.RuntimeParams["tcp_keepalives_idle"] = strconv.Itoa(int(goneAfter / time.Second))
+	settings.RuntimeParams["tcp_keepalives_interval"] = strconv.Itoa(int(goneAgain / time.Second))
+	settings.RuntimeParams["tcp_keepalives_count"] = strconv.Itoa(goneTries)
+	settings.RuntimeParams["tcp_user_timeout"] = strconv.Itoa(int((goneAfter + goneTries*goneAgain + time.Second) / time.Millisecond))
 	return &Leader{settings: settings, log: log}, nil
 }
 
@@ -100,7 +113,7 @@ func (l *Leader) term(ctx context.Context, lead Term) (err error) {
 		return fmt.Errorf("connect: %w", err)
 	}
 	defer func() {
-		closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), checkTimeout)
+		closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeIn)
 		defer cancel()
 		_ = conn.Close(closing) // it may be broken already, and then the lock is free too
 	}()
@@ -144,7 +157,7 @@ func (l *Leader) term(ctx context.Context, lead Term) (err error) {
 }
 
 func tryLock(ctx context.Context, conn *pgx.Conn) (held bool, err error) {
-	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	ctx, cancel := context.WithTimeout(ctx, answerIn)
 	defer cancel()
 	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1, $2)", lockClass, lockNumber).Scan(&held); err != nil {
 		return false, fmt.Errorf("ask for the lock: %w", err)
@@ -154,7 +167,7 @@ func tryLock(ctx context.Context, conn *pgx.Conn) (held bool, err error) {
 
 // check asks the connection for a sign of life; the lock lives as long as it does.
 func check(ctx context.Context, conn *pgx.Conn) error {
-	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	ctx, cancel := context.WithTimeout(ctx, answerIn)
 	defer cancel()
 	if err := conn.Ping(ctx); err != nil {
 		return fmt.Errorf("ping: %w", err)

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -75,7 +74,7 @@ func (s *Service) Enqueue(ctx context.Context, wanted client.NewJob) (job client
 			return err
 		}
 		if active != nil {
-			job, err = u.join(ctx, active, wanted, rules)
+			job, err = s.join(ctx, u, active, wanted, pool)
 			return err
 		}
 		if rules.SameKey == config.Reuse {
@@ -120,7 +119,7 @@ func (u *unit) make(ctx context.Context, wanted client.NewJob, pool string) (cli
 	if err != nil {
 		return client.Job{}, fmt.Errorf("save the new job: %w", err)
 	}
-	if err := u.welcome(ctx, &job, wanted.Holder, "created"); err != nil {
+	if err := u.welcome(ctx, &job, wanted.Holder, pool, "created"); err != nil {
 		return client.Job{}, err
 	}
 	u.queue(pool)
@@ -129,35 +128,57 @@ func (u *unit) make(ctx context.Context, wanted client.NewJob, pool string) (cli
 
 // knows says whether a holder ever asked for an active job.
 func (u *unit) knows(ctx context.Context, job *store.JobActive, name string) (bool, error) {
-	holders, err := u.Holders(ctx, job.ID)
+	known, err := u.EverHeld(ctx, store.EverHeldParams{JobID: job.ID, Holder: name})
 	if err != nil {
-		return false, fmt.Errorf("list the holders: %w", err)
+		return false, fmt.Errorf("look for the holder: %w", err)
 	}
-	return slices.ContainsFunc(holders, func(holder store.JobHolder) bool { return holder.Holder == name }), nil
+	return known, nil
 }
 
-// join gives an active job one more holder.
-func (u *unit) join(ctx context.Context, job *store.JobActive, wanted client.NewJob, rules config.Kind) (client.Job, error) {
+// join gives an active job one more holder, who wants it in a pool. If the job
+// waits in another, it moves when that pool has a usable worker; without one, the
+// timers decide later what becomes of this holder.
+func (s *Service) join(ctx context.Context, u *unit, job *store.JobActive, wanted client.NewJob, pool string) (client.Job, error) {
 	wantAgain(job)
 	job.ExpiresAt = laterExpiry(job.ExpiresAt, wanted.ExpiresAt)
-	if wanted.Pool != nil && job.State == store.Waiting && rules.AllowsMove(job.Pool, *wanted.Pool) {
-		if err := u.note(ctx, job.ID, job.Attempt, "moved", map[string]any{"from": job.Pool, "to": *wanted.Pool}); err != nil {
+	if job.State == store.Waiting && job.Pool != pool {
+		rules, err := s.rules(job.Kind)
+		if err != nil {
 			return client.Job{}, err
 		}
-		job.Pool = *wanted.Pool
-		u.queue(job.Pool)
+		reaches, err := s.reaches(ctx, u.Queries, u.now, u.now)
+		if err != nil {
+			return client.Job{}, err
+		}
+		if rules.AllowsMove(job.Pool, pool) && abilitiesFor(job, reaches)[pool] == Able {
+			if err := u.move(ctx, job, pool); err != nil {
+				return client.Job{}, err
+			}
+		}
 	}
-	if err := u.welcome(ctx, job, wanted.Holder, "joined"); err != nil {
+	if err := u.welcome(ctx, job, wanted.Holder, pool, "joined"); err != nil {
 		return client.Job{}, err
 	}
 	return u.activeMessage(ctx, job)
 }
 
+// hold adds a holder to an active job, who wants it in a pool.
+func (u *unit) hold(ctx context.Context, job *store.JobActive, holder, pool string, releasedAt *time.Time) error {
+	err := u.AddHolder(ctx, store.AddHolderParams{
+		JobID: job.ID, Holder: holder, Since: u.now, ReleasedAt: releasedAt,
+		Pool: &pool, WaitsIn: &job.Pool, Kind: &job.Kind, Size: new(sizeOf(job)),
+	})
+	if err != nil {
+		return fmt.Errorf("save the holder: %w", err)
+	}
+	return nil
+}
+
 // welcome adds a holder to an active job, saves the job, and tells the new
 // holder where it stands.
-func (u *unit) welcome(ctx context.Context, job *store.JobActive, holder, how string) error {
-	if err := u.AddHolder(ctx, store.AddHolderParams{JobID: job.ID, Holder: holder, Since: u.now}); err != nil {
-		return fmt.Errorf("save the holder: %w", err)
+func (u *unit) welcome(ctx context.Context, job *store.JobActive, holder, pool, how string) error {
+	if err := u.hold(ctx, job, holder, pool, nil); err != nil {
+		return err
 	}
 	if err := u.note(ctx, job.ID, job.Attempt, how, map[string]any{"holder": holder}); err != nil {
 		return err
@@ -245,7 +266,7 @@ func (s *Service) Release(ctx context.Context, id, holder string) (client.Job, e
 			return err
 		}
 		if active != nil {
-			err = u.letGo(ctx, active, holder)
+			err = s.letGo(ctx, u, active, holder)
 		} else {
 			err = u.letGoOfFinished(ctx, id, holder)
 		}
@@ -256,6 +277,34 @@ func (s *Service) Release(ctx context.Context, id, holder string) (client.Job, e
 		return err
 	})
 	return job, err
+}
+
+// ReleaseByKey notes that a holder no longer needs the job it asked for with a
+// kind and key. If it never did, nothing happens.
+func (s *Service) ReleaseByKey(ctx context.Context, call client.ReleaseByKey) error {
+	return s.change(ctx, func(ctx context.Context, u *unit) error {
+		if err := u.LockKey(ctx, store.LockKeyParams{Kind: call.Kind, Key: call.Key}); err != nil {
+			return fmt.Errorf("lock the key: %w", err)
+		}
+		active, err := optional(u.LockActiveByKey(ctx, store.LockActiveByKeyParams{Kind: call.Kind, Key: call.Key}))
+		if err != nil {
+			return err
+		}
+		if active != nil {
+			known, err := u.knows(ctx, active, call.Holder)
+			if err != nil {
+				return err
+			}
+			if known {
+				return s.letGo(ctx, u, active, call.Holder)
+			}
+		}
+		before, err := optional(u.FindHistoryHeldBy(ctx, store.FindHistoryHeldByParams{Kind: call.Kind, Key: call.Key, Holder: call.Holder}))
+		if err != nil || before == nil {
+			return err
+		}
+		return u.letGoOfFinished(ctx, before.PublicID, call.Holder)
+	})
 }
 
 // letGoOfFinished takes a holder off a finished job, so that nobody runs it
@@ -280,8 +329,10 @@ func (u *unit) letGoOfFinished(ctx context.Context, id, holder string) error {
 	return u.note(ctx, finished.ID, finished.Attempt, "released", map[string]any{"holder": holder})
 }
 
-func (u *unit) letGo(ctx context.Context, job *store.JobActive, holder string) error {
-	released, err := u.ReleaseHolder(ctx, store.ReleaseHolderParams{JobID: job.ID, Holder: holder, ReleasedAt: &u.now})
+// letGo takes a holder off an active job. For those who are left, a waiting job
+// goes on where one of them asked for it.
+func (s *Service) letGo(ctx context.Context, u *unit, job *store.JobActive, holder string) error {
+	released, err := u.ReleaseHolder(ctx, store.ReleaseHolderParams{JobID: job.ID, Holder: holder, ReleasedAt: u.now})
 	if err != nil {
 		return fmt.Errorf("release the holder: %w", err)
 	}
@@ -291,12 +342,19 @@ func (u *unit) letGo(ctx context.Context, job *store.JobActive, holder string) e
 	if err := u.note(ctx, job.ID, job.Attempt, "released", map[string]any{"holder": holder}); err != nil {
 		return err
 	}
-	holders, err := u.Holders(ctx, job.ID)
+	wished, err := u.wished(ctx, job)
 	if err != nil {
-		return fmt.Errorf("list the holders: %w", err)
+		return err
 	}
-	if needed, _ := split(holders); len(needed) > 0 {
-		return nil
+	if len(wished) > 0 {
+		to := wanted(job.Pool, wished)
+		if job.State != store.Waiting || to == job.Pool {
+			return nil
+		}
+		if err := u.move(ctx, job, to); err != nil {
+			return err
+		}
+		return u.save(ctx, job)
 	}
 	if job.State == store.Waiting {
 		return u.finish(ctx, job, store.Cancelled, &Failure{Reason: ReasonReleased}, nil)
@@ -427,9 +485,8 @@ func (u *unit) revive(ctx context.Context, old *store.JobHistory, pool, by strin
 	}
 	add := func(names []string, releasedAt *time.Time) error {
 		for _, name := range names {
-			err := u.AddHolder(ctx, store.AddHolderParams{JobID: job.ID, Holder: name, Since: u.now, ReleasedAt: releasedAt})
-			if err != nil {
-				return fmt.Errorf("save the holder: %w", err)
+			if err := u.hold(ctx, &job, name, pool, releasedAt); err != nil {
+				return err
 			}
 		}
 		return nil
@@ -449,7 +506,7 @@ func (u *unit) revive(ctx context.Context, old *store.JobHistory, pool, by strin
 	if err := u.note(ctx, job.ID, job.Attempt, "rerun", map[string]any{"by": by}); err != nil {
 		return err
 	}
-	if err := u.changed(ctx, &job, old.State, store.Waiting, nil, nil); err != nil {
+	if err := u.changed(ctx, &job, old.State, store.Waiting, nil); err != nil {
 		return err
 	}
 	u.queue(pool)

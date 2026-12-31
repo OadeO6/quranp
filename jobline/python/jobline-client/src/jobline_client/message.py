@@ -4,7 +4,9 @@ import json
 import math
 from collections.abc import Iterable, Mapping
 
-from jobline_client.api_models import NewJob
+from pydantic import BaseModel
+
+from jobline_client.api_models import NewJob, ReleaseByKey
 
 _MAX_INPUT = 64 * 1024
 _DEEPEST = 100
@@ -17,10 +19,7 @@ class InvalidJobError(ValueError):
 
 def body_of(job: NewJob) -> str:
     """Write a job as the JSON that is sent."""
-    for name in ("kind", "key", "holder", "pool", "fairness_key"):
-        if "\0" in (getattr(job, name) or ""):
-            message = f"the {name} holds a NUL character"
-            raise InvalidJobError(message)
+    _check_names(job, "kind", "key", "holder", "pool", "fairness_key")
     if job.size and not 1e-99 <= job.size < 1e100:  # noqa: PLR2004  # as the server draws the line
         message = f"a size of {job.size} is beyond all measure"
         raise InvalidJobError(message)
@@ -37,6 +36,19 @@ def body_of(job: NewJob) -> str:
         message = f"the input is {size} bytes, and at most {_MAX_INPUT} are taken"
         raise InvalidJobError(message)
     return body
+
+
+def body_of_release(let_go: ReleaseByKey) -> str:
+    """Write the JSON that lets go of a job."""
+    _check_names(let_go, "kind", "key", "holder")
+    return let_go.model_dump_json()
+
+
+def _check_names(message: BaseModel, *names: str) -> None:
+    for name in names:
+        if "\0" in (getattr(message, name) or ""):
+            problem = f"the {name} holds a NUL character"
+            raise InvalidJobError(problem)
 
 
 def _compact(value: object) -> str:
