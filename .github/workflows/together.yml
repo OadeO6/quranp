@@ -3,7 +3,8 @@ name: together
 
 on:
   push:
-    branches: [main]
+    # Also the branches on which work goes on, and those that only exist to be tested.
+    branches: [main, 'milestone-*', 'ci/**']
     paths: &paths
       - backend/**
       - jobline/**
@@ -18,6 +19,7 @@ on:
       - .github/workflows/together.yml
   pull_request:
     paths: *paths
+  workflow_dispatch:
 
 permissions:
   contents: read
