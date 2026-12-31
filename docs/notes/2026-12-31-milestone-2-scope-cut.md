@@ -33,6 +33,12 @@ Within [0101](../decisions.md#the-engine): profile `second`, 10 dollars at most 
 
 ## How checking works from now on (both tracks)
 
+* **Whole suites run on GitHub's CI, not on this machine.** The owner, 2026-12-31: "the repo is public so you can make use of the github CI for most stuff instead of trying to run them slowly on this server". Asked whether the engine's code may become public that way: "lets keep it public for now", to be decided later whether it stays open source. The rules:
+  * The building sessions may push only the branches `milestone-2` and `milestone-2-engine`, and throwaway branches `ci/<track>-<what>` for trees that aren't committed yet. A throwaway branch is assembled in a separate worktree with explicit paths. Never push or force-push `main`: the owner pushes `main`. Never delete a branch you didn't make.
+  * Before every push, look at what goes out: no `.env`, keys, tokens or data, and no file the branch shouldn't have.
+  * The workflows also run on a push to `milestone-*` and `ci/**`, and by hand (`workflow_dispatch`). That change is committed on the branch.
+  * Read the results with `gh run watch` and `gh run view --log-failed`.
+  * This machine runs only what CI can't: anything with Modal, quick tests of what was just changed, and the 3-recording CPU check.
 * **While building:** run only the tests of what changed.
 * **Before a commit:** run each affected suite once, as a whole. Run it again only to diagnose a failure.
 * **The owner's rule stays:** each part is reviewed by a fresh, isolated subagent, which tries to break its guarantees. The reviewer reads the change and runs that part's tests once. It doesn't re-run every suite for hours or start measurement campaigns. A real finding is fixed and the fix checked by its own test. A second round follows only if the fix was large.
