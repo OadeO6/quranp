@@ -11,6 +11,8 @@ POOL = f"extract-{EXTRACTOR_VERSION}"
 """Each version of the extractor has a queue of its own. So during an update nobody is given a job
 of the other version."""
 PATIENCE = 100.0
+"""How many seconds storage has for one file."""
+LONGEST = 170.0
 """Of the 180 seconds a job may take, so that it can still say what the trouble was."""
 
 
@@ -21,7 +23,12 @@ def main() -> None:
     scratch = Scratch(settings.scratch)
     storage = Storage(StorageSettings(), at_once=settings.slots, patience=PATIENCE)
     with contextlib.closing(storage):
-        run("quranp-extract-worker", Extract(storage, scratch), settings, pools=[POOL])
+        run(
+            "quranp-extract-worker",
+            Extract(storage, scratch, longest=LONGEST),
+            settings,
+            pools=[POOL],
+        )
 
 
 if __name__ == "__main__":

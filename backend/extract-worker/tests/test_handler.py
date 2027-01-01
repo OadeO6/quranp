@@ -1,8 +1,9 @@
 """One job, with storage in a folder."""
 
+import asyncio
 import hashlib
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -13,8 +14,10 @@ from jobline_worker import Job, JobFailedError, Progress
 from quran_engine.audio import EXTRACTOR_VERSION
 from quranp_contracts.extract_result import ExtractResult
 from quranp_extract_worker.handler import Extract
-from quranp_extract_worker.main import POOL
+from quranp_extract_worker.main import LONGEST, POOL
 from quranp_worker_kit import AwayError, ChangedError, Fetched, MissingError, Scratch, Storage
+
+REPOSITORY = Path(__file__).parents[3]
 
 
 class Folder:
@@ -22,6 +25,8 @@ class Folder:
 
     def __init__(self, root: Path) -> None:
         self.root = root
+        self.left = 0.0
+        """The seconds that were left for storing."""
 
     def tag(self, place: str) -> str:
         return hashlib.md5((self.root / place).read_bytes()).hexdigest()  # noqa: S324  # as S3 does
@@ -35,8 +40,9 @@ class Folder:
         into.write_bytes(body)
         return Fetched(len(body), hashlib.sha256(body).hexdigest())
 
-    async def store(self, file: Path, place: str, *, content_type: str) -> None:
+    async def store(self, file: Path, place: str, *, content_type: str, within: float) -> None:
         assert content_type == "audio/flac"
+        self.left = within
         (self.root / place).parent.mkdir(parents=True, exist_ok=True)
         (self.root / place).write_bytes(file.read_bytes())
 
@@ -62,9 +68,8 @@ async def extract(storage: Folder, tmp_path: Path, **changed: object) -> Extract
     scratch.mkdir(exist_ok=True)
     job = Job("j_1", 1, "extract", "extract", wanted | changed, None)
     try:
-        said = await Extract(cast("Storage", storage), Scratch(scratch))(
-            job, Progress(lambda: None)
-        )
+        worker = Extract(cast("Storage", storage), Scratch(scratch), longest=LONGEST)
+        said = await worker(job, Progress(lambda: None))
     finally:
         assert list(scratch.iterdir()) == []  # nothing of anybody's stays behind
     return ExtractResult.model_validate(said)
@@ -115,6 +120,24 @@ async def test_our_own_trouble_may_pass_and_is_tried_again(
     assert (failure.value.reason, failure.value.retry) == ("storage_unavailable", True)
 
 
+async def test_what_took_long_before_leaves_less_time_for_storing(
+    storage: Folder, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Or the job would be over before it could say that storage is the trouble."""
+    fetch = storage.fetch
+
+    async def slowly(*given: Any, **more: Any) -> Fetched:  # noqa: ANN401  # passed on
+        await asyncio.sleep(1)
+        return await fetch(*given, **more)
+
+    monkeypatch.setattr(storage, "fetch", slowly)
+    await extract(storage, tmp_path)
+    assert storage.left < LONGEST - 1
+    limit = yaml.safe_load((REPOSITORY / "config/jobline.yaml").read_text())
+    assert limit["kinds"]["extract"]["limits"]["run"] == "3m"
+    assert LONGEST < 180
+
+
 async def test_a_file_that_is_no_sound_is_refused(storage: Folder, tmp_path: Path) -> None:
     (storage.root / "videos/v_1/f_1").write_bytes(b"not a video at all")
     with pytest.raises(JobFailedError) as failure:
@@ -123,6 +146,6 @@ async def test_a_file_that_is_no_sound_is_refused(storage: Folder, tmp_path: Pat
 
 
 def test_our_queue_is_one_that_jobline_knows() -> None:
-    config = yaml.safe_load((Path(__file__).parents[3] / "config/jobline.yaml").read_text())
+    config = yaml.safe_load((REPOSITORY / "config/jobline.yaml").read_text())
     assert POOL in config["pools"]
     assert POOL in config["kinds"]["extract"]["pools"]

@@ -1,5 +1,6 @@
 """One `extract` job, from the file in storage to the working audio in storage."""
 
+import time
 from collections.abc import Mapping
 
 from pydantic import ValidationError
@@ -19,12 +20,14 @@ class Extract:
     so making it a second time writes the same bytes to the same place.
     """
 
-    def __init__(self, storage: Storage, scratch: Scratch) -> None:
+    def __init__(self, storage: Storage, scratch: Scratch, *, longest: float) -> None:
         self._storage = storage
         self._scratch = scratch
+        self._longest = longest
 
     async def __call__(self, job: Job, _: Progress) -> Mapping[str, object]:
         """Do one."""
+        enough = time.monotonic() + self._longest
         try:
             wanted = ExtractInput.model_validate(job.input)
         except ValidationError as error:
@@ -39,7 +42,8 @@ class Extract:
                 fetched = await self._storage.fetch(wanted.source, source, tag=wanted.content_tag)
                 made = await make(source, sound, longest=wanted.longest_s)
                 place = f"{wanted.into}/{made.audio_hash}.flac"
-                await self._storage.store(sound, place, content_type="audio/flac")
+                left = enough - time.monotonic()
+                await self._storage.store(sound, place, content_type="audio/flac", within=left)
             except AwayError as error:
                 raise JobFailedError("storage_unavailable", str(error)) from error
             except MissingError as error:

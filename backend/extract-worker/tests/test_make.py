@@ -177,13 +177,35 @@ tr '\0' '\n' </proc/$(cat {into}/worker)/environ >>{into}/seen
 cat {elsewhere}/key >>{into}/seen
 echo x >{elsewhere}/changed
 (exec 3<>/dev/tcp/127.0.0.1/{port})
+{python} {tools}/reach_out.py >>{into}/seen
 echo looked >>{into}/seen
 exec {ffmpeg} "$@"
 """
 
 
+REACHING_OUT = """
+import os, socket
+MPTCP = 262
+for name, call in {
+    "tcp": lambda: socket.socket(),
+    "udp": lambda: socket.socket(type=socket.SOCK_DGRAM),
+    "mptcp": lambda: socket.socket(type=socket.SOCK_STREAM, proto=MPTCP),
+    "unix": lambda: socket.socket(socket.AF_UNIX),
+    "a pair": lambda: socket.socketpair(),
+    "another group": lambda: os.setpgid(0, 0),
+    "another session": lambda: os.setsid(),
+}.items():
+    try:
+        call()
+        print("reached", name)
+    except PermissionError:
+        print("refused", name)
+"""
+
+
 async def test_a_decoder_that_was_taken_over_finds_nothing(voice: Path, tmp_path: Path) -> None:
-    """The keys are in the environment the worker was started with, as in earnest."""
+    """The keys are in the environment the worker was started with, as in earnest. And it is started
+    in the root of all files, as in its image."""
     elsewhere, tools, folder = (tmp_path / name for name in ("elsewhere", "tools", "job"))
     for made in (elsewhere, tools, folder):
         made.mkdir()
@@ -193,10 +215,11 @@ async def test_a_decoder_that_was_taken_over_finds_nothing(voice: Path, tmp_path
         network.settimeout(0)
         script = LOOKING_AROUND.format(
             into=folder, elsewhere=elsewhere, port=network.getsockname()[1],
-            ffmpeg=shutil.which("ffmpeg"),
+            ffmpeg=shutil.which("ffmpeg"), python=sys.executable, tools=tools,
         )  # fmt: skip
         (tools / "ffmpeg").write_text(script)
         (tools / "ffmpeg").chmod(0o755)
+        (tools / "reach_out.py").write_text(REACHING_OUT)
         program = "import asyncio, os, sys; from pathlib import Path; from quranp_extract_worker"
         program += ".make import make; source, into = map(Path, sys.argv[1:]);"
         program += "(into.parent / 'worker').write_text(str(os.getpid()));"
@@ -205,14 +228,25 @@ async def test_a_decoder_that_was_taken_over_finds_nothing(voice: Path, tmp_path
         surroundings = os.environ | {
             "PATH": f"{tools}:{os.environ['PATH']}", "S3_SECRET_KEY": "a hidden key",
         }  # fmt: skip
-        subprocess.run(call, env=surroundings, check=True)  # noqa: S603  # our own
+        subprocess.run(call, env=surroundings, cwd="/", check=True)  # noqa: S603  # our own
         with pytest.raises(BlockingIOError):
             network.accept()
     seen = (folder / "seen").read_text()
     assert "looked" in seen
     assert "hidden" not in seen
+    assert "reached" not in seen
+    assert seen.count("refused") == 7 * seen.count("looked")
     assert not (elsewhere / "changed").exists()
     assert (folder / "sound.flac").exists()  # and yet it could do its work
+
+
+async def test_nothing_is_read_where_the_job_would_lie_open(
+    voice: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Other jobs lie beside it, so they would lie open too."""
+    monkeypatch.setenv("PATH", f"{os.environ['PATH']}:{tmp_path.parent}")
+    with pytest.raises(BrokenError, match="would be open to decoders"):
+        await make(voice, tmp_path / "a.flac", longest=HOUR)
 
 
 async def test_trouble_that_isnt_the_files_fault_says_so(

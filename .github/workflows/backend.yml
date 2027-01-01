@@ -8,7 +8,7 @@ on:
       - backend/**
       - engine/**
       - libraries/**
-      - config/backend.yaml
+      - config/**
       - contracts/**
       - deploy/images/python.Dockerfile*
       - dev/seaweedfs/**

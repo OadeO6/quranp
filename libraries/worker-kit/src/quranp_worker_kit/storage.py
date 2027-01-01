@@ -155,14 +155,20 @@ class Storage:
         with _TRACER.start_as_current_span("fetch", attributes={"storage.place": place}):
             return await self._insist(partial(self._fetch, place, into, tag))
 
-    async def store(self, file: Path, place: str, *, content_type: str) -> None:
-        """Copy a file to a place. Doing it again changes nothing."""
-        with _TRACER.start_as_current_span("store", attributes={"storage.place": place}):
-            await self._insist(partial(self._store, file, place, content_type))
+    async def store(
+        self, file: Path, place: str, *, content_type: str, within: float | None = None
+    ) -> None:
+        """Copy a file to a place. Doing it again changes nothing.
 
-    async def _insist[T](self, do: Callable[[_Call], T]) -> T:
+        `within` is how many seconds are left for it, if that may be less than our patience.
+        """
+        with _TRACER.start_as_current_span("store", attributes={"storage.place": place}):
+            await self._insist(partial(self._store, file, place, content_type), within)
+
+    async def _insist[T](self, do: Callable[[_Call], T], within: float | None = None) -> T:
         loop = asyncio.get_running_loop()
-        wait, enough = 0.25, loop.time() + self._patience
+        patience = self._patience if within is None else min(within, self._patience)
+        wait, enough = 0.25, loop.time() + patience
         trouble: Exception | None = None
         while True:
             call = _Call()
@@ -177,7 +183,7 @@ class Storage:
                 # When the job is stopped this task ends at once, and its thread soon after.
                 call.end()
             if loop.time() + wait > enough:
-                message = f"{trouble}" or f"no end after {self._patience:g} seconds"
+                message = f"{trouble}" or f"no end after {patience:.0f} seconds"
                 raise AwayError(message) from trouble
             _LOG.warning("storage is away, trying again: %s", trouble)
             await asyncio.sleep(wait * random.uniform(0.5, 1))  # noqa: S311  # only spreads load

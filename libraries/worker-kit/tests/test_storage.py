@@ -188,19 +188,23 @@ async def test_a_stopped_job_doesnt_keep_the_next_from_storage(
     assert await asyncio.to_thread(script.hung_up.wait, 30)
 
 
-@pytest.mark.parametrize("trouble", ["drip", "take nothing"])
-async def test_no_call_lasts_longer_than_our_patience(
-    script: Script, tmp_path: Path, trouble: str
+@pytest.mark.parametrize(
+    ("trouble", "patience", "within"),
+    [("drip", 2, None), ("take nothing", 2, None), ("take nothing", 600, 2)],
+)
+async def test_no_call_lasts_longer_than_our_patience_or_what_is_left(
+    script: Script, tmp_path: Path, trouble: str, patience: float, within: float | None
 ) -> None:
     script.objects["a"] = BODY
     script.troubles = [trouble]
     (tmp_path / "large").write_bytes(BODY * 8)  # more than fits into the line's own buffers
-    impatient = Storage(settings_for(script), at_once=1, patience=2)
+    impatient = Storage(settings_for(script), at_once=1, patience=patience)
     with contextlib.closing(impatient), pytest.raises(AwayError):
         if trouble == "drip":
             await impatient.fetch("a", tmp_path / "a")
         else:
-            await impatient.store(tmp_path / "large", "b", content_type="audio/flac")
+            large = tmp_path / "large"
+            await impatient.store(large, "b", content_type="audio/flac", within=within)
     assert script.calls == 1
     assert await asyncio.to_thread(script.hung_up.wait, 60)
 

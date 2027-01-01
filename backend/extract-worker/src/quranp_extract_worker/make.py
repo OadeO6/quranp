@@ -53,7 +53,8 @@ class BrokenError(Exception):
 async def make(source: Path, into: Path, *, longest: float) -> WorkingAudio:
     """Make the working audio. When this is cancelled, all work on it ends."""
     process = await asyncio.create_subprocess_exec(
-        sys.executable, "-m", __name__, str(source), str(into), str(longest),
+        # Without -P, the folder we happen to be in would count as one that holds programs.
+        sys.executable, "-P", "-m", __name__, str(source), str(into), str(longest),
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
