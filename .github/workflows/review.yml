@@ -1,0 +1,36 @@
+name: review
+on:
+  push:
+    branches: ['ci/a-cli-review']
+permissions:
+  contents: read
+jobs:
+  mine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [secret, terminal, nonsense, output, contract, real]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/prepare
+      - run: uv run --locked --all-packages pytest -v -W default --tb=short -rA cli/tests/test_review.py -k "test_${{ matrix.what }}_"
+  theirs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/prepare
+      - run: uv run --locked pytest -q cli/tests/test_command.py
+  whole:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/prepare
+        with:
+          go-modules: jobline/server
+          images: 'true'
+      - run: tools/fetch.sh ffmpeg
+      - run: uv run --locked pytest -v tests/test_whole_path.py -k test_the_command_goes_the_whole_way
