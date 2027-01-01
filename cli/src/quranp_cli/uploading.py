@@ -11,7 +11,7 @@ from typing import Any
 
 import httpx
 
-from quranp_cli.api import Api, AwayError, CliError, StrangeError, growing_waits
+from quranp_cli.api import Api, AwayError, CliError, growing_waits
 
 _AT_ONCE = 4
 _BLOCK = 1 << 16
@@ -78,8 +78,6 @@ class Recording:
                 block = file.read(min(_BLOCK, size))
                 if not block:
                     self.check_unchanged()
-                    message = f"the backend asks for more of {self.path.name} than there is"
-                    raise StrangeError(message)
                 size -= len(block)
                 yield block
 
@@ -147,9 +145,6 @@ class Upload:
                 answer = self._storage.put(
                     part["url"], content=self._blocks(part), headers=part["headers"]
                 )
-            except (httpx.InvalidURL, httpx.UnsupportedProtocol) as error:
-                message = "the backend gave a link for the upload that isn't one"
-                raise StrangeError(message) from error
             except (httpx.TransportError, httpx.DecodingError) as error:
                 trouble = type(error).__name__
             else:

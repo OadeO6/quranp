@@ -27,9 +27,6 @@ _HERE = "http://127.0.0.1:18200"
 # The backend itself may take a minute to put a large upload together.
 _TIMEOUT = httpx.Timeout(75, connect=10)
 _UPLOAD_TIMEOUT = httpx.Timeout(120, connect=10, write=30)
-_NO_PROXY = {"http://": None}
-"""Without encryption we only talk to this machine, where a token is safe and a proxy has no part.
-HTTP_PROXY would send both the token and the recording to it in the open."""
 _ONCE_BEGUN = 600.0
 """How many seconds an outage may last once something would be lost by giving up."""
 _INTERRUPTED = 130
@@ -47,7 +44,7 @@ def main() -> None:
         sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     screen = Screen()
     try:
-        with httpx.Client(base_url=options.server, timeout=_TIMEOUT, mounts=_NO_PROXY) as http:
+        with httpx.Client(base_url=options.server, timeout=_TIMEOUT) as http:
             api = Api(http, troubled=lambda line: screen.show(line, state="trouble"))
             command: Callable[[Api, Screen, argparse.Namespace], int] = options.command
             code = _as_somebody(api, screen, options, command)
@@ -104,7 +101,7 @@ def _process(api: Api, screen: Screen, options: argparse.Namespace) -> int:
     file = options.file
     api.patience = _ONCE_BEGUN
     if recording is not None:
-        with httpx.Client(timeout=_UPLOAD_TIMEOUT, mounts=_NO_PROXY) as storage:
+        with httpx.Client(timeout=_UPLOAD_TIMEOUT) as storage:
             file = upload(
                 api,
                 storage,
@@ -187,12 +184,7 @@ def _check_output(output: Path | None, recording: Recording | None = None) -> No
             message = "there is no stdout to write the result to; name a file with --output"
             raise CliError(message)
         return
-    if _is_no_file(output):
-        good = os.access(output, os.W_OK)
-    else:
-        folder = output.resolve().parent
-        good = not output.is_dir() and folder.is_dir() and os.access(folder, os.W_OK)
-    if not good:
+    if output.is_dir() or not output.parent.is_dir() or not os.access(output.parent, os.W_OK):
         message = f"nothing can be saved as {output}"
         raise CliError(message)
     # The same file, whatever it is called: another path to it, a link, other letters on a disk
@@ -202,19 +194,8 @@ def _check_output(output: Path | None, recording: Recording | None = None) -> No
         raise CliError(message)
 
 
-def _is_no_file(output: Path) -> bool:
-    """Whether something is there that takes what is written to it: a pipe, or /dev/null."""
-    return output.exists() and not output.is_file() and not output.is_dir()
-
-
 def _save(text: str, output: Path) -> None:
     """Write the whole file or nothing."""
-    if _is_no_file(output):
-        # Putting a file in its place would destroy it, and its reader would never get the result.
-        with output.open("w", encoding="utf-8", errors="backslashreplace") as taker:
-            taker.write(text)
-        return
-    output = output.resolve()  # a link stays one, /dev/stdout above all
     with tempfile.NamedTemporaryFile(
         "w", dir=output.parent, prefix=".quranp-", delete=False,
         encoding="utf-8", errors="backslashreplace",
@@ -349,7 +330,7 @@ def _server(given: str) -> str:
         port_is_good = url.port is None or url.port > 0
     except httpx.InvalidURL:
         url, port_is_good = httpx.URL(), False
-    if url.userinfo or "@" in given:
+    if url.userinfo:
         # Not repeated: it may hold a password.
         message = "an address holds no name and no password; they would be sent instead of a token"
         raise argparse.ArgumentTypeError(message)
@@ -375,12 +356,8 @@ def _is_here(host: str) -> bool:
 def _file(given: str) -> Path | str:
     """Take a path, or the ID of a file that was uploaded before."""
     path = Path(given)
-    try:
-        if path.is_file():
-            return path
-    except OSError as error:
-        message = f"{given} can't be looked at: {error.strerror}"
-        raise argparse.ArgumentTypeError(message) from error
+    if path.is_file():
+        return path
     if given.startswith("f_") and "/" not in given:
         return given
     message = f"there is no file {given}"

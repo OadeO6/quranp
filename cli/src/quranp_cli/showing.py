@@ -38,32 +38,25 @@ class Screen:
         line = plain(line)
         with self._one_at_a_time:
             if self._live:
-                self._write(f"\r\x1b[K{line}")
+                self._out.write(f"\r\x1b[K{line}")
             elif (state or line) != self._last:
-                self._write(f"{line}\n")
+                self._out.write(f"{line}\n")
             self._last = state or line
+            self._out.flush()
 
     def say(self, line: str) -> None:
         """Say something that stays."""
         line = plain(line)
         with self._one_at_a_time:
-            self._write(f"\r\x1b[K{line}\n" if self._live else f"{line}\n")
+            self._out.write(f"\r\x1b[K{line}\n" if self._live else f"{line}\n")
             self._last = ""
-
-    def _write(self, text: str) -> None:
-        try:
-            self._out.write(text)
             self._out.flush()
-        except OSError:
-            # Nobody hears us any more, as when Ctrl-C ended `| tee log` too. What we do matters
-            # more than what we say of it: a result is still saved, and a request still cancelled.
-            os.dup2(os.open(os.devnull, os.O_WRONLY), self._out.fileno())
 
 
 def line_of(request: dict[str, Any]) -> str:
     """Say in a line how a request is doing."""
     state = str(request["state"])
-    if request.get("progress") is None:
+    if "progress" not in request:
         return state
     doing = request.get("doing")
     what = f", {doing.replace('_', ' ')}" if doing else ""
