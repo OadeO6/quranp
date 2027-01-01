@@ -1201,7 +1201,7 @@ async def test_a_rerun_gets_no_source_that_may_not_be_used_any_more(
 ) -> None:
     file = await story.uploads(guest)
     requests = [await story.asks(guest, file, sources=[name]) for name in ("another", "free")]
-    await story.extracted(*requests[:1], also=requests[1:])
+    await story.extracted(requests[0], also=requests[1:])
     key = story.order_of(requests[0], "process").key
     await story.news("process", key, requests, "failed", failure={"reason": "stuck"})
     rerun = f"/v1/requests/{requests[0]}/rerun"
@@ -1225,15 +1225,15 @@ def test_a_cut_off_file_advises_a_check() -> None:
 
 def test_callers_see_only_what_they_are_meant_to() -> None:
     more = {"own_affair": 1}
-    (caption, *_), surahs = PROCESSED["captions"], PROCESSED["surahs"]
+    found: dict[str, Any] = PROCESSED | more
+    caption = found["captions"][0]
     nested = {
         "parts": [part | more for part in caption["parts"]],
         "same_text_as": [{"surah": 1, "ayah": 2} | more],
     }
-    found = PROCESSED | more
     found |= {
         "captions": [caption | more | nested],
-        "surahs": [surah | more for surah in surahs],
+        "surahs": [surah | more for surah in found["surahs"]],
     }
     result = build_result("p_1", found, {}, [], [])
     assert "own_affair" not in json.dumps(result)
