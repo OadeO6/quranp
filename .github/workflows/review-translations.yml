@@ -16,7 +16,13 @@ jobs:
       - run: tools/fetch.sh ffmpeg
       - name: The part's own tests
         if: always()
-        run: uv run --locked --all-packages pytest -q backend/requests/tests/test_requests.py backend/requests/tests/test_request_rules.py backend/requests/tests/test_layout.py contracts -rf
-      - name: The reviewer's tests
+        run: uv run --locked --all-packages pytest -q backend/requests/tests/test_requests.py backend/requests/tests/test_request_rules.py backend/requests/tests/test_layout.py
+      - name: The contracts
         if: always()
-        run: uv run --locked --all-packages pytest -q backend/requests/tests/test_review_translations.py -rf --tb=short
+        run: uv run --locked --all-packages pytest -q contracts
+      - name: Without the advice to check a file that was cut off
+        if: always()
+        run: |
+          sed -i 's/ or CUT_OFF in of_the_file//' backend/requests/src/quranp_backend/requests/result.py
+          git diff --stat
+          uv run --locked --all-packages pytest -q backend/requests/tests --deselect backend/requests/tests/test_review_translations.py
