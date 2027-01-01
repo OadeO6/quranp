@@ -18,7 +18,15 @@ from quranp_contracts.processed import MadeBy, Processed
 from quranp_cpu_agent import handler
 from quranp_cpu_agent.engine import CantStartError, EngineProcess
 from quranp_cpu_agent.handler import Process
-from quranp_worker_kit import AwayError, DeniedError, Fetched, MissingError, Scratch, Storage
+from quranp_worker_kit import (
+    AwayError,
+    DeniedError,
+    Fetched,
+    GivingUp,
+    MissingError,
+    Scratch,
+    Storage,
+)
 
 PRETEND = [sys.executable, str(Path(__file__).with_name("pretend.py"))]
 MADE_BY = MadeBy(
@@ -69,7 +77,7 @@ class Agent:
         self.progress = Progress(lambda: None)
         storage = cast("Storage", self.storage)
         scratch = Scratch(self.scratch)
-        self._process = Process(storage, scratch, engines, MADE_BY, give_up=self._give_up)
+        self._process = Process(storage, scratch, engines, MADE_BY, GivingUp(self._give_up))
 
     def _give_up(self) -> None:
         self.gave_up += 1
