@@ -6,21 +6,56 @@ Kept by the building session as it goes, one section per part: what was built, h
 
 **When a session hands over:** at about 550,000 tokens of context, not 400,000 (design session, 2026-12-30), because reading in takes about 300,000 of them. So read sparingly: search in the output of runs and look at its end instead of reading whole logs, and leave the code and the docs of a part to the subagents that verify it.
 
+## Report (2027-01-01, evening): the command-line tool and the tests across the parts; stopped for the design session
+
+Where an entry below disagrees, this one is right. **Track A's list is done**, and nothing of it is uncommitted. Each part had one fresh reviewer and one round.
+
+| commit | what |
+|---|---|
+| `fb0bb30` | the command-line tool (`cli/`, `just check-cli`) |
+| `f2a78f3` | the command's whole way through the real programs, and tests that notice more |
+
+**The command-line tool: six real findings, all fixed.** With the old code 20 of the 22 new test cases fail; the other two only guard `Retry-After` values that ask for nothing (`ci/a-cli-faults`).
+
+| found | now |
+|---|---|
+| with `2>&1 \| tee log`, Ctrl-C ended `tee` too, and the message that nobody read any more kept the request from being cancelled; in the same way `\| head -1` cost a result that `-o` should save | what can't be said is dropped, and the work goes on |
+| with `HTTP_PROXY` set, a token for this machine went to the proxy unencrypted; the recording would have too | without encryption no proxy is used |
+| `-o` put a file in the place of a pipe or a device: as root, also of `/dev/null` | it is written to. A link stays a link |
+| a password in a malformed address was repeated | it isn't |
+| `Retry-After` was ignored | it is kept; if it asks for more time than the call has, the call ends |
+| a folder that is shut, a damaged token and odd answers gave a traceback, and a part beyond the end of the file never ended | each is said in words |
+
+**The tests across the parts: would they notice a broken promise? Four of eight times they didn't.** The reviewer broke the product in eight ways. It found no fault in the product itself. Two of the four went unnoticed beside the code as well: captions made from **another person's recording**, and a request's end noted apart from the end.
+
+| went unnoticed | now noticed by |
+|---|---|
+| the command uploads wrong bytes | the hash of what arrived |
+| captions of another recording | the stand-in for the engine says which tone it heard; each test compares it with its own. Also a test beside the backend |
+| repeated calls do their work twice | callers in both kill tests throw answers away and ask again with the same key |
+| the end is noted in a transaction of its own | a check beside the backend |
+
+Two more were noticed by chance, or by another test than the one that promises it: a job lost while Jobline is away (Jobline now stays away until the relay has missed it), and one sound processed once for each guest (now counted by sound). Ten jobs on CI ran these six faults against the new tests: all ten failed, each for the right reason (`ci/a-together-faults`).
+
+**CI:** all five workflows pass with `f2a78f3` on `milestone-2`. `together` (run 53169351655) had 99 tests of the command and 17 across the parts.
+
+**The translation test for the 9 sources that were missing** runs here, not on CI: the texts never go anywhere public (design session, 2027-01-01). At 17:03 UTC 3 of the 9 had passed (`persian_rwwad`, `pickthall`, `russian_kuliev`) and none had failed. The rest is still running at the lowest priority, about ten minutes for each: PID 932899, results in `~/quranp-m2-scratch/session8/translate-9.txt`. Its first start tested nothing, because the engine's environment had no pytest; `uv sync`, as in `just setup-engine`, put that right.
+
+**To know:**
+
+* Ideas that weren't taken are in [not now](../not-now.md#choices-to-revisit), in the line about the command-line tool.
+* Of the reviewers' eight faults, scratch that stays after a kill and a span without its parent were noticed from the beginning.
+* Still to settle when track B is merged: nothing new. "Done when" 1, 2, 5 and the agent's half of 6 need its CPU agent.
+
+**Places:** `~/quranp-m2-scratch/session8/`: `review/` has the briefs and both reports, `before-bring.tgz` is the newest backup. New throwaway branches on GitHub: `ci/a-cli-2`, `ci/a-cli-faults`, `ci/a-cli-review`, `ci/a-together`, `ci/a-together-faults`, `ci/a-together-review`. Uncommitted here are only track B's four gate files.
+
+**Next:** nothing until the design session has looked at this.
+
 ## Since Jobline (2027-01-01): `main` merged, then part after part
 
 The design session accepted Jobline (`14729b3`). The newest entry is on top; where it disagrees with an older one, it is right.
 
-**Stopped here for the design session's review, after the requests part.** Committed and pushed since Jobline: the merge of `main` with 0108 (`727cbf4`), files and the extract worker (`f364b19`), and the commit that holds this entry.
-
-**Next, after the review:**
-
-1. **The command-line tool.** It is written, and passed CI together with everything else (`ci/a-cli`, which is older than the fixes above). Put it on a branch again on top of `milestone-2`, let CI run, then one review (the brief is `~/quranp-m2-scratch/session7/review/cli.md`).
-2. **The tests across the parts**: only the command's own way through the system (`test_the_command_goes_the_whole_way`) is still uncommitted. One review asks whether these tests would notice a broken promise (`review/together.md`).
-3. The report, and stop again.
-
-**To settle with track B when it is merged:** `docs/engine.md` still says 10 to 15 recordings on this server; 0108 says three. Its worker gets `quranp-contracts` and `quranp-worker-kit` from `f364b19` on.
-
-**Uncommitted here:** `cli/`, what belongs to it in `README.md`, `AGENTS.md`, `docs/requests.md`, `justfile`, `pyproject.toml`, `uv.lock`, `.github/workflows/`, `deploy/images/` and `tests/test_whole_path.py`, and track B's four gate files, which stay out of every commit.
+**The steps that stood here are done**; the report above says how.
 
 **Places:** `~/quranp-m2-scratch/session7/`: `bring.py` moves `milestone-2` to a commit made in the worktree `build` without touching uncommitted work, `assemble-requests.sh` and `carry.sh` put files on a CI branch, `review/` has the briefs and reports, and the backups are `before-*.tgz`. Throwaway branches of this session on GitHub: `ci/a-files`, `ci/a-requests`, `ci/a-requests-2`, `ci/a-cli`, `ci/a-everything`, `ci/a-leak`, `ci/a-faults`, `ci/a-faults-2`, `ci/a-kill` and the reviewers' three. This machine is too slow for even single tests of the backend (26 s only to import it); CI answers in two to four minutes.
 
