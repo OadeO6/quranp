@@ -2,9 +2,6 @@
 
 import asyncio
 import contextlib
-import os
-import signal
-import sys
 from importlib.metadata import version
 from pathlib import Path
 
@@ -14,6 +11,7 @@ from quranp_contracts.processed import MadeBy
 from quranp_cpu_agent.engine import EngineProcess, EngineSettings
 from quranp_cpu_agent.handler import Process
 from quranp_worker_kit import (
+    GivingUp,
     Scratch,
     Storage,
     StorageSettings,
@@ -51,13 +49,7 @@ def main() -> None:
     )
     scratch = Scratch(settings.scratch)
     storage = Storage(StorageSettings(), at_once=settings.slots, patience=PATIENCE)
-    gave_up = False
-
-    def give_up() -> None:
-        nonlocal gave_up
-        gave_up = True
-        os.kill(os.getpid(), signal.SIGTERM)  # as if told from outside: the other jobs may end
-
+    giving_up = GivingUp()
     with contextlib.closing(storage), contextlib.ExitStack() as engines:
         every = [
             engines.enter_context(contextlib.closing(_engine(settings, number)))
@@ -70,10 +62,8 @@ def main() -> None:
                 while not await asyncio.to_thread(engine.wait_until_ready, 0.5):
                     pass
 
-        handle = Process(storage, scratch, every, made_by, give_up=give_up)
-        run("quranp-cpu-agent", handle, settings, pools=["cpu"], prepare=load)
-    if gave_up:
-        sys.exit("this worker gave up")  # its log says why
+        handle = Process(storage, scratch, every, made_by, giving_up)
+        run("quranp-cpu-agent", handle, settings, pools=["cpu"], prepare=load, giving_up=giving_up)
 
 
 def _engine(settings: AgentSettings, number: int) -> EngineProcess:

@@ -105,6 +105,7 @@ The last one can't be checked from inside: a simple outside service calls a heal
 | an upload is never confirmed | the file stays `registered`; its link expires; it is listed for a person to look at |
 | a translation can't be made | tried again by itself; the processing result is safe |
 | object storage is down | workers wait it out for some minutes, and each job is tried again. After about seven minutes an extraction gives up and its request fails with `storage_unavailable`; rerun those when storage is back. Uploads fail meanwhile anyway |
+| object storage refuses a worker (a wrong or withdrawn key) | the worker ends itself and hands its jobs back instead of failing one after the other: at once if it has stored nothing yet, and otherwise with the third job in a row ([0124](decisions.md#the-processor)). Its jobs wait for one that storage accepts; the platform starts it again and again, and its log says why |
 | a worker is slow, not dead, and its job runs twice | the first result counts; the other is ignored. Processing changes nothing but its own result |
 
 ## Testing

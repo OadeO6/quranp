@@ -11,7 +11,7 @@ import traceback
 from dataclasses import dataclass
 
 from jobline_worker.api_models import Failure, Finish, Outcome
-from jobline_worker.job import Job, JobFailedError, Result
+from jobline_worker.job import HandBackError, Job, JobFailedError, Result
 
 _LOG = logging.getLogger(__name__)
 
@@ -81,6 +81,9 @@ def ending_of(job: Job, work: asyncio.Task[Result], *, asked_to_stop: bool) -> E
             return _done(work.result())
         except Exception as unfit:  # noqa: BLE001  # a result can be anything
             error = unfit
+    if isinstance(error, HandBackError):
+        _LOG.warning("the handler of %s hands job %s back: %s", job.kind, job.id, error)
+        return STOPPED
     if isinstance(error, JobFailedError):
         try:
             return failed(error.reason, error.message, retry=bool(error.retry))
@@ -88,9 +91,8 @@ def ending_of(job: Job, work: asyncio.Task[Result], *, asked_to_stop: bool) -> E
             error = unfit
     details = _details(error)
     _LOG.error("the handler of %s failed on job %s:\n%s", job.kind, job.id, details)
-    if asked_to_stop:
-        return STOPPED  # it stumbled while it was cleaning up, which is no fault of the job
-    return failed("handler_error", details)
+    # Asked to stop, it stumbled while it was cleaning up, which is no fault of the job.
+    return STOPPED if asked_to_stop else failed("handler_error", details)
 
 
 def _done(result: Result) -> Ending:

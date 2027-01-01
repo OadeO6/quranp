@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, cast
 
@@ -10,12 +11,21 @@ import pytest
 import soundfile
 import yaml
 
-from jobline_worker import Job, JobFailedError, Progress
+from jobline_worker import HandBackError, Job, JobFailedError, Progress
 from quran_engine.audio import EXTRACTOR_VERSION
 from quranp_contracts.extract_result import ExtractResult
 from quranp_extract_worker.handler import Extract
 from quranp_extract_worker.main import LONGEST, POOL
-from quranp_worker_kit import AwayError, ChangedError, Fetched, MissingError, Scratch, Storage
+from quranp_worker_kit import (
+    AwayError,
+    ChangedError,
+    DeniedError,
+    Fetched,
+    GivingUp,
+    MissingError,
+    Scratch,
+    Storage,
+)
 
 REPOSITORY = Path(__file__).parents[3]
 
@@ -57,6 +67,12 @@ def storage(tmp_path: Path) -> Folder:
 
 
 async def extract(storage: Folder, tmp_path: Path, **changed: object) -> ExtractResult:
+    return await extract_or_give_up(storage, tmp_path, GivingUp(lambda: None), changed)
+
+
+async def extract_or_give_up(
+    storage: Folder, tmp_path: Path, giving_up: GivingUp, changed: Mapping[str, object] = {}
+) -> ExtractResult:
     wanted = {
         "source": "videos/v_1/f_1",
         "content_tag": storage.tag("videos/v_1/f_1"),
@@ -66,9 +82,9 @@ async def extract(storage: Folder, tmp_path: Path, **changed: object) -> Extract
     }
     scratch = tmp_path / "scratch"
     scratch.mkdir(exist_ok=True)
-    job = Job("j_1", 1, "extract", "extract", wanted | changed, None)
+    job = Job("j_1", 1, "extract", "extract", {**wanted, **changed}, None)
     try:
-        worker = Extract(cast("Storage", storage), Scratch(scratch), longest=LONGEST)
+        worker = Extract(cast("Storage", storage), Scratch(scratch), giving_up, longest=LONGEST)
         said = await worker(job, Progress(lambda: None))
     finally:
         assert list(scratch.iterdir()) == []  # nothing of anybody's stays behind
@@ -136,6 +152,32 @@ async def test_what_took_long_before_leaves_less_time_for_storing(
     limit = yaml.safe_load((REPOSITORY / "config/jobline.yaml").read_text())
     assert limit["kinds"]["extract"]["limits"]["run"] == "3m"
     assert LONGEST < 180
+
+
+@pytest.mark.parametrize("call", ["fetch", "store"])
+async def test_storage_that_refuses_us_ends_the_worker_and_not_its_jobs(
+    storage: Folder, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, call: str
+) -> None:
+    async def refuse(*_: object, **__: object) -> None:
+        raise DeniedError("this key is wrong")
+
+    works = getattr(storage, call)
+    told: list[None] = []
+    giving_up = GivingUp(lambda: told.append(None))
+
+    monkeypatch.setattr(storage, call, refuse)
+    with pytest.raises(HandBackError):
+        await extract_or_give_up(storage, tmp_path, giving_up)
+    assert len(told) == 1
+
+    # It is different if this key has just worked: then it may be about the file.
+    monkeypatch.setattr(storage, call, works)
+    await extract_or_give_up(storage, tmp_path, giving_up)
+    monkeypatch.setattr(storage, call, refuse)
+    with pytest.raises(JobFailedError) as failure:
+        await extract_or_give_up(storage, tmp_path, giving_up)
+    assert (failure.value.reason, failure.value.retry) == ("storage_refused", True)
+    assert len(told) == 1
 
 
 async def test_a_file_that_is_no_sound_is_refused(storage: Folder, tmp_path: Path) -> None:

@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import signal
+import sys
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from functools import partial
@@ -20,6 +21,7 @@ from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from jobline_worker import Handler, Protocol, Worker
+from quranp_worker_kit.giving_up import GivingUp
 
 
 class WorkerSettings(BaseSettings):
@@ -65,12 +67,14 @@ def run(
     max_size: float | None = None,
     build: str | None = None,
     prepare: Callable[[], Awaitable[object]] | None = None,
+    giving_up: GivingUp | None = None,
 ) -> None:
     """Work until the program is told to stop, by SIGTERM or SIGINT.
 
     It then takes no new jobs and gives those that run time to end; a job that needs longer is
     handed back. `build` is given for pools whose jobs go only to one build, and `prepare` does what
-    must be done before the first job and takes long.
+    must be done before the first job and takes long. A handler that may give up has a `giving_up`,
+    which is given here too: then the program fails.
     """
     configure_logs(settings.log_level)
     provider = _start_tracing(name, settings.build)
@@ -87,6 +91,8 @@ def run(
         asyncio.run(_work(settings, worker))
     finally:
         provider.shutdown()
+    if giving_up and giving_up.done:
+        sys.exit("this worker gave up")  # its log says why
 
 
 async def _work(settings: WorkerSettings, make_worker: Callable[[Protocol], Worker]) -> None:

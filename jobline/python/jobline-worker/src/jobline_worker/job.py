@@ -40,6 +40,14 @@ class JobFailedError(Exception):
         """False when another try can't help, such as with a broken input."""
 
 
+class HandBackError(Exception):
+    """Raised by a handler when it isn't the job but the worker that can't work.
+
+    The job goes back to its place, which doesn't count as a try. The worker must be told to stop
+    before, or it may be given the same job again.
+    """
+
+
 class Progress:
     """Where a handler says how far it is.
 
