@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, cast
 
@@ -65,8 +66,12 @@ def storage(tmp_path: Path) -> Folder:
     return Folder(root)
 
 
-async def extract(
-    storage: Folder, tmp_path: Path, giving_up: GivingUp | None = None, **changed: object
+async def extract(storage: Folder, tmp_path: Path, **changed: object) -> ExtractResult:
+    return await extract_or_give_up(storage, tmp_path, GivingUp(lambda: None), changed)
+
+
+async def extract_or_give_up(
+    storage: Folder, tmp_path: Path, giving_up: GivingUp, changed: Mapping[str, object] = {}
 ) -> ExtractResult:
     wanted = {
         "source": "videos/v_1/f_1",
@@ -77,9 +82,8 @@ async def extract(
     }
     scratch = tmp_path / "scratch"
     scratch.mkdir(exist_ok=True)
-    job = Job("j_1", 1, "extract", "extract", wanted | changed, None)
+    job = Job("j_1", 1, "extract", "extract", {**wanted, **changed}, None)
     try:
-        giving_up = giving_up or GivingUp(lambda: None)
         worker = Extract(cast("Storage", storage), Scratch(scratch), giving_up, longest=LONGEST)
         said = await worker(job, Progress(lambda: None))
     finally:
@@ -161,7 +165,7 @@ async def test_storage_that_refuses_us_ends_the_worker_and_not_its_jobs(
     giving_up = GivingUp(told.set)
 
     async def is_handed_back() -> bool:
-        job = asyncio.create_task(extract(storage, tmp_path, giving_up))
+        job = asyncio.create_task(extract_or_give_up(storage, tmp_path, giving_up))
         async with asyncio.timeout(60):
             await told.wait()
         waits = not (await asyncio.wait({job}, timeout=0.3))[0]
@@ -175,11 +179,11 @@ async def test_storage_that_refuses_us_ends_the_worker_and_not_its_jobs(
     # It is different if this key has just worked: then it may be about the file.
     told.clear()
     monkeypatch.setattr(storage, call, works)
-    await extract(storage, tmp_path, giving_up)
+    await extract_or_give_up(storage, tmp_path, giving_up)
     monkeypatch.setattr(storage, call, refuse)
     for _ in range(2):
         with pytest.raises(JobFailedError) as failure:
-            await extract(storage, tmp_path, giving_up)
+            await extract_or_give_up(storage, tmp_path, giving_up)
         assert (failure.value.reason, failure.value.retry) == ("storage_refused", True)
     assert not told.is_set()
     assert await is_handed_back()
