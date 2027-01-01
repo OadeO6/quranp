@@ -14,6 +14,7 @@ COPY contracts/python contracts/python
 COPY libraries libraries
 COPY engine engine
 COPY backend backend
+COPY cli cli
 
 FROM build AS build-backend
 RUN --mount=type=cache,target=/root/.cache/uv \

@@ -84,6 +84,10 @@ class UnknownSourceError(LookupError):
     """There is no such source."""
 
 
+class NoSuchWordsError(LookupError):
+    """A caption names words that the Quran doesn't have, such as a verse 200 of the first surah."""
+
+
 class SourceNotAllowedError(Exception):
     """The source may only be used with its owner's permission, and the caller didn't insist."""
 
@@ -104,9 +108,10 @@ class Translator:
         with warnings.catch_warnings():
             # Not at the top: it reads its tables when it is imported, from the place just named.
             # `chunks` is imported here because the core would do it later, on its own.
-            from quran_engine.core import chunks, qjson2, translation  # noqa: F401, PLC0415
+            from quran_engine.core import chunks, qjson2, qtext, translation  # noqa: F401, PLC0415
 
         self._fill: Any = qjson2.fill_translations
+        self._surahs: Any = qtext.Q
         registry = translation.registry()
         self._sources = {
             entry["id"]: Source(
@@ -144,6 +149,10 @@ class Translator:
         The order matters: words that come back when the reciter repeats them get the same text.
         """
         found = self.check(source, allow_unverified=allow_unverified)
+        captions = list(captions)
+        for caption in captions:
+            for part in caption.parts:
+                self._check_words(part)
         segments: list[dict[str, Any]] = [
             {
                 "type": caption.kind,
@@ -155,3 +164,10 @@ class Translator:
             self._fill(segments, [source])
         texts = tuple(segment["en"] for segment in segments)
         return Translation(source=found, version=TRANSLATION_VERSION, texts=texts)
+
+    def _check_words(self, part: PartOfVerse) -> None:
+        verses = self._surahs.get(str(part.surah), {"verses": []})["verses"]
+        words = verses[part.ayah - 1]["words"] if 1 <= part.ayah <= len(verses) else []
+        if not 1 <= part.first_word <= part.last_word <= len(words):
+            message = f"{part.surah}:{part.ayah}, words {part.first_word} to {part.last_word}"
+            raise NoSuchWordsError(message)

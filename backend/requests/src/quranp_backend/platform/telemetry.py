@@ -1,9 +1,10 @@
 """Logs, traces and metrics: the groundwork for seeing what happens."""
 
+import contextlib
 import logging
 import logging.config
 import os
-from collections.abc import MutableMapping
+from collections.abc import Iterator, MutableMapping
 from typing import Any
 
 import structlog
@@ -14,9 +15,12 @@ from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from prometheus_client import CollectorRegistry, Gauge, Histogram
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.pool import QueuePool
+
+_W3C = TraceContextTextMapPropagator()
 
 
 def _add_trace(
@@ -92,6 +96,21 @@ def start_tracing(build: str) -> None:
     trace.set_tracer_provider(provider)
     SQLAlchemyInstrumentor().instrument()
     HTTPXClientInstrumentor().instrument()
+
+
+def current_trace() -> str | None:
+    """Return the trace we are in, to be continued later; None if there is none."""
+    carrier: dict[str, str] = {}
+    _W3C.inject(carrier)
+    return carrier.get("traceparent")
+
+
+@contextlib.contextmanager
+def continue_trace(name: str, traceparent: str | None) -> Iterator[None]:
+    """Make a span that belongs to a trace of before."""
+    carrier = {"traceparent": traceparent} if traceparent else {}
+    with trace.get_tracer(__name__).start_as_current_span(name, context=_W3C.extract(carrier)):
+        yield
 
 
 class Metrics:

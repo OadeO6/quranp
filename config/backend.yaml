@@ -12,6 +12,16 @@ uploads:
 processing:
   # A longer recording is refused before it costs anything.
   longest_recording: 60m
+  # Raising it makes older results not count any more: that audio is processed again when
+  # it is next asked for.
+  minimum_version: 0
+  patience: 10m
+
+# What we tell a client in poll_after.
+polling:
+  processing: 2s
+  queued: 10s
+  otherwise: 1s
 
 repeats:
   # As long as an upload link works, so that a repeated answer never holds a dead one.

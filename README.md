@@ -34,6 +34,16 @@ curl -s -H 'Authorization: Bearer qo_dev_operator_it_protects_nothing_at_all' -H
   -d '{"say": "salaam"}' http://127.0.0.1:18200/v1/ops/echo
 ```
 
+**Requests need the engine's bundle**, a folder of 4 GB with its models and texts that isn't in the repository ([docs/engine.md](docs/engine.md)). Name it before you start. **Until the CPU agent is built, a request ends with `cpu_unavailable`** after about two minutes, because nobody does the processing yet:
+
+```
+export QURAN_ENGINE_BUNDLE=~/quranp-bundle
+just dev
+uv run quranp process recitation.mp4 --mode cpu --source yusuf_ali -o captions.json
+```
+
+`uv run quranp --help` shows its other commands. Set `QURANP_KEY` to the operator's key to act as one.
+
 ## Then read
 
 * [AGENTS.md](AGENTS.md): the rules and commands, for people and coding agents.

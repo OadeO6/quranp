@@ -27,9 +27,9 @@
 | `duration` | seconds | yes |
 | `recitation_found` | is there any caption? | yes |
 | `check_advised` | a person should look at this | yes |
-| `warnings` | codes, for example words missing, or sound that no caption explains | yes, as codes |
+| `warnings` | codes, for example words missing, or sound that no caption explains. Callers also get those about their own file, such as `audio_shorter_than_declared`; that one advises a check. They aren't stored with the result, because others whose file has the same sound share it | yes, as codes |
 | `surahs` | what was recited, and how much of it | yes |
-| `made_by` | engine version, build, processing version, mode, type of processor, whether moved | version and build only |
+| `made_by` | engine version, build, processing version, mode, type of processor; later whether it was moved | version and build only |
 | `timings` | seconds spent on each part | no |
 
 ## The translation

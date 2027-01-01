@@ -107,6 +107,7 @@ The job system checks these every few seconds. A healthy engine is never silent 
 | progress mark | stuck after 2 min without one |
 | asked to stop → stopped | 30 s; then the process is ended, or the Modal call cancelled |
 | one Modal call | at least 5 min, plus about a third of the recording's length; then Modal ends it |
+| one processing job in all | 4 h, against one that makes marks for ever |
 | one `extract` job | 3 min |
 
 ## Tries

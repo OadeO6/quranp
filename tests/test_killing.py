@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 import httpx
 import psycopg
 from conftest import Together
-from programs import OPERATOR, SLOTS, Program, eventually
+from programs import OPERATOR, SLOTS, Program, eventually, wait_until_jobline_is_missed
 
 from jobline_testing.kit import JoblineServer
 
@@ -27,11 +27,14 @@ class Asker(threading.Thread):
     """Asks for echoes until told to stop, and repeats each call until it is answered."""
 
     def __init__(self, url: str, enough: threading.Event) -> None:
-        super().__init__()
+        # If the test fails, there is no backend left to answer, and nobody waits for this.
+        super().__init__(daemon=True)
         self.url = url
         self.enough = enough
         self.echoes: dict[str, str] = {}
         self.repeated = 0
+        self.unheard = 0
+        """Answers it threw away, as if they had been lost on the way back."""
 
     def run(self) -> None:
         while not self.enough.is_set():
@@ -49,6 +52,9 @@ class Asker(threading.Thread):
                 self.repeated += 1
             else:
                 if answer.status_code == 202:
+                    if random.random() < 0.2:  # noqa: S311
+                        self.unheard += 1
+                        continue
                     return str(answer.json()["echo"])
                 assert answer.is_server_error, answer.text
                 self.repeated += 1
@@ -60,6 +66,7 @@ class Chaos:
 
     def __init__(self, together: Together) -> None:
         self.jobline = together.jobline
+        self.backend_database = together.backend.database_url
         self.victims: dict[str, Program | JoblineServer] = {
             "backend": together.backend,
             "jobline": together.jobline,
@@ -71,10 +78,12 @@ class Chaos:
         names = list(self.victims)
         for name in names + random.choices(names, k=KILLS - len(names)):  # noqa: S311
             if random.random() < 0.8:  # noqa: S311  # or else while the last one still starts
-                eventually("all are at work again", self._busy, within=40)
+                eventually("all are at work again", self._busy)
             time.sleep(random.uniform(0, 0.3))  # noqa: S311
             self.victims[name].kill()
             self.kills[name].append(datetime.now(UTC))
+            if name == "jobline":
+                wait_until_jobline_is_missed(self.backend_database)
             self.victims[name].start()
 
     def _busy(self) -> bool:
@@ -117,16 +126,19 @@ def test_nothing_accepted_is_lost_and_nothing_is_done_twice(together: Together) 
 
         # A relay that was killed between a delivery and its note of it leaves a job in the outbox,
         # which is delivered again half a minute later, and must change nothing.
-        eventually("every echo is done and the outbox empty", done, within=90)
+        eventually("every echo is done and the outbox empty", done)
         time.sleep(3)  # for whatever might still come too late
         attempts = check_both_sides(asked, ours, theirs)
     check_what_really_ran(together, chaos)
 
     repeated = sum(asker.repeated for asker in askers)
+    unheard = sum(asker.unheard for asker in askers)
     kills = {name: len(times) for name, times in chaos.kills.items()}
-    print(f"{len(asked)} echoes, {attempts} attempts, {repeated} calls repeated, {kills}")
+    print(f"{len(asked)} echoes, {attempts} attempts, {repeated} calls repeated,", end=" ")
+    print(f"{unheard} answers unheard, {kills}")
     # Otherwise too little went wrong for this test to prove anything.
     assert repeated > 0
+    assert unheard > 0
     assert attempts > len(asked)
 
 

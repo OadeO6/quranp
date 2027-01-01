@@ -1,13 +1,25 @@
 """What the systems do together when nothing goes wrong."""
 
+import hashlib
 import json
+import os
 import secrets
+import subprocess
+import sys
 import time
+from collections.abc import Iterator
+from pathlib import Path
 
 import httpx
+import psycopg
+import pytest
+from callers import ask, over, upload
 from collector import Span
 from conftest import Together
-from programs import OPERATOR, eventually
+from programs import OPERATOR, OPERATOR_KEY, eventually
+from recordings import heard, sound
+
+from quranp_contracts.result_v1 import Result
 
 
 def test_a_file_from_its_registration_to_its_confirmation(together: Together) -> None:
@@ -29,6 +41,104 @@ def test_a_file_from_its_registration_to_its_confirmation(together: Together) ->
         assert http.post(f"{file}/complete", headers=mine).json()["state"] == "uploaded"
         assert http.get(file, headers=mine).json()["state"] == "uploaded"
         assert http.get(file, headers=theirs).status_code == 404
+
+
+@pytest.fixture
+def guest(together: Together) -> Iterator[httpx.Client]:
+    with httpx.Client(base_url=together.backend.url, timeout=20) as http:
+        http.headers["Authorization"] = f"Bearer {http.post('/v1/guests').json()['token']}"
+        yield http
+
+
+def test_from_a_recording_to_its_captions(together: Together, guest: httpx.Client) -> None:
+    """In parts, through every program, as one trace; then a second time from what is there."""
+    file = upload(guest, sound(80, 220))  # 7 MB
+    trace_id = secrets.token_hex(16)
+    request = ask(guest, file, traceparent=f"00-{trace_id}-{secrets.token_hex(8)}-01")
+    seen = over(guest, request)
+    assert (seen["state"], seen["reused"]) == ("done", False), seen
+    result = guest.get(f"/v1/requests/{request}/result").json()
+    assert Result.model_validate(result).translations["made_up"].text == ["1", "2"]
+    assert result["engine"]["build"] == heard(220)
+
+    way = [
+        ("quranp-backend", "POST /v1/requests"),
+        ("jobline", "POST /v1/jobs"),
+        ("quranp-extract-worker", "job extract"),
+        ("quranp-extract-worker", "fetch"),
+        ("quranp-extract-worker", "store"),
+        ("process-worker", "job process"),
+        ("quranp-backend", "POST /internal/jobline/events"),
+        ("quranp-backend", "finish request"),
+    ]
+
+    def whole() -> bool:
+        spans = together.traces.of(trace_id)
+        known = {span.id for span in spans}
+        first = {span.name for span in spans if span.parent not in known}
+        steps = {(span.service, span.name) for span in spans}
+        return steps.issuperset(way) and first == {"POST /v1/requests"}
+
+    eventually("the trace is whole", whole)
+
+    again = over(guest, ask(guest, file))
+    assert (again["state"], again["reused"]) == ("done", True)
+
+
+def test_the_command_goes_the_whole_way(together: Together, tmp_path: Path) -> None:
+    """As a person at a terminal uses it, as a guest and then as an operator."""
+    recording, saved = tmp_path / "recitation.wav", tmp_path / "captions.json"
+    recording.write_bytes(sound(70, 550))  # in two parts
+    quranp = [sys.executable, "-m", "quranp_cli.main", "--server", together.backend.url]
+    surroundings = dict(os.environ) | {"XDG_CONFIG_HOME": str(tmp_path)}
+    surroundings.pop("QURANP_KEY", None)  # whoever runs these tests may be an operator
+
+    def run(*arguments: str, **more: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(  # noqa: S603  # our own program
+            [*quranp, *arguments],
+            env=surroundings | more,
+            capture_output=True,
+            text=True,
+            timeout=100,
+            check=False,
+        )
+
+    done = run("process", str(recording), "--mode", "cpu", "-o", str(saved))
+    assert done.returncode == 0, done.stderr
+    result = Result.model_validate_json(saved.read_text())
+    assert result.translations["made_up"].credit == "Made up by a test"
+    assert result.engine.build == heard(550)
+    file = next(word for word in done.stderr.split() if word.startswith("f_"))
+    with psycopg.connect(together.backend.database_url) as connection:
+        found = "SELECT file_hash FROM files.file WHERE id = %s"
+        arrived = connection.execute(found, [file]).fetchone()
+    # Each part of it, in its place: a wrong one may sound the same.
+    assert arrived == (hashlib.sha256(recording.read_bytes()).hexdigest(),)
+
+    recording.write_bytes(b"not a recording at all" * 100)
+    failed = run("process", str(recording), "--mode", "cpu")
+    assert (failed.returncode, "failed: not_audio" in failed.stderr) == (1, True), failed.stderr
+    everybodys = run("failed", "--reason", "not_audio", QURANP_KEY=OPERATOR_KEY)
+    request = next(word for word in failed.stderr.split() if word.startswith("r_"))
+    assert request in everybodys.stdout
+
+
+def test_what_is_wrong_with_a_file_is_said(guest: httpx.Client) -> None:
+    seen = over(guest, ask(guest, upload(guest, b"not a recording at all" * 100)))
+    assert (seen["state"], seen["reason"]) == ("failed", "not_audio")
+
+
+def test_content_that_was_exchanged_is_refused(guest: httpx.Client) -> None:
+    body = sound(3, 330)
+    message = {"kind": "audio", "size": len(body), "content_type": "audio/wav"}
+    new = guest.post("/v1/files", json=message).json()
+    link = new["upload"]
+    httpx.put(link["url"], content=body, headers=link["headers"])
+    guest.post(f"/v1/files/{new['file']}/complete")
+    # The link still works, and this has the right size and type.
+    assert httpx.put(link["url"], content=sound(3, 440), headers=link["headers"]).is_success
+    seen = over(guest, ask(guest, new["file"]))
+    assert (seen["state"], seen["reason"]) == ("failed", "file_changed")
 
 
 def test_one_request_is_one_trace_through_every_program(together: Together) -> None:
@@ -113,7 +223,7 @@ def test_an_answer_on_an_open_connection_comes_at_once(together: Together) -> No
 
 
 def test_everybody_leaves_when_asked(together: Together) -> None:
-    for program in (*together.workers, together.backend):
+    for program in together.everything[::-1]:
         assert program.stop() == 0, program.log[-2000:]
         program.start()
     together.backend.wait_ready()

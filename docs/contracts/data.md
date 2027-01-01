@@ -17,12 +17,13 @@ The layout itself is code: the migrations in `backend/requests/migrations/`. Tab
 | platform | `kept_answer` | call made with an `Idempotency-Key`, for 24 hours | the caller, hash of the key, the call, hash of the body, status, the answer encrypted ([asking twice](api.md#asking-twice)) |
 | | `received_event` | event of Jobline that has had its effect, for 30 days | its ID, when; written with what the event caused, so a repeat changes nothing |
 | public | `job_outbox` | call not yet delivered to the job system: asking for a job, or letting go of one | the call, whose job it is about (so that what one holder says about one job arrives in its order), its trace, tries and the next try; owned by the Jobline client library, created by our migrations ([job-system](../job-system.md#what-is-delivered)) |
-| requests (later) | `request` | thing asked for | guest, file or video, mode asked, mode used, sources, options, state, failure reason, job ID, the request it reruns, who reran it |
+| requests | `request` | thing asked for | guest, file, mode, sources, options, state, failure reason, the job it waits for (kind, key, ID, number of its last news), its processing, the request it reruns, who reran it and as which |
 | | `request_event` | thing that happened to a request | kind, time, data |
-| | `time_record` | finished request | the seconds spent in each place ([events](events.md#the-time-record)) |
-| | `to_send` | webhook for an outside client not yet delivered | written in the same transaction as the change it reports |
-| translations (later) | `source` | source | language, status, credit line |
-| | `translation` | processing result and source | translation version, place |
+| | `processing` | finished processing job | Jobline's ID of the job, place of the result, build, processing version, mode, and how long its parts took. Requests share it, and it is what callers know as `result` |
+| | `discarded_job` | finished job whose result nobody can use | kind, key, when |
+| | `time_record` | request that is done | the seconds spent in each place ([events](events.md#the-time-record)) |
+| | `to_send` (later) | webhook for an outside client not yet delivered | written in the same transaction as the change it reports |
+| translations | `translation` | processing, source and translation version | the texts, one for each caption, and the source's language, edition, translator and credit line. The sources themselves come from the engine's bundle and have no table |
 
 ## The job system database
 
@@ -50,7 +51,7 @@ Row IDs on busy tables are growing numbers; public IDs are separate.
 
 ## The key that prevents double work
 
-A **processing job's key** is the audio hash, the options that change processing (`waqf`), and the minimum accepted processing version. **The same key gives the same job**, waiting, running or finished long ago, on CPU or GPU. The database allows only one, so two requests in the same instant can't start two. `force` makes a new job on purpose, with a key of its own.
+A **processing job's key** is the audio hash, the options that change processing (`waqf`), and the minimum accepted processing version. **The same key gives the same job**, waiting, running or finished long ago, on CPU or GPU. The database allows only one, so two requests in the same instant can't start two. `force` makes a new job on purpose, with a key of its own. So does a result that nobody can use: `again=1` is added to the key, for an `extract` job too ([0099](../decisions.md#the-three-systems)).
 
 This is why reuse and joining a running job work with one mechanism. Repeating a call safely needs the holder too ([0076](../decisions.md#the-job-system)).
 

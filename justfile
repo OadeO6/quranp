@@ -9,7 +9,9 @@ export UV_LOCKED := "1"
 # Images say which commit they were built from.
 export BUILD := `git rev-parse --short HEAD`
 
-compose := "docker compose -f dev/compose.yml"
+# With the engine's bundle, if QURAN_ENGINE_BUNDLE names its folder.
+bundle := if env("QURAN_ENGINE_BUNDLE", "") == "" { "" } else { " -f dev/bundle.yml" }
+compose := "docker compose -f dev/compose.yml" + bundle
 observed := compose + " -f dev/observability.yml"
 golangci := "go tool -modfile=tools/go.mod golangci-lint"
 
@@ -53,7 +55,7 @@ dev-reset:
     {{ observed }} down --volumes
 
 # Everything CI runs. One part after another: each uses the whole machine already
-check: check-repository check-contracts check-engine check-jobline check-backend check-images check-together
+check: check-repository check-contracts check-engine check-jobline check-backend check-cli check-images check-together
 
 # Tools, scripts, workflows, borders and docs
 [parallel]
@@ -89,6 +91,11 @@ _jobline-quick: _lint-python _jobline-lint _jobline-alone _jobline-types
 # The backend: its borders, its tests and its public API
 [parallel]
 check-backend: _lint-python _backend-borders _backend-types _backend-tests _backend-api _workers
+
+# The `quranp` command
+check-cli: _lint-python
+    uv run mypy cli
+    uv run pytest -q cli
 
 # All systems together: the whole path, outages, and killing every program at random
 check-together: _lint-python

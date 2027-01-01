@@ -23,6 +23,7 @@ def settings_for(database: str, *, jobline: str = NOWHERE) -> Settings:
     return Settings(
         environment=Environment(
             config=REPOSITORY / "config/backend.yaml",
+            bundle=None,
             database_url=SecretStr(database),
             jobline_url=jobline,
             jobline_key=SecretStr("jl_test"),

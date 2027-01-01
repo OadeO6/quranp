@@ -9,6 +9,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import httpx
+import psycopg
 
 REPOSITORY = Path(__file__).parents[1]
 SLOTS = 4
@@ -25,7 +26,12 @@ def free_port() -> int:
         return port
 
 
-def eventually(what: str, check: Callable[[], bool], within: float = 20) -> None:
+IN_THE_END = 180
+"""Seconds that a test waits for something that has to happen, when how soon isn't what it is about.
+A busy machine takes its time, and only a program that hangs takes this long."""
+
+
+def eventually(what: str, check: Callable[[], bool], within: float = IN_THE_END) -> None:
     """Wait until something is so."""
     deadline = time.monotonic() + within
     while time.monotonic() < deadline:
@@ -35,6 +41,18 @@ def eventually(what: str, check: Callable[[], bool], within: float = 20) -> None
     raise AssertionError(f"not within {within} seconds: {what}")
 
 
+def wait_until_jobline_is_missed(backend_database: str) -> None:
+    """Wait until the relay couldn't deliver something. A Jobline that is back at once is never
+    missed, and whether anything is lost while it is away would stay unknown."""
+
+    def missed() -> bool:
+        with psycopg.connect(backend_database) as connection:
+            query = "SELECT count(*) FROM job_outbox WHERE last_error IS NOT NULL"
+            return connection.execute(query).fetchone() != (0,)
+
+    eventually("the relay misses Jobline", missed)
+
+
 class Program:
     """One process, and what it printed."""
 
@@ -42,7 +60,8 @@ class Program:
         self.name = name
         self.kills = 0
         self._command = [sys.executable, "-m", *command]
-        self._env = {**os.environ, **env}
+        beside = str(Path(__file__).parent)  # where the stand-ins are
+        self._env = {**os.environ, "PYTHONPATH": beside, **env}
         self._log = logs / f"{name}.log"
         self._process: subprocess.Popen[bytes] | None = None
 
@@ -89,7 +108,7 @@ class Backend(Program):
         self.url = f"http://127.0.0.1:{port}"
         self.internal_url = f"http://127.0.0.1:{internal_port}"
         ports = {"QURANP_PORT": str(port), "QURANP_INTERNAL_PORT": str(internal_port)}
-        super().__init__("backend", "quranp_backend.main", "serve", env={**env, **ports}, logs=logs)
+        super().__init__("backend", "stand_ins", "backend", env={**env, **ports}, logs=logs)
         self._env["OPERATOR_KEY"] = OPERATOR_KEY
 
     @property
@@ -115,5 +134,9 @@ class Backend(Program):
         return answer.status_code, {name: check["ok"] for name, check in checks.items()}
 
     def wait_ready(self) -> None:
-        """Wait until it can work."""
-        eventually("the backend is ready", lambda: self.ready()[0] == httpx.codes.OK, within=40)
+        """Wait until it can work. On a busy machine it takes long to load, which is no fault."""
+        try:
+            eventually("the backend is ready", lambda: self.ready()[0] == httpx.codes.OK)
+        except AssertionError as error:
+            message = f"{error}; it is {self.ready()}, and printed: {self.log[-3000:] or 'nothing'}"
+            raise AssertionError(message) from None

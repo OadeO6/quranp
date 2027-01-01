@@ -66,9 +66,21 @@ class Uploads(_Section):
 
 
 class Processing(_Section):
-    """What is done with a file."""
+    """What becomes of a request."""
 
     longest_recording: Duration
+    minimum_version: Annotated[int, Field(ge=0)]
+    """Results of older versions of the engine's processing don't count any more."""
+    patience: Duration
+    """How long nothing may happen to a request before we ask Jobline about its job."""
+
+
+class Polling(_Section):
+    """When a client should ask again, by what its request is doing."""
+
+    processing: Duration
+    queued: Duration
+    otherwise: Duration
 
 
 class Repeats(_Section):
@@ -89,6 +101,7 @@ class Config(_Section):
 
     uploads: Uploads
     processing: Processing
+    polling: Polling
     repeats: Repeats
     outbox: Outbox
 
@@ -121,12 +134,19 @@ class StorageSettings(BaseSettings):
     bucket: str
 
 
+def _or_none(given: object) -> object:
+    return None if given == "none" else given
+
+
 class Environment(BaseSettings):
     """Addresses and secrets."""
 
     model_config = SettingsConfigDict(env_prefix="QURANP_", frozen=True, hide_input_in_errors=True)
 
     config: Path
+    bundle: Annotated[Path | None, BeforeValidator(_or_none)]
+    """The folder of the engine's bundle, with the texts of the translations. It has to be said when
+    there is none, with the word `none`: then no request can be made, because each needs a text."""
     database_url: SecretStr
     """Such as postgresql://user:password@host/quranp."""
     jobline_url: str

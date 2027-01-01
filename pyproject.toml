@@ -32,7 +32,7 @@ package = false
 required-version = ">=0.13.6,<0.14"
 
 [tool.uv.workspace]
-members = ["jobline/python/*", "contracts/python/*", "libraries/*", "backend/*", "engine"]
+members = ["jobline/python/*", "contracts/python/*", "libraries/*", "backend/*", "engine", "cli"]
 
 # Where the packages find each other here. It is said once, so that Jobline's
 # packages can leave as they are.
@@ -46,7 +46,7 @@ jobline-worker = { workspace = true }
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-src = ["jobline/python/*/src", "contracts/python/*/src", "libraries/*/src", "backend/*/src", "engine/src"]
+src = ["jobline/python/*/src", "contracts/python/*/src", "libraries/*/src", "backend/*/src", "engine/src", "cli/src"]
 extend-exclude = [
   "docs", "origin-docs",
   "api_models.py",  # generated
@@ -87,6 +87,7 @@ ignore = [
 "**/migrations/**" = [
   "INP001",   # Alembic runs these as scripts
 ]
+"cli/src/**" = ["T201"]  # what it prints is its answer
 "{tools,checks}/*.py" = [
   "INP001",   # scripts, not a package
   "T201",     # scripts talk to a person on the terminal

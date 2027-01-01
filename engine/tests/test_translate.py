@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from quran_engine.translate import (
+    NoSuchWordsError,
     SourceNotAllowedError,
     SourceStatus,
     Translator,
@@ -137,3 +138,13 @@ def test_it_needs_no_speech_models(bundle_folder: Path, source: str) -> None:
     program = [sys.executable, "-c", SPIES, str(bundle_folder), source]
     said = subprocess.run(program, capture_output=True, text=True, check=True)  # noqa: S603
     assert said.stdout.splitlines() == ["heavy", "unlisted", "silenced False"]
+
+
+@pytest.mark.parametrize(
+    "part", [Part(1, 200, 1, 2), Part(1, 2, 1, 5), Part(1, 2, 3, 2), Part(1, 0, 1, 1)], ids=str
+)
+def test_words_that_dont_exist_have_no_text(translator: Translator, part: Part) -> None:
+    with pytest.raises(NoSuchWordsError):
+        translator.translate(
+            [Caption(parts=[Part(1, 2, 1, 4)]), Caption(parts=[part])], "yusuf_ali"
+        )
