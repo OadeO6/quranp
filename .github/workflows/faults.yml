@@ -1,0 +1,17 @@
+name: faults
+on:
+  push: { branches: ['ci/a-faults'] }
+permissions: { contents: read }
+jobs:
+  noticed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix: { fault: [none, no-P, no-ancestor, no-seccomp, no-setsid, all-the-time] }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/prepare
+      - run: tools/fetch.sh ffmpeg
+      - run: python3 tools/faults/plant.py ${{ matrix.fault }} && git diff --stat
+      - run: uv run --locked --all-packages pytest -q libraries backend/extract-worker 2>&1 | tail -40 | grep -E '^(FAILED|ERROR)|passed|failed'
