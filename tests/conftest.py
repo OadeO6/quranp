@@ -36,6 +36,7 @@ def quick_config() -> str:
     config["workers"] = {"report_every": "300ms", "lost_after": "2s", "ask_wait": "3s"}
     for kind in ("echo", "extract", "process"):
         config["kinds"][kind] |= {"tries": 20, "waits": ["1s"]}
+    config["pools"]["gpu"]["unavailable_after"] = "5s"
     return str(yaml.safe_dump(config))
 
 
