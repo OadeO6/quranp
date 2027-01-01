@@ -1,0 +1,33 @@
+name: review
+on:
+  push:
+    branches: ['ci/a-refused-review']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: workers, what: 'libraries backend/extract-worker' }
+          - { name: processor, what: 'processor' }
+          - { name: outages, what: 'tests/test_outages.py' }
+          - { name: killing, what: 'tests/test_killing_processing.py' }
+          - { name: answers, what: 'tests/test_review_refused.py -k local_storage' }
+          - { name: withdrawn, what: 'tests/test_review_refused.py -k withdrawn' }
+          - { name: onefile, what: 'tests/test_review_refused.py -k one_file' }
+          - { name: late, what: 'tests/test_review_refused.py -k late_refusal' }
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/prepare
+        with:
+          go-modules: jobline/server
+          images: 'true'
+      - run: tools/fetch.sh ffmpeg
+      - run: |
+          (cd jobline/server && go build -o "$RUNNER_TEMP/jobline" ./cmd/jobline)
+          JOBLINE_PROGRAM="$RUNNER_TEMP/jobline" uv run --locked --all-packages pytest -v -rA --timeout=900 ${{ matrix.what }}
