@@ -32,8 +32,9 @@ const (
 	closeIn    = 2 * time.Second
 
 	// If this machine vanishes without a word, Postgres asks after it when it has heard
-	// nothing for goneAfter, then every goneAgain, goneTries times. After that it frees the
-	// lock for a spare.
+	// nothing for goneAfter, and then every goneAgain. It gives up with the first time it
+	// asks after the limit for an answer is over, which is goneTries times goneAgain and a
+	// second later: so after 17 s it frees the lock for a spare.
 	goneAfter = 5 * time.Second
 	goneAgain = 3 * time.Second
 	goneTries = 3

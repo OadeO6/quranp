@@ -283,10 +283,10 @@ kinds: {render: {pools: [fast], tries: 1, limits: {run: 1m}}}
 				t.Fatal(err)
 			}
 			service := NewService(db, db, settings, hasty{clock.NewSimulated(now), test.costs}, nobody{})
-			if found, err := service.lookToSettle(t.Context(), now.Add(-time.Hour)); err != nil || len(found) != settleAtOnce {
+			if found, err := service.lookToSettle(t.Context(), always(now.Add(-time.Hour))); err != nil || len(found) != settleAtOnce {
 				t.Errorf("one look finds %d, not %d: %v", len(found), settleAtOnce, err)
 			}
-			if err := service.settleWaiting(t.Context(), now.Add(-time.Hour)); err != nil {
+			if err := service.settleWaiting(t.Context(), always(now.Add(-time.Hour))); err != nil {
 				t.Fatal(err)
 			}
 			var told int

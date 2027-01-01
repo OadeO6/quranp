@@ -255,28 +255,28 @@ func (s *Service) toSettle(ctx context.Context, queries *store.Queries, reaches 
 
 // settleWaiting finds the waiting jobs that settle would do something about, and does
 // it. Before each transaction it asks anew which workers there are.
-func (s *Service) settleWaiting(ctx context.Context, hearing time.Time) error {
+func (s *Service) settleWaiting(ctx context.Context, since func() time.Time) error {
 	return s.workOff(ctx, waitingWork{
 		limit: settleFor, pace: &s.settling,
-		look: func(ctx context.Context) ([]string, error) { return s.lookToSettle(ctx, hearing) },
+		look: func(ctx context.Context) ([]string, error) { return s.lookToSettle(ctx, since) },
 		do: func(ctx context.Context, u *unit, job *store.JobActive) (err error) {
 			if u.together.reaches == nil {
-				if u.together.reaches, err = s.reaches(ctx, u.Queries, u.now, hearing); err != nil {
+				if u.together.reaches, err = s.reaches(ctx, u.Queries, u.now, since()); err != nil {
 					return err
 				}
 			}
 			_, err = s.settleLocked(ctx, u, job, u.together.reaches)
 			return err
 		},
-		alone: func(ctx context.Context, id string) (more bool, err error) { return s.settleJob(ctx, id, hearing) },
+		alone: func(ctx context.Context, id string) (more bool, err error) { return s.settleJob(ctx, id, since) },
 	})
 }
 
-func (s *Service) lookToSettle(ctx context.Context, hearing time.Time) ([]string, error) {
+func (s *Service) lookToSettle(ctx context.Context, since func() time.Time) ([]string, error) {
 	looking, cancel := store.Limited(ctx)
 	defer cancel()
 	queries := store.New(s.pool)
-	reaches, err := s.reaches(looking, queries, s.clock.Now(), hearing)
+	reaches, err := s.reaches(looking, queries, s.clock.Now(), since())
 	if err != nil {
 		return nil, err
 	}
@@ -285,14 +285,14 @@ func (s *Service) lookToSettle(ctx context.Context, hearing time.Time) ([]string
 
 // settleJob settles one job in a transaction of its own. It says whether there is more
 // to do, for more holders than one step takes.
-func (s *Service) settleJob(ctx context.Context, id string, hearing time.Time) (more bool, err error) {
+func (s *Service) settleJob(ctx context.Context, id string, since func() time.Time) (more bool, err error) {
 	err = s.change(ctx, func(ctx context.Context, u *unit) error {
 		more = false
 		job, err := u.lockWithKey(ctx, id)
 		if err != nil || job == nil || job.State != store.Waiting {
 			return err
 		}
-		reaches, err := s.reaches(ctx, u.Queries, u.now, hearing)
+		reaches, err := s.reaches(ctx, u.Queries, u.now, since())
 		if err != nil {
 			return err
 		}

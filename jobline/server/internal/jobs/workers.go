@@ -426,9 +426,17 @@ func (s *Service) NewTimers() *Timers {
 // Lost tells when Watch has something to do before its next second.
 func (t *Timers) Lost() <-chan struct{} { return t.lost }
 
+// since returns since when workers can be heard without a break. After a standstill any of
+// the looks may be the first, so it doesn't wait for Listen to notice. Whoever compares it
+// with the time takes the time first: with a standstill in between, a time from after it
+// and a since from before would blame the workers.
 func (t *Timers) since() time.Time {
+	now := t.service.clock.Now()
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if now.Sub(t.last) > longestPause {
+		return now
+	}
 	return t.hearing
 }
 
@@ -469,7 +477,7 @@ func (t *Timers) Listen(ctx context.Context) error {
 // Watch looks after every job a worker has: it takes them back from workers that were
 // lost, and does what a passed time limit asks for.
 func (t *Timers) Watch(ctx context.Context) error {
-	s, hearing := t.service, t.since()
+	s := t.service
 	looking, cancel := store.Limited(ctx)
 	defer cancel()
 	queries := store.New(s.pool)
@@ -501,8 +509,8 @@ func (t *Timers) Watch(ctx context.Context) error {
 			State: row.State, GivenAt: row.GivenAt, StartedAt: row.StartedAt, LastMarkAt: row.LastMarkAt,
 			StopReason: row.StopReason, StopAskedAt: row.StopAskedAt,
 		}
-		if overdue(job, rules, s.clock.Now(), hearing) != NothingDue {
-			attend(row.PublicID, s.enforce(ctx, row.PublicID, hearing))
+		if overdue(job, rules, s.clock.Now(), t.since()) != NothingDue {
+			attend(row.PublicID, s.enforce(ctx, row.PublicID, t.since))
 		}
 	}
 	return errors.Join(problems...)
@@ -511,18 +519,17 @@ func (t *Timers) Watch(ctx context.Context) error {
 // Settle looks after the jobs that wait: it settles those whose pool can't work, and
 // drops those that expired. Of each only so many, and the rest with the next look.
 func (t *Timers) Settle(ctx context.Context) error {
-	hearing := t.since()
-	return errors.Join(t.service.settleWaiting(ctx, hearing), t.service.dropExpired(ctx, hearing))
+	return errors.Join(t.service.settleWaiting(ctx, t.since), t.service.dropExpired(ctx, t.since))
 }
 
-func (s *Service) dropExpired(ctx context.Context, hearing time.Time) error {
+func (s *Service) dropExpired(ctx context.Context, since func() time.Time) error {
 	return s.workOff(ctx, waitingWork{
 		limit: dropFor, pace: &s.dropping,
 		look: s.lookForExpired,
 		do: func(ctx context.Context, u *unit, job *store.JobActive) error {
-			return s.enforceLocked(ctx, u, job, hearing)
+			return s.enforceLocked(ctx, u, job, since)
 		},
-		alone: func(ctx context.Context, id string) (more bool, err error) { return false, s.enforce(ctx, id, hearing) },
+		alone: func(ctx context.Context, id string) (more bool, err error) { return false, s.enforce(ctx, id, since) },
 	})
 }
 
@@ -537,22 +544,22 @@ func (s *Service) lookForExpired(ctx context.Context) ([]string, error) {
 }
 
 // enforce looks at a job again, now locked, and does what its time limit asks.
-func (s *Service) enforce(ctx context.Context, id string, hearing time.Time) error {
+func (s *Service) enforce(ctx context.Context, id string, since func() time.Time) error {
 	return s.change(ctx, func(ctx context.Context, u *unit) error {
 		job, err := u.lockWithKey(ctx, id)
 		if err != nil || job == nil {
 			return err
 		}
-		return s.enforceLocked(ctx, u, job, hearing)
+		return s.enforceLocked(ctx, u, job, since)
 	})
 }
 
-func (s *Service) enforceLocked(ctx context.Context, u *unit, job *store.JobActive, hearing time.Time) error {
+func (s *Service) enforceLocked(ctx context.Context, u *unit, job *store.JobActive, since func() time.Time) error {
 	rules, err := s.rules(job.Kind)
 	if err != nil {
 		return err
 	}
-	switch overdue(job, rules, u.now, hearing) {
+	switch overdue(job, rules, u.now, since()) {
 	case StopStuck:
 		return u.requestStop(ctx, job, store.StopStuck)
 	case StopTooLong:

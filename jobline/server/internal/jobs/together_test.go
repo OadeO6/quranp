@@ -115,11 +115,11 @@ func TestTogetherEndsAsAlone(t *testing.T) {
 			}
 			if way == 0 {
 				for _, id := range ids {
-					if err := persist(func() error { _, err := service.settleJob(t.Context(), id, long); return err }); err != nil {
+					if err := persist(func() error { _, err := service.settleJob(t.Context(), id, always(long)); return err }); err != nil {
 						t.Fatal(err)
 					}
 				}
-			} else if err := persist(func() error { return service.settleWaiting(t.Context(), long) }); err != nil {
+			} else if err := persist(func() error { return service.settleWaiting(t.Context(), always(long)) }); err != nil {
 				t.Fatal(err)
 			}
 			ends[way] = everythingSaid(t, db)
@@ -157,8 +157,8 @@ func TestTogetherEndsAsAlone(t *testing.T) {
 func TestAJobFailsWhereSomebodyWantedIt(t *testing.T) {
 	long := manyBegan.Add(-time.Hour)
 	for name, settle := range map[string]func(*Service) error{
-		"alone":    func(s *Service) error { _, err := s.settleJob(t.Context(), "j", long); return err },
-		"together": func(s *Service) error { return s.settleWaiting(t.Context(), long) },
+		"alone":    func(s *Service) error { _, err := s.settleJob(t.Context(), "j", always(long)); return err },
+		"together": func(s *Service) error { return s.settleWaiting(t.Context(), always(long)) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			service, db := manyService(t, clock.NewSimulated(manyBegan))
@@ -190,10 +190,10 @@ func TestManyJobsAreSettledAsOne(t *testing.T) {
 		work    func(*Service) func() error
 	}{
 		"settled": {"NULL", func(s *Service) func() error {
-			return func() error { return s.settleWaiting(t.Context(), manyBegan.Add(-time.Hour)) }
+			return func() error { return s.settleWaiting(t.Context(), always(manyBegan.Add(-time.Hour))) }
 		}},
 		"expired": {"'2026-12-24 11:30Z'", func(s *Service) func() error {
-			return func() error { return s.dropExpired(t.Context(), manyBegan.Add(-time.Hour)) }
+			return func() error { return s.dropExpired(t.Context(), always(manyBegan.Add(-time.Hour))) }
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -276,7 +276,7 @@ func TestAJobInUseDoesntHoldUpTheOthers(t *testing.T) {
 	if err := inUse.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.settleWaiting(t.Context(), manyBegan.Add(-time.Hour)); err != nil {
+	if err := service.settleWaiting(t.Context(), always(manyBegan.Add(-time.Hour))); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range ids {
@@ -393,7 +393,7 @@ func TestSettlingDoesntSeeThoseWhoGoOnWaiting(t *testing.T) {
 	session(t, db, "w", []string{"fast"}, new(1200.0), 1)
 	read := &pagesRead{t: t, db: db}
 	pages := read.of(func(conn *pgxpool.Pool) error {
-		return NewService(conn, conn, service.config, service.clock, nobody{}).settleWaiting(t.Context(), manyBegan.Add(-time.Hour))
+		return NewService(conn, conn, service.config, service.clock, nobody{}).settleWaiting(t.Context(), always(manyBegan.Add(-time.Hour)))
 	})
 	var ended, waiting, line int
 	if err := db.QueryRow(t.Context(), "SELECT (SELECT count(*) FROM job_history), (SELECT count(*) FROM job_active), (SELECT count(*) FROM turn_waiting)").Scan(&ended, &waiting, &line); err != nil {

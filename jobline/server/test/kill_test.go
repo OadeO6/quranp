@@ -152,10 +152,11 @@ func (s *site) silenceable() *silencer {
 // One connection dies without a word while a loop waits for its answer; all
 // others are fine, so nothing else notices.
 func TestOneDeadConnectionDoesntStopALoop(t *testing.T) {
-	for _, query := range []string{"name: ClaimOldest", "name: JobsUnderTimeLimits", "name: DueEvents"} {
+	for _, query := range []string{"name: ClaimOldest", "name: LoseSilentSessions", "name: JobsWithWorkers", "name: DueEvents"} {
 		t.Run(query, func(t *testing.T) {
 			s := newSiteOnSharedPostgres(t)
-			s.silenceable().only.Store(&query)
+			between := s.silenceable()
+			between.only.Store(&query)
 			p := s.serve(freeAddress(t))
 			eventually(t, inTheEnd, "ready", p.ready)
 			hello(t, p.address, session, "echo")
@@ -165,7 +166,10 @@ func TestOneDeadConnectionDoesntStopALoop(t *testing.T) {
 			attempt := 0
 			for attempt < 2 {
 				var given worker.Given
-				if _, err := post(t.Context(), p.address, "/v1/worker/ask", workerKey, worker.Ask{Session: session, Free: 1, Holding: []worker.AttemptRef{{Job: job.Id, Attempt: 1}}}, &given); err != nil {
+				// A dead hand-out holds the session until Postgres gives it up. Who asks meanwhile
+				// is told to come again, and does, as every worker.
+				status, err := post(t.Context(), p.address, "/v1/worker/ask", workerKey, worker.Ask{Session: session, Free: 1, Holding: []worker.AttemptRef{{Job: job.Id, Attempt: 1}}}, &given)
+				if err != nil && status != http.StatusServiceUnavailable {
 					t.Fatal(err)
 				}
 				if len(given.Jobs) > 0 {
@@ -182,6 +186,9 @@ func TestOneDeadConnectionDoesntStopALoop(t *testing.T) {
 				told := s.project.of(job.Id)
 				return len(told) > 0 && told[len(told)-1].To == client.Done
 			})
+			if between.only.Load() != nil {
+				t.Error("no connection died: the server doesn't ask this any more")
+			}
 		})
 	}
 }

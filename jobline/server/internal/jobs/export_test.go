@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -49,3 +50,6 @@ func Unsettled(ctx context.Context, s *Service, timers *Timers) ([]string, error
 	}
 	return left, nil
 }
+
+// always is for a test that says itself since when workers could be heard.
+func always(hearing time.Time) func() time.Time { return func() time.Time { return hearing } }

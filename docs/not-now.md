@@ -82,6 +82,7 @@ Chosen on purpose for now, each with its price and the sign that should bring it
 | **CPU jobs move to the GPU only when it is completely idle** | with steady GPU traffic, nothing would ever move. Since moved jobs never share a container, "no GPU job waiting" would then be enough | GPU traffic is steady |
 | **CPU servers are added by hand** | someone has to watch the waiting times | the fleet needs changing more than about once a month |
 | **One of each program, one database server** | a failure stops new work until it is back | before any social platform |
+| **Moving a job costs a row for each of its holders** ([0102](decisions.md#the-job-system)) | with 20,000 people waiting for one recording it can't move any more: whoever asks for it in the other mode gets a 503, and those whose mode can't work aren't told. Other jobs aren't held up. The way out: keep where a job is wanted once for each job and pool, in a small table, so that a move changes as many rows as there are pools | before the expected number of people waiting for one recording at the same moment nears a few thousand |
 | **No broker for jobs** | – | a kind sustains more than about 100 jobs a second, or the queue database strains: switch that kind to NATS JetStream |
 | **No message broker between systems** | – | more systems need to hear the same events |
 | **More Modal accounts** | – | open: one account allows 10 GPUs, far beyond early needs; more are useful as backup and for credit, not speed |

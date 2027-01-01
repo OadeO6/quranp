@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"net"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -30,6 +31,13 @@ var migrations embed.FS
 // statement, so it only counts when Postgres can't be heard. A connection that
 // died without a word would otherwise hold a call, or a loop, for ever.
 const StepTimeout = 6 * time.Second
+
+// goneAfter is when Postgres gives up a transaction whose program doesn't go on with it, or
+// doesn't take its answer. If the connection died without a word, nothing else ends it: the
+// limit for a statement doesn't count while an answer is being sent. Until then it holds
+// what it locked, such as the sessions of workers, whose signs of life wait for that. So
+// this has to be over well before a worker counts as lost.
+const goneAfter = 10 * time.Second
 
 // Limited returns a context for one step of work with the database.
 func Limited(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -69,7 +77,8 @@ func open(ctx context.Context, url string, adjust func(*pgxpool.Config)) (*pgxpo
 	parameters["timezone"] = "UTC"
 	parameters["statement_timeout"] = "5s"
 	parameters["lock_timeout"] = "3s"
-	parameters["idle_in_transaction_session_timeout"] = "10s"
+	parameters["idle_in_transaction_session_timeout"] = strconv.FormatInt(goneAfter.Milliseconds(), 10)
+	parameters["tcp_user_timeout"] = strconv.FormatInt(goneAfter.Milliseconds(), 10)
 	settings.ConnConfig.ConnectTimeout = 5 * time.Second
 	settings.PingTimeout = 2 * time.Second
 	settings.AfterConnect = func(_ context.Context, conn *pgx.Conn) error {

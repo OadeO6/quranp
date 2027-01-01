@@ -461,7 +461,7 @@ func TestAJobCostsTheSameHoweverManyHoldIt(t *testing.T) {
 		popular(t, db, id, 1, crowd)
 		var cost [3]int
 		cost[0] = during(func() error {
-			more, err := service.settleJob(t.Context(), id, manyBegan.Add(-time.Hour))
+			more, err := service.settleJob(t.Context(), id, always(manyBegan.Add(-time.Hour)))
 			if more {
 				t.Error("it isn't done, with fewer than one step takes")
 			}
@@ -519,7 +519,7 @@ func TestThoseBehindACrowdAreToldAfterItsFirstStep(t *testing.T) {
 	service := NewService(db, db, settings, hasty{c, settleFor / 7}, nobody{})
 	long := manyBegan.Add(-time.Hour)
 
-	if err := service.settleWaiting(t.Context(), long); err != nil {
+	if err := service.settleWaiting(t.Context(), always(long)); err != nil {
 		t.Fatal(err)
 	}
 	if left := stillWaitFor(t, db, "popular"); left == 0 || left > crowd-failAtOnce {
@@ -529,7 +529,7 @@ func TestThoseBehindACrowdAreToldAfterItsFirstStep(t *testing.T) {
 		t.Errorf("%d behind them weren't told", left)
 	}
 	for range 5 {
-		if err := service.settleWaiting(t.Context(), long); err != nil {
+		if err := service.settleWaiting(t.Context(), always(long)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -749,7 +749,7 @@ func TestTwoWhoLeadDontGetInEachOthersWay(t *testing.T) {
 	}
 	together.Go(func() { // nobody works in the fast pool
 		for range 10 {
-			if err := persist(func() error { return service.settleWaiting(t.Context(), manyBegan.Add(-time.Hour)) }); err != nil {
+			if err := persist(func() error { return service.settleWaiting(t.Context(), always(manyBegan.Add(-time.Hour))) }); err != nil {
 				problems <- err
 			}
 		}

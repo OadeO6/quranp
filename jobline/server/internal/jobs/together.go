@@ -53,13 +53,16 @@ type waitingWork struct {
 	pace *pace
 }
 
-// pace is how many jobs go into one transaction: as many as a step may take, and fewer
+// pace is what one look leaves for the next about its work. It is how many jobs go into one
+// transaction: as many as a step may take, and fewer
 // from when that took too long until there is time to spare again. Without it every look
 // would begin with the same number, and lose the same time.
 type pace struct {
 	most int
 	// less is how many fewer than most, so that a new one begins with most.
 	less atomic.Int64
+	// last is the job that was tried alone last, so that the next look begins behind it.
+	last atomic.Pointer[string]
 }
 
 func (p *pace) atOnce() int { return p.most - int(p.less.Load()) }
@@ -97,7 +100,7 @@ func (s *Service) workOff(ctx context.Context, work waitingWork) error {
 			alone = append(alone, left...)
 			return err
 		})
-		if err := errors.Join(err, oneByOne(ctx, alone, timeIsUp, work.alone)); err != nil {
+		if err := errors.Join(err, oneByOne(ctx, alone, work.pace, timeIsUp, work.alone)); err != nil {
 			return err
 		}
 		// If nothing was done together, the same ones would be found again at once.
@@ -108,12 +111,18 @@ func (s *Service) workOff(ctx context.Context, work waitingWork) error {
 }
 
 // oneByOne calls do for one job after another and round again, for as long as there is
-// more to do for some. So none keeps the others waiting.
-func oneByOne(ctx context.Context, ids []string, timeIsUp func() bool, do func(ctx context.Context, id string) (more bool, err error)) error {
+// more to do for some. It begins behind the one that was tried last, in this look or the one
+// before. So none keeps the others waiting, even if it takes longer than a look each time.
+func oneByOne(ctx context.Context, ids []string, pace *pace, timeIsUp func() bool, do func(ctx context.Context, id string) (more bool, err error)) error {
+	if last := pace.last.Load(); last != nil {
+		behind := slices.Index(ids, *last) + 1
+		ids = slices.Concat(ids[behind:], ids[:behind])
+	}
 	var problems []error
 	for len(ids) > 0 {
 		var unfinished []string
 		for _, id := range ids {
+			pace.last.Store(&id)
 			more, err := do(ctx, id)
 			if err != nil {
 				problems = append(problems, fmt.Errorf("job %s: %w", id, err))
