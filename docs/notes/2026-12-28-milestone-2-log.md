@@ -39,7 +39,7 @@ Two more were noticed by chance, or by another test than the one that promises i
 
 **CI:** all five workflows pass with `f2a78f3` on `milestone-2`. `together` (run 53169351655) had 99 tests of the command and 17 across the parts.
 
-**The translation test for the 9 sources that were missing** runs here, not on CI: the texts never go anywhere public (design session, 2027-01-01). At 17:03 UTC 3 of the 9 had passed (`persian_rwwad`, `pickthall`, `russian_kuliev`) and none had failed. The rest is still running at the lowest priority, about ten minutes for each: PID 932899, results in `~/quranp-m2-scratch/session8/translate-9.txt`. Its first start tested nothing, because the engine's environment had no pytest; `uv sync`, as in `just setup-engine`, put that right.
+**The translation test for the 9 sources that were missing** runs here, not on CI: the texts never go anywhere public (design session, 2027-01-01). All 9 passed, so with the 6 from before all 15 sources have. Nothing of it is running any more. Its first start tested nothing, because the engine's environment had no pytest; `uv sync`, as in `just setup-engine`, put that right.
 
 **To know:**
 
