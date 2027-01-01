@@ -6,6 +6,24 @@ Kept by the building session as it goes, one section per part: what was built, h
 
 **When a session hands over:** at about 550,000 tokens of context, not 400,000 (design session, 2026-12-30), because reading in takes about 300,000 of them. So read sparingly: search in the output of runs and look at its end instead of reading whole logs, and leave the code and the docs of a part to the subagents that verify it.
 
+## Since Jobline (2027-01-01): `main` merged, then part after part
+
+The design session accepted Jobline (`14729b3`). The newest entry is on top; where it disagrees with an older one, it is right.
+
+**Files, multipart uploads and the extract worker: committed**, with all of `contracts/` and `libraries/worker-kit`, which the CPU agent needs too. The review (one round, a fresh subagent) found nothing wrong with uploading, confirming and resuming, and five other things:
+
+| found | now | its test, which fails without the fix |
+|---|---|---|
+| in its image the decoder could read every other job's recording: `python -m` counts the current folder among the programs' folders, and there that is `/` | started with `-P`, and it refuses to begin if a programs' folder holds the job's | `test_a_decoder_that_was_taken_over_finds_nothing`, now started in `/`; `test_nothing_is_read_where_the_job_would_lie_open` |
+| it could still reach the network, by MPTCP or UDP; Landlock knows only ordinary TCP | seccomp refuses every socket, and io_uring | the first of these |
+| with `setsid` it outlived its job | seccomp refuses that and `setpgid` | the same |
+| a type error in a test | corrected | – |
+| a slow fetch and then an outage could use up the job's 180 s before it said what the trouble was | storing gets only the time that is left of 170 s | `test_what_took_long_before_leaves_less_time_for_storing`, `test_no_call_lasts_longer_than_our_patience_or_what_is_left` |
+
+* **"A connection was never given back"** is explained. It was a test: `test_an_upload_somebody_may_know_isnt_dropped` raised its error in SQLAlchemy's `after_commit` hook, a place where nothing real can fail, and SQLAlchemy never returned that connection. Whichever test ran at the next garbage collection was blamed. It now fails in the driver's `commit`, as a broken connection does.
+* Two things went to [not now](../not-now.md#choices-to-revisit): the worker believes the audio hash the shut-in process answers, and a file of 2 GB needs 20 MB/s.
+* The merge (`727cbf4`) left `repository` red on CI: it linked from `docs/` to `AGENTS.md`, which the docs check refuses. Corrected with this commit.
+
 ## Report (2027-01-01): Jobline is fixed and committed; stopped for the design session's review
 
 The seventh building session. Where the handovers below disagree, this one is right.

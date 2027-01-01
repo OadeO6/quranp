@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ExtractInput",
+  "description": "What an `extract` job is given: a file to make the working audio from.",
+  "type": "object",
+  "required": [
+    "source",
+    "content_tag",
+    "longest_s",
+    "into",
+    "extractor"
+  ],
+  "properties": {
+    "source": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Where the file is in our storage."
+    },
+    "content_tag": {
+      "type": "string",
+      "minLength": 1,
+      "description": "What storage called the file's content when it was confirmed. Another tag means that the content was exchanged since."
+    },
+    "longest_s": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "description": "The longest recording accepted, in seconds."
+    },
+    "into": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The folder in our storage that takes the working audio."
+    },
+    "extractor": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The version of the extractor that must do it; it is part of the job's key and of the audio's identity."
+    }
+  }
+}

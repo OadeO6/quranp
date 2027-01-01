@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ExtractResult",
+  "description": "What an `extract` job made of the file.",
+  "type": "object",
+  "required": [
+    "audio_hash",
+    "seconds",
+    "place",
+    "file_hash",
+    "warnings"
+  ],
+  "properties": {
+    "audio_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "The identity of the sound, whatever file it came in. It holds the extractor's version."
+    },
+    "seconds": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "description": "How long the recording is."
+    },
+    "place": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Where the working audio is: 16 kHz mono FLAC."
+    },
+    "file_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "SHA-256 of the file as it was received."
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Codes for what is wrong with the file itself, such as `audio_shorter_than_declared`."
+    }
+  }
+}

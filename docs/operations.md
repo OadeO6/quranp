@@ -46,6 +46,14 @@ This is about programs, not people. Accounts and sign-in belong to the business 
 * **Workers learn nothing about people.** They get a job number, the options and the places of the audio and the result.
 * **Limits against abuse and mistakes:** per guest and per network address, on requests per minute, jobs waiting at once and bytes uploaded a day; new guest identities per address. Generous enough that normal use never reaches them. They protect the system; they are not business limits.
 
+## Updating
+
+* **A new extractor version** (another ffmpeg, or a change in `quran_engine.audio` that alters samples). Each version has a queue of its own, `extract-1`, `extract-2` and so on, so no worker is given a job of the other version ([0100](decisions.md#the-three-systems)):
+    1. Add the new queue to `config/jobline.yaml`, beside the old one, and restart Jobline.
+    2. Start the new extract worker beside the old one.
+    3. Update the backend. From then on it asks for the new version.
+    4. When no job of the old queue is left (waiting, with a worker, or between two tries), stop the old worker and take its queue out of the configuration. A job left in a queue that isn't configured any more waits for ever, and nobody is told.
+
 ## Monitoring
 
 Progress is about one job ([requests](requests.md#while-it-runs)). Monitoring is about all of them: is the system healthy, where does time go, and what needs a person?

@@ -42,12 +42,18 @@ async def test_ten_at_the_same_instant_do_the_work_once(
     assert count(rows, "guests.guest") == 1
 
 
-async def test_a_key_is_for_one_call_with_one_body(guest: Caller) -> None:
+async def test_a_key_is_for_one_call_with_one_body(guest: Caller, storage: FakeStorage) -> None:
     await guest.post("/v1/files", VIDEO, key=KEY)
     other_body = await guest.post("/v1/files", VIDEO | {"size": 101}, key=KEY)
     assert refused(other_body, 422, "idempotency_key_reused")
-    file = (await guest.post("/v1/files", VIDEO, key=KEY)).json()["file"]
-    other_call = await guest.post(f"/v1/files/{file}/complete", VIDEO, key=KEY)
+
+    # Two calls without a body, which differ only in what they are about.
+    first, second = [(await guest.post("/v1/files", VIDEO)).json() for _ in range(2)]
+    another = "n" * 22
+    storage.upload(first["upload"]["url"], size=100, content_type="video/mp4")
+    confirmed = await guest.post(f"/v1/files/{first['file']}/complete", key=another)
+    assert confirmed.status_code == 200, confirmed.text
+    other_call = await guest.post(f"/v1/files/{second['file']}/complete", key=another)
     assert refused(other_call, 422, "idempotency_key_reused")
 
 

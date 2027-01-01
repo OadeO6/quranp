@@ -26,7 +26,7 @@ from jobline_client import (
     outbox_state,
 )
 from quranp_backend.diagnostics.service import DiagnosticsService
-from quranp_backend.files.service import FilesService
+from quranp_backend.files.service import FileRules, FilesService
 from quranp_backend.guests.service import GuestsService
 from quranp_backend.platform.clock import Clock, SystemClock
 from quranp_backend.platform.database import (
@@ -109,8 +109,9 @@ async def open_backend(
             files=FilesService(
                 uow,
                 storage,
-                largest_file=config.uploads.largest_file,
-                link_works_for=config.uploads.link_works_for,
+                FileRules(
+                    longest_recording=config.processing.longest_recording, **dict(config.uploads)
+                ),
             ),
             diagnostics=diagnostics,
             repeats=repeats,

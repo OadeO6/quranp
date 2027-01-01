@@ -85,7 +85,7 @@ A file reaches storage in one of two ways ([0068](decisions.md#the-three-systems
 
 * **The client never chooses where it writes.** A link is for one place, expires after 24 hours, and is signed with the declared size and type: storage refuses a bigger body or another type (checked on R2, [note](notes/2026-12-24-storage-compatibility.md)). The client sends exactly the `Content-Type` and `Content-Length` the answer names. The size is checked once more at confirmation.
 * **Asking for processing needs an `uploaded` file**; otherwise the call is refused at once, and no request is made.
-* **A file registered but never confirmed** stays `registered`. Its link expires. Like everything else it isn't deleted automatically; such files are listed for a person to look at.
+* **A file registered but never confirmed** stays `registered`. Its link expires. The parts of an upload that was never finished lie in storage without being a file; R2 deletes them after a week by its own rule, which we keep. Like everything else it isn't deleted automatically; such files are listed for a person to look at.
 * **Files already in our storage**, such as our own test sets, are registered by an operator by their place.
 * This follows "the file first, then the pointer" ([consistency](consistency.md)): the object is written before *files* records it as uploaded.
 
@@ -97,11 +97,11 @@ A file reaches storage in one of two ways ([0068](decisions.md#the-three-systems
 
 The first time a file is used, an `extract` background job ([queues](queues.md#kinds-of-job)):
 
-1. takes the separate audio file if the video has one, otherwise the raw video;
+1. fetches the file the request names, and checks by its tag that the content is still the one that was confirmed: the upload link works for a while longer, and something else may have been sent since (`file_changed`, [0086](decisions.md#the-three-systems));
 2. checks that it can be read and is within the length limit (60 min to start). A bad file is refused here, before it costs anything, with `not_audio` or `too_long`;
-3. extracts the audio in the engine's one form, 16 kHz mono, with the engine's own `engine.audio` code;
+3. extracts the audio in the engine's one form, 16 kHz mono, with the engine's own `quran_engine.audio` code, in a process of its own, shut in and with limits ([0094](decisions.md#the-three-systems));
 4. stores it as the working audio, under its audio hash. The original file stays where it is;
-5. records two identities:
+5. returns two identities, which *files* records:
 
 | identity | what it is | what it catches |
 |---|---|---|
