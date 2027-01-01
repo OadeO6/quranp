@@ -245,6 +245,14 @@ async def test_ending_it_ends_the_decoder_too(
     with pytest.raises(asyncio.CancelledError):
         await working
     async with asyncio.timeout(5):
-        while decoder.exists() and "Z" not in (decoder / "stat").read_text().split()[2]:
+        while not _is_over(decoder):
             await asyncio.sleep(0.05)
     assert making.__name__ == "quranp_extract_worker.make"  # what the process is started by
+
+
+def _is_over(process: Path) -> bool:
+    """Whether a process, given by its place in `/proc`, is gone or only waits to be buried."""
+    try:
+        return (process / "stat").read_text().split()[2] == "Z"
+    except (FileNotFoundError, ProcessLookupError):  # before or while it is read
+        return True

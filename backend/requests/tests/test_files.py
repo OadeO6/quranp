@@ -7,8 +7,8 @@ import psycopg
 import pytest
 import yaml
 from fakes import FakeStorage, MovableClock
-from sqlalchemy import event
-from sqlalchemy.orm import Session
+from sqlalchemy import PoolProxiedConnection
+from sqlalchemy.dialects.postgresql.psycopg import PGDialectAsync_psycopg
 from support import REPOSITORY, Caller, refused
 
 from quran_engine.audio import EXTRACTOR_VERSION
@@ -21,7 +21,7 @@ from quranp_backend.files.rules import (
     place_of,
 )
 from quranp_backend.files.tables import FileRow
-from quranp_backend.platform.database import make_engine, make_unit_of_work
+from quranp_backend.platform.database import Tx, make_engine, make_unit_of_work
 from quranp_backend.platform.errors import (
     ConflictError,
     InvalidError,
@@ -227,20 +227,29 @@ async def test_a_registration_that_fails_leaves_no_upload_behind(
 
 
 async def test_an_upload_somebody_may_know_isnt_dropped(
-    guest: Caller, storage: FakeStorage, rows: psycopg.Connection
+    guest: Caller,
+    storage: FakeStorage,
+    rows: psycopg.Connection,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The commit arrived, but its answer didn't, so nobody here can say whether it did."""
+    add_file, do_commit = store.add_file, PGDialectAsync_psycopg.do_commit
+    breaks: list[object] = []
 
-    def lose_the_answer(session: Session) -> None:
-        if any(isinstance(saved, FileRow) for saved in session.identity_map.values()):
-            raise RuntimeError("the connection broke")
+    async def add_file_and_break_later(tx: Tx, row: FileRow) -> None:
+        await add_file(tx, row)
+        raw = await (await tx.session.connection()).get_raw_connection()
+        breaks.append(raw.dbapi_connection)
 
-    event.listen(Session, "after_commit", lose_the_answer)
-    try:
-        answer = await guest.post("/v1/files", LARGE)
-    finally:
-        event.remove(Session, "after_commit", lose_the_answer)
-    assert refused(answer, 500, "internal_error")
+    def lose_the_answer(dialect: PGDialectAsync_psycopg, connection: PoolProxiedConnection) -> None:
+        do_commit(dialect, connection)
+        if connection.dbapi_connection in breaks:
+            raise psycopg.OperationalError("the connection broke")
+
+    monkeypatch.setattr(store, "add_file", add_file_and_break_later)
+    monkeypatch.setattr(PGDialectAsync_psycopg, "do_commit", lose_the_answer)
+    answer = await guest.impatient().post("/v1/files", LARGE)
+    assert refused(answer, 503, "unavailable")
     assert rows.execute("SELECT upload FROM files.file").fetchall() == [("upload-1",)]
     assert list(storage.uploads) == ["upload-1"]
 
