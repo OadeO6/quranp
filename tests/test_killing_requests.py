@@ -138,6 +138,7 @@ def test_no_request_is_lost_and_no_sound_is_processed_twice(together: Together) 
         attempts = check_jobs(ours, theirs)
     for guest in guests:
         check_results(guest)
+        guest.http.close()
     # Recordings of users mustn't stay behind, whenever their worker was killed.
     assert list(together.scratch.iterdir()) == []
 

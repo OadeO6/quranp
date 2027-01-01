@@ -180,7 +180,7 @@ class Story:
         if content:
             self.storage.contents[place] = content
         result = {"place": place, "build": "b1+m1", "processing_version": 0, "mode": "cpu"}
-        more = {"from": None} if old else {}
+        more: dict[str, Any] = {"from": None} if old else {}
         await self.news("process", key, [request, *also], "done", result=result, **more)
 
     def job(self, request: str, kind: str = "process", **changed: object) -> Job:
