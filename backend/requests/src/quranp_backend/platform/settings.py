@@ -117,6 +117,8 @@ class Environment(BaseSettings):
     """The public API. Port 0 takes a free one."""
     internal_port: int = 8001
     """Metrics and Jobline's events. Never publish this port."""
+    docs_page: bool = False
+    """Whether the public API shows a page at /docs to try it out. For development."""
     log_level: str = "info"
     build: str = "unknown"
 

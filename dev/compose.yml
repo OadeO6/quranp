@@ -24,6 +24,7 @@ x-backend: &backend
     args: { BUILD: "${BUILD:-dev}" }
   environment: &backend-settings
     QURANP_CONFIG: /etc/quranp/backend.yaml
+    QURANP_DOCS_PAGE: "true"
     QURANP_DATABASE_URL: postgresql://quranp:quranp-dev@postgres:5432/quranp
     QURANP_JOBLINE_URL: http://jobline:8080
     QURANP_JOBLINE_KEY: jl_dev_backend

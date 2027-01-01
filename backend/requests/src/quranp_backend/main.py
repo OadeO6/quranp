@@ -44,7 +44,9 @@ async def _serve(settings: Settings) -> None:
     internal = _listen(environment.host, environment.internal_port)
     async with open_backend(settings) as backend:
         doors = TwoDoors(
-            make_public_app(backend), make_internal_app(backend), internal.getsockname()[1]
+            make_public_app(backend, docs_page=environment.docs_page),
+            make_internal_app(backend),
+            internal.getsockname()[1],
         )
         server = _Server(
             uvicorn.Config(

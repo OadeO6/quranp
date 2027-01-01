@@ -30,14 +30,18 @@ class _DescribedAPI(FastAPI):
         return super().openapi()
 
 
-def describe_public_app() -> FastAPI:
-    """Make the public API without anything behind it, which is enough to describe it."""
+def describe_public_app(*, docs_page: bool = False) -> FastAPI:
+    """Make the public API without anything behind it, which is enough to describe it.
+
+    The docs page lets people try every call in a browser. It loads its code from a server that
+    isn't ours, so it is for development.
+    """
     app = _DescribedAPI(
         title="quranp API",
         version="1",
         description="Finds the Quran recitation in a video or audio file and returns captions.",
         responses={"default": _PROBLEM},
-        docs_url=None,
+        docs_url="/docs" if docs_page else None,
         redoc_url=None,
         openapi_url="/v1/openapi.json",
         redirect_slashes=False,
@@ -47,9 +51,9 @@ def describe_public_app() -> FastAPI:
     return app
 
 
-def make_public_app(backend: Backend) -> FastAPI:
+def make_public_app(backend: Backend, *, docs_page: bool = False) -> FastAPI:
     """Make the API that faces the internet."""
-    return _finish(describe_public_app(), backend)
+    return _finish(describe_public_app(docs_page=docs_page), backend)
 
 
 def make_internal_app(backend: Backend) -> FastAPI:
