@@ -14,8 +14,8 @@ from typing import Any
 import httpx
 import psycopg
 from conftest import Together
-from programs import Program, eventually
-from recordings import sound
+from programs import Program, eventually, wait_until_jobline_is_missed
+from recordings import heard, sound
 
 from jobline_testing.kit import JoblineServer
 from quranp_contracts.result_v1 import Result
@@ -30,23 +30,27 @@ MOST_KILLS = 10
 class Guest(threading.Thread):
     """Asks for captions until told to stop, and repeats each call until it is answered."""
 
-    def __init__(self, url: str, sounds: list[bytes], enough: threading.Event) -> None:
+    def __init__(self, url: str, sounds: dict[int, bytes], enough: threading.Event) -> None:
         # If the test fails, there is no backend left to answer, and nobody waits for this.
         super().__init__(daemon=True)
         self.http = httpx.Client(base_url=url, timeout=20)
         self.sounds = sounds
         self.enough = enough
-        self.requests: list[str] = []
+        self.requests: dict[str, int] = {}
+        """Each with the pitch of its recording."""
         self.gave_up: set[str] = set()
         """Those it cancelled, if they weren't over before."""
         self.repeated = 0
+        self.unheard: set[str] = set()
+        """Where it threw away the first answer, as if it had been lost on the way back."""
 
     def run(self) -> None:
         token = self.call("POST", "/v1/guests")["token"]
         self.http.headers["Authorization"] = f"Bearer {token}"
         while not self.enough.is_set():
-            request = self.ask(random.choice(self.sounds))  # noqa: S311
-            self.requests.append(request)
+            hertz = random.choice(list(self.sounds))  # noqa: S311
+            request = self.ask(self.sounds[hertz])
+            self.requests[request] = hertz
             if random.random() < 0.15:  # noqa: S311
                 self.gave_up.add(request)
                 self.call("POST", f"/v1/requests/{request}/cancel")
@@ -71,6 +75,9 @@ class Guest(threading.Thread):
                 self.repeated += 1
             else:
                 if answer.is_success:
+                    if method == "POST" and path not in self.unheard:
+                        self.unheard.add(path)
+                        continue
                     said: dict[str, Any] = answer.json()
                     return said
                 assert answer.is_server_error, answer.text
@@ -82,8 +89,8 @@ def break_things(together: Together, guests: list[Guest]) -> dict[str, int]:
     """Kill every program some times, the workers while they have a job; return how often.
 
     It goes by what happens and not by the clock, or on a quick machine all would be over before
-    much was asked for: each kill waits for new requests, the backend stays away until somebody has
-    noticed, and workers are killed until both have lost an attempt.
+    much was asked for: each kill waits for new requests, the backend and Jobline stay away until
+    somebody has noticed, and workers are killed until both have lost an attempt.
     """
     victims: dict[str, tuple[Program | JoblineServer, str]] = {
         "backend": (together.backend, "%"),
@@ -114,6 +121,8 @@ def break_things(together: Together, guests: list[Guest]) -> dict[str, int]:
                 "somebody notices",
                 lambda before=repeated: sum(guest.repeated for guest in guests) > before,  # type: ignore[misc]
             )
+        if name == "jobline":
+            wait_until_jobline_is_missed(together.backend.database_url)
         victim.start()
         if not order and max(kills.values()) < MOST_KILLS:
             # A job may have been done in the moment before its worker was killed.
@@ -147,7 +156,7 @@ def count(connection: psycopg.Connection, query: str, *values: str) -> int:
 
 def test_no_request_is_lost_and_no_sound_is_processed_twice(together: Together) -> None:
     enough = threading.Event()
-    sounds = [sound(2, 200 + 10 * n) for n in range(SOUNDS)]
+    sounds = {hertz: sound(2, hertz) for hertz in range(200, 200 + 10 * SOUNDS, 10)}
     guests = [Guest(together.backend.url, sounds, enough) for _ in range(GUESTS)]
     for guest in guests:
         guest.start()
@@ -184,6 +193,7 @@ def test_no_request_is_lost_and_no_sound_is_processed_twice(together: Together) 
     print(f"{asked} requests, {attempts} attempts, {repeated} calls repeated, killed: {kills}")
     # Otherwise too little went wrong for this test to prove anything.
     assert repeated > 0
+    assert all("/v1/requests" in guest.unheard for guest in guests)
     assert attempts["extract"] > 0
     assert attempts["process"] > 0
 
@@ -214,6 +224,10 @@ def check_jobs(ours: psycopg.Connection, theirs: psycopg.Connection) -> dict[str
     ).fetchall()
     by_key = {(kind, key): job for kind, key, job in done}
     assert len(by_key) == len(done), "the same work was done twice"
+    # A key that is wrongly another one for the same sound would hide that. It begins with the
+    # sound's hash, and all asked for the same options.
+    processed = [key.partition(" ")[0] for kind, key in by_key if kind == "process"]
+    assert len(set(processed)) == len(processed) <= SOUNDS, "a sound was processed twice"
     states = {s for (s,) in theirs.execute("SELECT DISTINCT state FROM job_history").fetchall()}
     assert states <= {"done", "cancelled"}
     assert theirs.execute(OVERLAPPING_ATTEMPTS).fetchall() == []
@@ -233,11 +247,12 @@ def check_jobs(ours: psycopg.Connection, theirs: psycopg.Connection) -> dict[str
 
 
 def check_results(guest: Guest) -> None:
-    """Every request that is done has its captions, whole."""
-    for request in guest.requests:
+    """Every request that is done has the captions of its own recording, whole."""
+    for request, hertz in guest.requests.items():
         if guest.call("GET", f"/v1/requests/{request}")["state"] == "done":
             result = Result.model_validate(guest.call("GET", f"/v1/requests/{request}/result"))
             assert len(result.translations["made_up"].text) == len(result.captions)
+            assert result.engine.build == heard(hertz)
 
 
 OVERLAPPING_ATTEMPTS = """

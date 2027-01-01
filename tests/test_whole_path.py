@@ -1,5 +1,6 @@
 """What the systems do together when nothing goes wrong."""
 
+import hashlib
 import json
 import os
 import secrets
@@ -10,12 +11,13 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import httpx
+import psycopg
 import pytest
 from callers import ask, over, upload
 from collector import Span
 from conftest import Together
 from programs import OPERATOR, OPERATOR_KEY, eventually
-from recordings import sound
+from recordings import heard, sound
 
 from quranp_contracts.result_v1 import Result
 
@@ -57,6 +59,7 @@ def test_from_a_recording_to_its_captions(together: Together, guest: httpx.Clien
     assert (seen["state"], seen["reused"]) == ("done", False), seen
     result = guest.get(f"/v1/requests/{request}/result").json()
     assert Result.model_validate(result).translations["made_up"].text == ["1", "2"]
+    assert result["engine"]["build"] == heard(220)
 
     way = [
         ("quranp-backend", "POST /v1/requests"),
@@ -104,6 +107,13 @@ def test_the_command_goes_the_whole_way(together: Together, tmp_path: Path) -> N
     assert done.returncode == 0, done.stderr
     result = Result.model_validate_json(saved.read_text())
     assert result.translations["made_up"].credit == "Made up by a test"
+    assert result.engine.build == heard(550)
+    file = next(word for word in done.stderr.split() if word.startswith("f_"))
+    with psycopg.connect(together.backend.database_url) as connection:
+        found = "SELECT file_hash FROM files.file WHERE id = %s"
+        arrived = connection.execute(found, [file]).fetchone()
+    # Each part of it, in its place: a wrong one may sound the same.
+    assert arrived == (hashlib.sha256(recording.read_bytes()).hexdigest(),)
 
     recording.write_bytes(b"not a recording at all" * 100)
     failed = run("process", str(recording), "--mode", "cpu")

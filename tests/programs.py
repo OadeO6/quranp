@@ -9,6 +9,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import httpx
+import psycopg
 
 REPOSITORY = Path(__file__).parents[1]
 SLOTS = 4
@@ -38,6 +39,18 @@ def eventually(what: str, check: Callable[[], bool], within: float = IN_THE_END)
             return
         time.sleep(0.05)
     raise AssertionError(f"not within {within} seconds: {what}")
+
+
+def wait_until_jobline_is_missed(backend_database: str) -> None:
+    """Wait until the relay couldn't deliver something. A Jobline that is back at once is never
+    missed, and whether anything is lost while it is away would stay unknown."""
+
+    def missed() -> bool:
+        with psycopg.connect(backend_database) as connection:
+            query = "SELECT count(*) FROM job_outbox WHERE last_error IS NOT NULL"
+            return connection.execute(query).fetchone() != (0,)
+
+    eventually("the relay misses Jobline", missed)
 
 
 class Program:
