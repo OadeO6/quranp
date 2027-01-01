@@ -1,6 +1,7 @@
 import sys
 B='backend/requests/src/quranp_backend/'; F=B+'requests/following.py'; S=B+'requests/service.py'; D=B+'requests/reading.py'; R=B+'requests/result.py'
 faults={
+ 'none':[],
  'let-go':[(F,'job.state is not JobState.DONE and row.id','job.state not in {JobState.DONE, JobState.FAILED} and row.id')],
  'since':[(F,'since = row.running_since or tx.now','since = tx.now')],
  'one-round':[(F,'        while rows := [row for row in await self._open_in(waiting) if row.id not in seen]:\n','        for rows in [await self._open_in(waiting)]:\n')],
@@ -15,6 +16,6 @@ faults={
  'nested':[(R,'_only(PartOfVerse, part)','part')],
  'twice-in-the-record':[(F,'if not news or any(','if True or any(')],
 }
-if sys.argv[1]=='list': print(' '.join(faults)); sys.exit()
+if sys.argv[1]=='list': print('none since twice-in-the-record'); sys.exit()
 for p,a,b in faults[sys.argv[1]]:
     t=open(p).read(); assert t.count(a)>=1,(p,a); open(p,'w').write(t.replace(a,b))

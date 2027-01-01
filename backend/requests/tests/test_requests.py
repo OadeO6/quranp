@@ -1150,6 +1150,7 @@ async def test_running_heard_twice_sets_nothing_back(
     assert before > 0.1
     await story.news("process", key, [request], "running", sequence=3, job=job)
     assert (await story.sees(guest, request))["progress"] >= before
+    story.said[job] = 3
     await story.processed(request)
     await story.settles()
     (lost,) = story.rows.execute("SELECT lost_s FROM requests.time_record").fetchall()
