@@ -2,54 +2,13 @@
 
 What was done on the branch `milestone-2-engine`, in the worktree `~/quranp-m2-engine`. The brief is the note on scope and checking of the same day, `2026-12-31-milestone-2-scope-cut.md` on `main`; the system track keeps [its own log](2026-12-28-milestone-2-log.md).
 
-## Handover (2027-01-01, 06:45 UTC)
+## Where it stands (2027-01-01, evening)
 
-**Where it stands.** The harness, the pilot of the moved core and part 3 (`process`) are done, reviewed and committed; the last code commit is `6ddf35e`, pushed, with all five CI workflows green on it. Nothing is uncommitted. No process of this work runs, here or on Modal, and no container is kept. My throwaway CI branch and worktree are gone.
-
-**The owner has said go for the full set** (told by the design session, 2027-01-01); its own message with the go follows. Nothing of the full set has run.
-
-**Spent:** 0.913 dollars for the whole gate, as billed, all tries included. The full set should cost about 6.40. Never pass 9 in all; 10 is the owner's limit (0101).
-
-### Next 1: the full set, on the moved core, once
-
-* **The code is frozen** in `~/quranp-gate/full-code` (`engine/src` of `6ddf35e`, the version all last checks judged). The old engine is `~/quranp-gate/old`. Don't change either while it runs.
-* **The lists** are in `~/quranp-gate/`: `1-census.txt` (729), `2-qab.txt` (31), `3-truth.txt` (533). They name links in `~/quranp-gate/full/`, each with a name of its own, to the recordings, which are read only.
-* **Before each run:** `modal profile current` must say `second`, and the billed total is read. The dollars given to a run are the smaller of the figure below and 9 minus what is billed.
-* **The runs,** one after the other, each in the background, from this worktree:
-
-```
-G=~/quranp-gate; export GATE_NEW=$G/full-code
-GATE_CONTAINERS=4 nice modal run checks/gate_on_modal.py --recordings $G/1-census.txt --out $G/runs/full-census --dollars 4.5 > $G/runs/full-census.log 2>&1
-GATE_CONTAINERS=2 nice modal run checks/gate_on_modal.py --recordings $G/2-qab.txt --out $G/runs/full-qab --dollars 1.2 > $G/runs/full-qab.log 2>&1
-GATE_CONTAINERS=4 nice modal run checks/gate_on_modal.py --recordings $G/3-truth.txt --out $G/runs/full-truth --dollars 3.5 > $G/runs/full-truth.log 2>&1
-```
-
-* **A run that stopped goes on** with the same command: recordings with an answer are passed over. That is no second full run. `GATE_THROUGH` and `GATE_DEVICE` stay unset.
-* **Billed so far:** the report leaves out the running day unless asked for it, so both are needed and added up, for the app `quranp-caption-gate`: `modal billing report --start 2026-12-31 --json` and `modal billing report --for today --json`.
-* **Afterwards:** `modal container list` and `modal app list` show nothing of ours running. The app `quran-engine-fork`, and everything called `projectq`, aren't ours.
-* **Every difference is read.** The log's end names them, with whether the old engine differs from itself; each recording's JSON in the out folder has both results, and `old_again`. Both engines refusing a recording alike counts as an error there and is read too. A recording that differs is run again alone. If the code is at fault: fix, and only the affected recordings again. A second full run needs the owner's yes.
-* **Then** the result goes into this log and to the design session, with the real cost and whatever was left out. The pilot through `process` is done already, on this version.
-
-### Next 2: the CPU agent (`processor/cpu-agent/`), which can begin while the full set runs
-
-**From the system track it still needs,** none of it committed on `milestone-2` at `14729b3`:
-
-* `contracts/python/quranp-contracts` with `contracts/jobs/process.input`, `process.result` and `processed.schema.json`;
-* `libraries/worker-kit` (`Storage`, `Scratch`, `WorkerSettings`, `run`);
-* in `config/jobline.yaml` the pools `cpu` and `gpu` and the kind `process`.
-
-They can be read in `~/quranp-m2`, which is never changed from here. When they are committed, `milestone-2` is merged into this branch. Jobline's worker library is here already.
-
-**Can be built before that:** the part that runs an engine in a process of its own. It loads once, takes one recording at a time, passes the marks on, asks for a stop, ends the process when it hasn't stopped within 30 s and starts a new one; it also starts one again that died, for example with `MEMORY_EXIT` (86) from `end_when_out_of_memory`.
-
-**What it must do besides:** a first mark, `fetching`, at once (30 s are allowed); then the engine's marks; then `storing`. The result is stored under `into`, the job's ID and the attempt before it is reported. It adds `made_by` (build from `bundle.build_id`, mode, processor), which `process` doesn't know. Failures: the recording's own fault isn't tried again, a lack of memory and our own trouble are. **A working audio that is gone from storage** needs a reason of its own, because a rerun would meet the same empty place. Its kill test, short and once, belongs to it ("Done when" 6). Then one fresh review, CI on a `ci/b-…` branch, commit, and stop to report.
-
-New decisions are numbered from 0123 on.
-
-### Open
-
-* **The owner's:** when there is too little memory for the third model, the core returns a weaker result with the warning `third_ear_skipped_low_memory`, which would be stored for good. Recommended: fail as out of memory and try again. Until it is decided it stays as it is.
-* **After the merge of both tracks:** 3 recordings through the whole system on this server's CPU, each against the old engine here.
+* **The caption gate has passed:** the full set ran once on the moved core, 1,293 recordings, nothing left out: 1,292 the same, and one whose word times also change from one hearing to the next in the old engine alone ([the result](#the-caption-gate)). The gate has cost 8.92 dollars in all. Nothing of it runs any more, and no container is kept.
+* **Too little memory for a model** ends in `OutOfMemoryError`, which is tried again, and never in a weaker result ([0123](../decisions.md#the-engine), the owner's rule).
+* **The CPU agent is done** ([part 4](#part-4-the-cpu-agent)).
+* **`milestone-2` is merged into this branch** up to `e0b982a`. What is left needs both tracks: 3 recordings through the whole system on this server's CPU, each against the old engine here ("Done when" 1).
+* **No process of this work runs,** here or on Modal. Outside the repository lies `~/quranp-gate` (code, lists, results and logs of the gate), which can go when milestone 2 is accepted.
 
 ## The caption gate
 
@@ -61,7 +20,20 @@ New decisions are numbered from 0123 on.
 
 **The pilot, step 1** (the moved core alone, 35 videos, 34.6 minutes of sound): **35 the same, 364 captions, no difference.** It cost 0.14 dollars.
 
-**The full set** waits for the design session's go: 26.0 hours in the census, which holds the 101 videos and most of the truth sets, and 29.4 hours in truth sets that the census lacks. Its lists are `~/quranp-gate/1-census.txt`, `2-qab.txt` and `3-truth.txt`, links with a name of their own for each recording.
+**The full set** ran once on 2027-01-01, with the owner's go: the moved core as of `6ddf35e` beside the old engine, on an A10G, both hearing each recording at the same time.
+
+| set | recordings | hours | the same | captions |
+|---|---|---|---|---|
+| census, with the 101 videos and most truth sets | 729 | 26.0 | 728 | 15,667 |
+| QAB cases | 31 | 6.8 | 31 | 4,930 |
+| the other truth sets | 533 | 23.6 | 533 | 14,057 |
+| **all** | **1,293** | **56.4** | **1,292** | **34,654** |
+
+* **The one that differs,** `dev/s_ghamadi_065__reverb_mid` (a recitation with artificial echo, 162 s), differs from itself. It was heard again in a run of its own. In all, the old engine gave two versions in four hearings and the new one two in two; one version is common to both. The captions, their words and the verses are always the same. What moves is the time of a few words inside two captions, by 100 ms at most, and the start of one caption by 10 ms. The new engine's second version moves words that the old one's four hearings didn't move, by as much as the old one moves others. It can't be told apart from the GPU's own variation, and nothing points to the move.
+* **No engine refused a recording,** and no part of an engine failed in silence. In 41 recordings neither finds a caption.
+* **Four recordings of 61 to 93 minutes** had to go into the image: Modal has a container fetch large arguments from the internet, which ours can't reach. Until that was found, one of them had cost 0.36 dollars for nothing.
+
+**What it all cost,** as billed by Modal: **8.92 dollars** for everything since the first try, of the 10 allowed. The full set took 7.88 of that, and 6.40 were expected: an hour of sound cost 0.13 dollars and in the QAB set 0.17, not 0.11 as in the pilot, and there was the recording that couldn't be fetched. The rest are the pilots, the runs on a CPU and the tests with the models.
 
 ## Part 3: `process`
 
@@ -90,3 +62,24 @@ New decisions are numbered from 0123 on.
 **Second review** (another one, of the fixes and of the gate's way through `process`): five, none of which changes a caption, all fixed with a test but the last. The gate didn't notice a part that failed while the engine was loaded; trouble with our own disk was called unusable audio; `KeyboardInterrupt` and its like still held the core's memory; readings ahead went on for a moment after a stop on a GPU; and a container could use, and cost, more than the gate's limit counts, so its processors and memory are now capped.
 
 **Cost of the whole gate with all of this part:** 0.913 dollars, as billed.
+
+**After the owner's rule on memory** ([0123](../decisions.md#the-engine)): all 49 tests with the models on Modal, 4 recordings through the gate, the same. One fresh review: three findings, fixed. Real errors of two libraries weren't recognised as a lack of memory, a test could pass for another reason, and most marks of a failure had no test.
+
+## Part 4: the CPU agent
+
+**Built:** `processor/cpu-agent/` ([processor](../processor.md#cpu-nodes), [0124](../decisions.md#the-processor)): the agent on Jobline's worker library and the worker kit, with the engines in processes of their own; its image, its key for storage, a place in the local setup (`dev/bundle.yml`), and a CI workflow. Jobline's worker library got a step before the first job, `prepare`.
+
+**With the real engine,** on a CPU at Modal like one of our nodes, before the agent was connected: two engines at once gave the same captions as in the gate; a stop took 1.3 s and kept the process; one that was killed in the middle failed its recording alone and was ready again after 63 s. The first start, which compiles a model, took 169 s.
+
+**The kill test** (`tests/test_killing_processing.py`): agents and engines are killed while real jobs run through the real Jobline and storage; only the engine pretends. It found what reading hadn't: an engine that was killed while it *loaded* made its agent give up, and with it the other engine's job. It now may fail three times in a row.
+
+**Reviewed by a fresh subagent:** six findings, none of which lost or spoiled a result, all fixed with a test.
+
+1. A hung engine was ended 25 s after the agent heard of the stop, but it can hear of it 10 s late, and Jobline waits for 30 in all. Now 15.
+2. With a wrong storage key an agent would have failed every waiting job within seconds. It now ends itself.
+3. It said hello only after loading, which can take longer than the two minutes after which waiting requests fail with `cpu_unavailable`.
+4. After a crash the next job could be given to the engine that was still loading, although the other one was ready.
+5. An engine that couldn't start went unnoticed if its job was stopped in the same moment, and the next job would have waited for 15 minutes.
+6. Some guarantees had no test that could fail, such as that two jobs never share an engine.
+
+**Not checked yet:** the agent as a whole with the real engine and real storage. That is the run on this server after the merge.

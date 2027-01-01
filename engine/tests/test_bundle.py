@@ -107,6 +107,22 @@ def test_the_committed_manifest_is_whole() -> None:
     } <= names  # fmt: skip
 
 
+def test_the_main_model_stays_the_copy_we_have_a_licence_for() -> None:
+    """Decision 0130, the owner's: its author put later copies under a licence that forbids selling.
+    So these two hashes change only after a licence check, and nothing may download the model."""
+    kept = {
+        "README.md": "ca32b5774f2a2b31e5abbe2fe7f9f4cf07c6947df80be4ce4f4cbff070d18158",
+        "model.safetensors": "bf65674a26eb4ef7042cedade96c3c8f8cbd04f3a7d1a68eadceec8ed0f99ecb",
+    }
+    ours = {file.path: file.sha256 for file in bundle.files(Use.PROCESS)}
+    assert {name: ours[f"models/w2v-quran-large/{name}"] for name in kept} == kept
+
+    its_name = "wav2vec2-large-xlsr-53-arabic-quran"  # at Hugging Face
+    code = list(Path(bundle.__file__).parents[1].rglob("*.py"))
+    assert len(code) > 50
+    assert [path for path in code if its_name in path.read_text()] == []
+
+
 @pytest.mark.bundle
 def test_the_bundle_here_is_the_one_the_manifest_names(bundle_folder: Path) -> None:
     bundle.check(bundle_folder, Use.PROCESS, contents=True)

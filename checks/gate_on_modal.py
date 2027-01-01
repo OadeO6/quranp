@@ -9,6 +9,7 @@ itself.
 
 GATE_THROUGH=process in the environment runs the new engine through `quran_engine.process`; LIST
 then names working audio, as `quran_engine.audio` makes it. GATE_DEVICE=cpu runs both on a CPU.
+Recordings over 60 MB can't be sent: GATE_LARGE names a folder that has them.
 
 LIST has a path on each line. FOLDER gets a file for each recording, and those that are there are
 passed over, so a run that was stopped goes on; a folder holds the results of one version only.
@@ -48,6 +49,8 @@ NEW = Path(os.environ.get("GATE_NEW", Path(__file__).parents[1] / "engine/src"))
 BUNDLE = Path(os.environ.get("GATE_BUNDLE", Path.home() / "quranp-bundle"))
 TOKENIZER = "models/fw-base-quran/tokenizer.json"
 """The volume has all the rest of the models."""
+LARGE = Path(os.environ["GATE_LARGE"]) if "GATE_LARGE" in os.environ else None
+"""A folder with recordings that are too large to be sent with a call: they go into the image."""
 ON_GPU = os.environ.get("GATE_DEVICE", "gpu") == "gpu"
 NEWCOMER = {"core": "new", "process": "process"}[os.environ.get("GATE_THROUGH", "core")]
 
@@ -58,6 +61,10 @@ AN_HOUR = 0.99 * ON_GPU + CORES * 0.0473 + MEMORY_GIB * 0.008
 
 _PATIENCE = 20 * 60 if ON_GPU else 150 * 60
 """Seconds for one answer; the longest of the sets has an hour and a half of sound."""
+
+_SENT = 60_000_000
+"""Bytes of a recording that is sent with its call. Modal has the container fetch a larger one from
+an address on the internet, which ours can't reach; 54 MB went well and 115 didn't."""
 
 _LEAST = 60
 """Seconds that a run must at least be allowed."""
@@ -82,7 +89,7 @@ def _image() -> modal.Image:
         )
         .env({"LD_LIBRARY_PATH": f"{nvidia}/cublas/lib:{nvidia}/cudnn/lib"})
     )  # fmt: skip
-    return (
+    image = (
         (on_gpu if ON_GPU else cpu_image())
         .env(
             {
@@ -106,6 +113,7 @@ def _image() -> modal.Image:
         .add_local_dir(BUNDLE, "/gate/data", ignore=["models/**"])
         .add_local_file(BUNDLE / TOKENIZER, f"/gate/data/{TOKENIZER}")
     )  # fmt: skip
+    return image.add_local_dir(LARGE, "/gate/large") if LARGE else image
 
 
 def _code() -> dict[str, str]:
@@ -225,6 +233,7 @@ class Gate:
         """Put one recording through both, one after the other."""
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder, name)
+            recording = recording or Path("/gate/large", name).read_bytes()
             path.write_bytes(recording)
             # At the same time, which costs less: much of the work is one thread on the CPU.
             with ThreadPoolExecutor() as both:
@@ -252,8 +261,12 @@ class _Sound:
         self._path = path
 
     def __reduce__(self) -> tuple[type[bytes], tuple[bytes]]:
-        """Arrive in the container as the plain bytes."""
-        return bytes, (self._path.read_bytes(),)
+        """Arrive in the container as the plain bytes, or as none if it is there already."""
+        return bytes, (b"" if _in_the_image(self._path) else self._path.read_bytes(),)
+
+
+def _in_the_image(path: Path) -> bool:
+    return LARGE is not None and (LARGE / path.name).exists()
 
 
 @app.local_entrypoint()
@@ -262,6 +275,9 @@ def main(recordings: str, out: str, dollars: float) -> None:
     listed = [Path(line) for line in Path(recordings).read_text().splitlines() if line]
     if len({path.name for path in listed}) != len(listed):
         sys.exit("two recordings have the same name, and would have the same result")
+    too_large = [p.name for p in listed if p.stat().st_size > _SENT and not _in_the_image(p)]
+    if too_large:
+        sys.exit(f"too large to be sent, put them into GATE_LARGE: {', '.join(too_large)}")
     folder = Path(out)
     folder.mkdir(parents=True, exist_ok=True)
     if _code() != CODE:
