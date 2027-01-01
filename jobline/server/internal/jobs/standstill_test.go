@@ -156,7 +156,7 @@ func TestOnlyAMoveCostsARowForEachHolder(t *testing.T) {
 				SELECT id, 'slow', timestamptz '2026-12-24 11:00Z', 'slow', '%[2]s', 'render', 1 FROM job
 				UNION ALL SELECT id, 'fast' || n, '2026-12-24 11:00Z', 'fast', '%[2]s', 'render', 1 FROM job, generate_series(1, %[1]d) AS n`, crowd, here))
 			read := &pagesRead{t: t, db: db}
-			for done := false; !done; {
+			for done, tries := false, 1; !done; tries++ {
 				var more bool
 				var err error
 				pages[here][crowd] = read.of(func(conn *pgxpool.Pool) error {
@@ -166,10 +166,10 @@ func TestOnlyAMoveCostsARowForEachHolder(t *testing.T) {
 				switch {
 				case err == nil && more:
 					done = true
-				case store.Unavailable(err): // a busy machine was too slow for a step; the next look tries again
+				case store.Unavailable(err) && tries < 20: // a busy machine was too slow for a step; the next look tries again
 					vacuum(t, db)
 				default:
-					t.Fatalf("one step told them all, or %v", err)
+					t.Fatalf("one step told them all (%t), or it failed %d times: %v", !more, tries, err)
 				}
 			}
 			t.Logf("%d hold it, it waits in %s: %d pages, %v", crowd, here, pages[here][crowd], read.where)
