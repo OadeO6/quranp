@@ -124,7 +124,7 @@ async def test_a_file_that_keeps_somebody_busy_for_ever_is_refused(
     python, tools, calls = tmp_path / "python", tmp_path / "tools", tmp_path / "calls"
     program = "import sys; from quranp_extract_worker import make as m; m._CPU_SECONDS = 2;"
     program += (
-        "m._limit(9)\nwhile True: pass" if who == "the process itself" else "m._main(*sys.argv[3:])"
+        "m._limit(9)\nwhile True: pass" if who == "the process itself" else "m._main(*sys.argv[-3:])"
     )
     python.write_text(f"#!/bin/sh\nexec {sys.executable} -c '{program}' \"$@\"\n")
     python.chmod(0o755)
