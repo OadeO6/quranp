@@ -3,6 +3,7 @@
  null_stats(lpw, n, m, seed)    -> mean/sd of LL-per-letter of m random Quran letter strings of length n in the SAME window
  z_rel(lpw, toks)               -> z = (LL/letter - mean_null)/sd_null
  delta_ll(lpw, base_toks, ext_toks) -> (LL(ext) - LL(base)) / (len(ext)-len(base))  : likelihood cost PER ADDED LETTER of extending a hypothesis (true neighbouring words ~ 0, absent words ~ -6)"""
+from quran_engine import marks
 import os,hashlib,numpy as np,numba
 from quran_engine.core import probe as PB
 _LS=PB.LETTER_STREAM
@@ -65,7 +66,7 @@ def ll_batch(lpw,seqs):
     """log-likelihood of each token sequence over ALL alignments in the window; 0.0 for a sequence that cannot be aligned (on the CPU the numba routine above: the values of torch's ctc_loss with zero_infinity to 2e-5, about 5 x faster)"""
     N=len(seqs)
     if N==0 or lpw.shape[0]==0: return np.zeros(N,np.float32)
-    d=device()
+    marks.alive(); d=device()
     if d!='cpu': return _ll_gpu(lpw,seqs,d)
     L=max(len(s) for s in seqs); tg=np.zeros((N,L),np.int64); tl=np.zeros(N,np.int64)
     for i,s in enumerate(seqs): tg[i,:len(s)]=s; tl[i]=len(s)

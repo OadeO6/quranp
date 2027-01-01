@@ -9,6 +9,7 @@ docs/SETUP).  Optional: without the files available() is False and the engine be
   logprobs(k,wav,n20)     (n20 x V engine vocabulary) log-probabilities on the engine's 20 ms grid (each 40 ms frame twice: CTC merges repeats), cached on disk by audio key k
   (the engine's tests combine the two ears as z = max(z_first, z_second - EAR2_PEN): analysis2._zx, spot_prior, repair.pass_G)"""
 from quran_engine.places import DATA,WORK
+from quran_engine import marks
 import os,json,sys
 import numpy as np
 DIR=DATA+'/models/fc-quran-ctc'; CACHE=WORK+'/ear2p'
@@ -73,8 +74,12 @@ def _raw(wav):
     par=min(_workers(),len(starts))
     if par>1 and not _S.get('gpu'):          # several windows at once, one thread each: the same posteriors (checked window by window), about 1.7 x faster on 2 physical cores
         from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(par) as ex: parts=list(ex.map(lambda a:one(a,sess),starts))
-    else: parts=[one(a,sess) for a in starts]
+        with ThreadPoolExecutor(par) as ex:
+            try:
+                for part in ex.map(lambda a:one(a,sess),starts): parts.append(part); marks.reached()
+            except BaseException: ex.shutdown(cancel_futures=True); raise          # (stopped at a mark: the windows nobody began are not read any more)
+    else:
+        for a in starts: parts.append(one(a,sess)); marks.reached()
     total=int(np.ceil(n/SR/FR2)); V=parts[0][1].shape[1]; full=np.full((total,V),-30.0,np.float32); full[:,V-1]=0.0
     for j,(t,lp) in enumerate(parts):
         f0=int(round(t/FR2)); f1=f0+len(lp); lo=f0 if j==0 else f0+int(TRIM_S/FR2); hi=f1 if j==len(parts)-1 else f1-int(TRIM_S/FR2); lo=max(lo,0); hi=min(hi,total)
@@ -103,7 +108,7 @@ def engine_spelling(text):
 def read_text(seg):
     """the second model's own transcript (greedy CTC, Uthmani spelling with the wasla alef written as alef) of ONE short audio stretch (<= 30 s, 16 kHz float32): it reads the short units that Whisper would otherwise be asked about (repair.unit_text)"""
     sess=_session(); f=_feats(np.asarray(seg,np.float32))[None].astype(np.float32)
-    raw=sess.run(None,{'features':f,'lengths':np.array([f.shape[2]],np.int64)})[0][0]; V=_vocab_list(); blank=len(V); out=[]; prev=-1
+    raw=sess.run(None,{'features':f,'lengths':np.array([f.shape[2]],np.int64)})[0][0]; marks.reached(); V=_vocab_list(); blank=len(V); out=[]; prev=-1
     for i in raw.argmax(1):
         if i!=prev and i!=blank: out.append(V[i])
         prev=i

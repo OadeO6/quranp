@@ -8,6 +8,7 @@ log-mel frames against the sound of a suspect stretch finds where (and whether) 
 Pure numpy + numba (numba is already a dependency of probe.py)."""
 import numpy as np
 from numba import njit
+from quran_engine import marks
 SR=16000; HOP=320; WIN=400; NMEL=40
 _FB={}
 def _fb():
@@ -29,7 +30,7 @@ def features(x):
         i1=min(n,i0+FEAT_BLOCK)
         fr=np.lib.stride_tricks.as_strided(x[i0*HOP:],shape=(i1-i0,WIN),strides=(x.strides[0]*HOP,x.strides[0])).copy()
         fr*=win; P=np.abs(np.fft.rfft(fr,axis=1))**2
-        M[i0:i1]=np.log(P@_fb().T+1e-8)
+        M[i0:i1]=np.log(P@_fb().T+1e-8); marks.alive()
     M-=np.median(M,axis=0,keepdims=True)
     return (M/(np.linalg.norm(M,axis=1,keepdims=True)+1e-6)).astype(np.float32)
 @njit(cache=True)
@@ -67,7 +68,7 @@ def match(F,t0,t1,r0,r1,top=4,min_sep=0.6,want_path=False):
     cost = mean cosine distance along the path (per template frame); z = (median - cost) / (1.4826 MAD) of the region's end-cost profile"""
     a0,a1=int(t0/0.02),int(t1/0.02); b0,b1=int(r0/0.02),int(r1/0.02); T=F[a0:a1]; R=F[b0:min(b1,len(F))]
     if len(T)<20 or len(R)<len(T)//2: return []
-    C=(1.0-T@R.T).astype(np.float32); D,P=_dp(C); prof=D[-1]/len(T)
+    marks.alive(); C=(1.0-T@R.T).astype(np.float32); D,P=_dp(C); prof=D[-1]/len(T)
     med=float(np.median(prof)); mad=float(np.median(np.abs(prof-med))*1.4826)+1e-6
     order=np.argsort(prof); out=[]
     for j in order:

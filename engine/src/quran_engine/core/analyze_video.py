@@ -1,4 +1,5 @@
 from quran_engine.places import DATA,WORK
+from quran_engine import marks
 import sys,os,json,pickle,numpy as np,soundfile as sf
 # THE SAME RESULT ON EVERY MACHINE (docs/ISSUES.md Round 22): int8 arithmetic differs between CPUs with and without VNNI (the 16 GB server has it, the build machine does not: Whisper texts and the second ear differed, a QAB
 # recording scored 0.888 on one and 0.922 on the other).  Whisper (CTranslate2, Intel MKL) is limited to the AVX-512 kernels without VNNI - what a machine without VNNI does anyway - and the second ear (ear2.py) uses ONNX
@@ -32,7 +33,9 @@ _WH=[None]
 def whisper_model():
     if _WH[0] is None:
         from faster_whisper import WhisperModel
-        _WH[0]=WhisperModel(f'{DATA}/models/fw-base-quran',device=os.environ.get('QURAN_WHISPER_DEVICE','cpu'),compute_type=os.environ.get('QURAN_WHISPER_COMPUTE','int8'),cpu_threads=__import__('quran_engine.core.threads',fromlist=['_']).default_threads())     # defaults = the shipped CPU int8 setting
+        class Marking(WhisperModel):          # a long stretch is read in windows of 30 s, inside one call: each makes a mark
+            def generate_with_fallback(self,*a,**k): r=super().generate_with_fallback(*a,**k); marks.reached(); return r
+        _WH[0]=Marking(f'{DATA}/models/fw-base-quran',device=os.environ.get('QURAN_WHISPER_DEVICE','cpu'),compute_type=os.environ.get('QURAN_WHISPER_COMPUTE','int8'),cpu_threads=__import__('quran_engine.core.threads',fromlist=['_']).default_threads())     # defaults = the shipped CPU int8 setting
     return _WH[0]
 def unexplained_regions(lp,spans,min_len=2.0,merge_gap=1.0):
     nb=(lp[:,0].astype(np.float32)<np.log(0.5)); cov=np.zeros(len(nb),bool)

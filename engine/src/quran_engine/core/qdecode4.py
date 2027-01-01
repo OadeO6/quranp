@@ -1,11 +1,12 @@
 """v2: qdecode3 + pause constraint. During frames flagged in PAUSE (real pauses from the voice-flow layer) the path may only
 be in the garbage state or in a word-final state (after the last letter / separator), so a word cannot span a pause."""
+from quran_engine import marks
 import sys,numpy as np
 from numba import njit
 from quran_engine.core import ctcdec as C
 SEP=C.WORD_SEP
-@njit(cache=True)
-def _decode(lp,TOK,NOADV,SEPNEXT,WST,T4,delta,enter_pen,exit_pen,beam,maxact,topk,sep_pen,sep_id,PAUSE,FINAL):
+@njit(cache=True,nogil=True)
+def _decode(lp,TOK,NOADV,SEPNEXT,WST,T4,delta,enter_pen,exit_pen,beam,maxact,topk,sep_pen,sep_id,PAUSE,FINAL,SEEN):
     T=lp.shape[0]; V=lp.shape[1]; P=TOK.shape[0]; nW=WST.shape[0]
     NEG=np.float32(-1e9)
     sbuf=np.full(2*P+4,NEG,np.float32); pbuf=np.zeros(2*P+4,np.int32); mark=np.full(2*P+4,-1,np.int32)
@@ -17,6 +18,8 @@ def _decode(lp,TOK,NOADV,SEPNEXT,WST,T4,delta,enter_pen,exit_pen,beam,maxact,top
     G=np.float32(0.0)
     la=np.zeros(nW,np.float32)
     for t in range(T):
+        SEEN[0]=t          # (marks.beside: how far it is, and whether to stop)
+        if SEEN[1]!=0: return np.zeros(0,np.int64)
         nt=0
         # greedy per-frame best
         gmax=lp[t,0]
@@ -123,4 +126,4 @@ def decode(sub,lp,pause=None,delta=0.35,enter_pen=5.0,exit_pen=0.5,beam=14.0,max
     PAUSE=np.zeros(len(lp),np.bool_) if pause is None else np.asarray(pause,np.bool_)
     FINAL=np.zeros(P+2,np.bool_); FINAL[:P]=(sub.TOK==SEP); FINAL[:P-1]|=(sub.TOK[1:]==SEP); FINAL[P-1]=True
     SEPNEXT=np.zeros(P+2,np.bool_); SEPNEXT[:P-1]=(sub.TOK[1:]==SEP); SEPNEXT[:P]&=~sub.NOADV
-    return _decode(lp,sub.TOK,sub.NOADV,SEPNEXT,sub.WST,sub.T4.astype(np.int32),np.float32(delta),np.float32(enter_pen),np.float32(exit_pen),np.float32(beam),maxact,topk,np.float32(sep_skip_pen),SEP,PAUSE,FINAL)
+    return marks.beside(lambda seen: _decode(lp,sub.TOK,sub.NOADV,SEPNEXT,sub.WST,sub.T4.astype(np.int32),np.float32(delta),np.float32(enter_pen),np.float32(exit_pen),np.float32(beam),maxact,topk,np.float32(sep_skip_pen),SEP,PAUSE,FINAL,seen))

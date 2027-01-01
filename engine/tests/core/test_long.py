@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory() as td:
     AV.FEAT_BLOCK,PR.PER_BLOCK=fb0,pb0
     for L in (640,1000,1601,3217): xs=voiced(L/SR,seed=L)[:L]; sf.write(w,xs,SR,subtype='FLOAT'); AV.FEAT_BLOCK=17; PR.PER_BLOCK=9; o=ref_feats(xs); nw=AV.audio_feats('t',w); AV.FEAT_BLOCK,PR.PER_BLOCK=fb0,pb0; check('audio_feats of a recording of only %d samples equals the whole-file formulas'%L,same(o,nw),worst(o,nw))
     xm=voiced(30.0,seed=5); DM.FEAT_BLOCK=700; f_new=DM.features(xm); DM.FEAT_BLOCK=6000; f_new2=DM.features(xm); f_old=ref_logmel(xm)
-    check('dtwmatch.features in blocks of 700 and 6000 frames equals the whole-file formula',np.array_equal(f_new,f_old) and np.array_equal(f_new2,f_old),float(np.abs(f_new-f_old).max()))
+    worst_mel=max(float(np.abs(f-f_old).max()) for f in (f_new,f_new2)); check('dtwmatch.features in blocks of 700 and 6000 frames equals the whole-file formula, to rounding (which depends on the processor)',worst_mel<1e-6,worst_mel)
     from quran_engine.core import hf_features as HF; xh=voiced(35.0,seed=11); sf.write(w,xh,SR,subtype='FLOAT'); eh=ref_hf_level(sf.read(w,dtype='float32')[0]); hb0=HF.HF_BLOCK
     for hb in (6000,333,7): HF.HF_BLOCK=hb; check('hf_features.hf_level in blocks of %d frames equals the spectrogram of the whole recording'%hb,np.array_equal(HF.hf_level('t',w),eh))
     HF.HF_BLOCK=hb0

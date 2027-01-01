@@ -8,6 +8,7 @@ Differences to v1 (analyze_video.analyze_core), each tied to a diagnosed root ca
 Output has the same structure as v1 ('spans' with words dict(g,id,start,end), 'feats', 'dur', 'rwords') plus 'vf', 'diag'.
 """
 from quran_engine.places import DATA,WORK
+from quran_engine import marks
 import sys,os,json,pickle,numpy as np,soundfile as sf
 from quran_engine.core import ctcdec as C,retrieve as R,align_spans as A,qpass as QP,qdecode2 as Q2,qdecode3 as Q3,qdecode4 as Q4
 from quran_engine.core import analyze_video as AV,voiceflow as VFM,twins as TW
@@ -114,7 +115,7 @@ def analyze2(k,lp=None,wav=None,extra=None,feats=None,second_pass=True,verbose=F
     from quran_engine.core import fuzzy as FZ
     fz=set(); dur_=len(lp)*0.02; t_=0.0
     while t_<dur_:
-        wl=[w['text'] for w in rw if t_<=w['f0']*0.02<t_+12.0]
+        marks.alive(); wl=[w['text'] for w in rw if t_<=w['f0']*0.02<t_+12.0]
         for v,c in FZ.nominate(wl,min_votes=8)[:3]: fz.add(v)
         t_+=6.0
     if only_verses is not None:                    # decode against the nominated verses (+ neighbours) only
@@ -129,7 +130,7 @@ def analyze2(k,lp=None,wav=None,extra=None,feats=None,second_pass=True,verbose=F
         if ROBUST_K>0: vs=robust_candidates(lp,vs,extra,K=ROBUST_K,sigma=ROBUST_SIGMA)
     spans=[]
     if vs:
-        sub=Q2.Sub(vs); st=Q4.decode(sub,lpq,pause=pause_mask(vf,len(lpq))); S=Q2.to_words_v2(sub,st,lpq); sp=clean2(S,vf); sp=QP.extend_edges(sp,lpq)
+        marks.alive(); sub=Q2.Sub(vs); st=Q4.decode(sub,lpq,pause=pause_mask(vf,len(lpq))); marks.reached(); S=Q2.to_words_v2(sub,st,lpq); marks.alive(); sp=clean2(S,vf); marks.alive(); sp=QP.extend_edges(sp,lpq)
         for ws in sp:
             words=[dict(g=g,id=WORDS[g],start=a,end=b) for g,a,b in ws]
             spans.append(dict(qw0=ws[0][0],qw1=ws[-1][0],frac=1.0,score=0.0,words=words,rt0=ws[0][1],rt1=ws[-1][2]))
@@ -592,17 +593,18 @@ def analyze_full(k,lp,wav,feats=None,second_pass=True,extra=None):
     """production entry: decode + repair, then (if sound remains unexplained) nominate verses with Whisper and decode once more.  The second decode REPLACES the first, so it carries the first one's context prior: without
     it a real noisy recording lost 6 of its 10 verses to a second decode nominated from Whisper's wrong readings (F1 0.455 -> 0.245)"""
     from quran_engine.core import repair as RP
-    feats=feats or AV.audio_feats(k,wav)
+    marks.within(0.0,0.05); feats=feats or AV.audio_feats(k,wav)
     _EAR3_DUR[k]=len(lp)*0.02; _EAR3_SKIPPED.discard(k)
-    cache={}; an0,pv=decode_pass(k,lp,wav,feats,extra); an0=enhance_fill(an0,k,lp,wav,feats,pv,cache); an=RP.repair(an0,k,wav=wav,finish=False)          # (the passes that complete what the sound holds run ONCE, on the final analysis: they must not change what decides the second pass)
+    marks.within(0.05,0.2); cache={}; an0,pv=decode_pass(k,lp,wav,feats,extra); marks.within(0.2,0.3); an0=enhance_fill(an0,k,lp,wav,feats,pv,cache); marks.within(0.3,0.6); an=RP.repair(an0,k,wav=wav,finish=False)          # (the passes that complete what the sound holds run ONCE, on the final analysis: they must not change what decides the second pass)
     if second_pass:
+        marks.within(0.6,0.8)
         first=[dict(words=[dict(start=sp['words'][0]['start'],end=sp['words'][-1]['end'])]) for sp in an['spans']]
         reg=AV.unexplained_regions(an['lpq'],first)
         if reg:
             ex=AV.whisper_verses(k,reg,wav)
             if ex and not set(ex)<=set(an['verses']):
                 an2,pv2=decode_pass(k,lp,wav,feats,ex,pv); an=RP.repair(enhance_fill(an2,k,lp,wav,feats,pv2,cache),k,wav=wav,finish=False)
-    an=RP.finish_repair(an,k,wav=wav)
+    marks.within(0.8,1.0); an=RP.finish_repair(an,k,wav=wav)
     an['spans']=rescue_spans(an)          # recall rescue for slow / held recitation
     if 'lpq' in an:
         from quran_engine.core import tail as TL; an['letters']=TL.heard_letters(an.get('lpraw',an['lpq']))          # what the first ear writes, for the word edges of the caption builder

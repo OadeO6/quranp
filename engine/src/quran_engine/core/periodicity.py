@@ -1,5 +1,6 @@
 """Frame-wise periodicity (voicing strength): max normalised autocorrelation in the pitch range (70-500 Hz), 10 ms hop, 40 ms window.  ~1 = steady pitched sound (sung/held vowel), ~0 = noise / silence / breath.
 usage: periodicity.py <id-prefix> <t0> <t1> [t0 t1 ...]   -> mean periodicity, median level (dB) per region"""
+from quran_engine import marks
 import sys,os,glob,tempfile,warnings; warnings.filterwarnings('ignore')
 import numpy as np,soundfile as sf
 PER_BLOCK=1000          # frames (10 s) per block: the memory of these functions is that of ONE block, not of the recording (a whole-file frame matrix needed 0.36 GB per minute of audio; docs/ISSUES.md Round 22); this size is also the fastest
@@ -18,7 +19,7 @@ def periodicity(x,sr=16000,hop=160,win=640,fmin=70,fmax=500):
         i1=min(n,i0+PER_BLOCK)
         fr=x[i0*hop:(i1-1)*hop+win].unfold(0,win,hop); fr=(fr-fr.mean(1,keepdim=True))*h
         ac=_ac(fr,N)[:,:win]; r0=ac[:,0]+1e-9
-        out[i0:i1]=torch.clamp((ac[:,lo:hi]/(r0[:,None]*wa[None,lo:hi])).amax(1),0,1.2).numpy()
+        out[i0:i1]=torch.clamp((ac[:,lo:hi]/(r0[:,None]*wa[None,lo:hi])).amax(1),0,1.2).numpy(); marks.alive()
     return out
 def _yin_block(F,sr,lo,hi,thr):
     """YIN (de Cheveigne & Kawahara 2002) of the frames F (n x frame_length): librosa.yin's definition (cumulative mean normalised difference, parabolic interpolation, first trough under the threshold else the global minimum)"""
@@ -43,5 +44,5 @@ def yin(x,sr=16000,hop=160,frame_length=1024,fmin=70,fmax=500,thr=0.1):
     y=torch.from_numpy(np.pad(np.asarray(x,np.float32),(h,h)))
     for i0 in range(0,n,PER_BLOCK):
         i1=min(n,i0+PER_BLOCK)
-        out[i0:i1]=_yin_block(y[i0*hop:(i1-1)*hop+frame_length].unfold(0,frame_length,hop),sr,lo,hi,thr)
+        out[i0:i1]=_yin_block(y[i0*hop:(i1-1)*hop+frame_length].unfold(0,frame_length,hop),sr,lo,hi,thr); marks.alive()
     return out

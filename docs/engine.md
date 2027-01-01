@@ -14,17 +14,18 @@ An installable Python package. It knows nothing about queues, servers, Modal, st
 * `translate` works without the speech models and their large libraries (F26), so *translations* installs a light version of the package.
 * **Waqf** changes where captions break (F16), so it belongs to `process`: a result with waqf and one without are two results. It is off by default. If it is used often, both could be made in one run, since choosing breaks takes about 0.4 s per minute of audio (F31).
 
-A sketch, not a fixed interface:
-
 ```python
-engine = Engine.load(models, config)                  # once per process
-result = engine.process(audio, options, on_progress, cancel)
-text   = translate(result, source="yusuf_ali")        # no models needed
+engine = Engine.load(bundle, work, settings)          # once per process; a minute or more
+done   = engine.process(audio, options, on_progress=tell, cancel=asked_to_stop)
+text   = Translator(bundle).translate(done.recitation.captions, "yusuf_ali")   # no models needed
 ```
 
-* Everything it needs is passed in; everything it makes is returned. A scratch folder is given with each job.
-* Failures come back as clear kinds: unusable audio, too long, out of memory, cancelled, internal error.
-* What `process` returns is in [contracts/result](contracts/result.md).
+* Everything it needs is passed in; everything it makes is returned. An engine gets **one work folder when it is loaded**, for itself alone, and empties it after every recording, also after one that failed or was stopped.
+* **An engine takes one recording at a time**, because the core keeps what it knows of a recording in its modules. Two at a time are two processes.
+* **Failures come back as clear kinds:** unusable audio, too long for the memory this engine may ever use, out of memory just now, cancelled, internal error. What the caller's own functions raise comes back unchanged.
+* **What a stopped recording leaves behind is dropped.** The core allows its third model a certain time for each recording and forgets it only when the recording is finished: without this, one that was stopped and started again could get other captions.
+* What `process` returns is in [contracts/result](contracts/result.md), but for `made_by`: the build, the mode and the processor are known to the worker, which adds them.
+* **An error holds nothing of the recording.** Python's errors keep every function they came through, with all it had in hand; `process` empties these before it raises, or what an error holds could leave the next recording too little room for the third model.
 
 ## The light parts, and the bundle
 
@@ -34,7 +35,7 @@ text   = translate(result, source="yusuf_ali")        # no models needed
 * **The samples also depend a little on the processor:** ffmpeg calculates with FMA where the processor has it, as every x86 server of the last ten years does, and slightly differently without it (173 of 320,250 samples in one AAC recording). The same sound extracted on both kinds gets two audio hashes and is processed twice; a wrong match is impossible. So the extract workers all run on x86 with AVX2 and FMA; an ARM machine would be a change of the extractor.
 * **`translate`** lists the sources with their status and credit line and makes the text of one for the captions of a result. One call at a time; a source is loaded when it is first used.
 
-**The bundle** is the folder with the models and texts, 113 files and 4.4 GB, of which `translate` needs 86. It isn't in the repository: `quran_engine/bundle/manifest.json` names every file with its size and checksum, and is. A program checks its folder against the manifest when it starts (a file too many counts too, because the core uses some texts whenever they are there), and `just check-engine-whole` reads every byte of it. For now the bundle lies on our development machine; where it is kept for servers comes with releases ([processor](processor.md#releasing-a-new-engine-build)).
+**The bundle** is the folder with the models and texts, 113 files and 4.4 GB, of which `translate` needs 86. It isn't in the repository: `quran_engine/bundle/manifest.json` names every file with its size and checksum, and is. A program checks its folder against the manifest when it starts (a file too many counts too, because the core uses some texts whenever they are there), and `just check-engine-whole` reads every byte of it. Our server is too loaded for that, so `checks/tests_on_modal.py` runs the same tests on Modal, in an image like one of our CPU nodes. For now the bundle lies on our development machine; where it is kept for servers comes with releases ([processor](processor.md#releasing-a-new-engine-build)).
 
 **One file in it was a hidden download:** the Whisper model came without its `tokenizer.json`, so the library fetched openai/whisper-tiny's from the internet, or from a cache that happened to be there. Our checks run the engine offline, so a missing file shows.
 
@@ -61,7 +62,7 @@ Measured on four recordings of 30–90 s on a CPU server (F32):
 | **repairing**, the two longest passes | 13–35 % | yes: stretches of sound, one by one |
 | everything else | 14–26 % | no, but each piece takes a few seconds at most |
 
-The engine makes a **mark** whenever it completes something countable: a window, a stretch of sound, a pass. One rule serves three needs:
+The core makes a **mark** whenever it completes something countable: a window, a stretch of sound, a pass (`quran_engine.marks`). One rule serves three needs:
 
 | need | how marks serve it |
 |---|---|
@@ -70,7 +71,10 @@ The engine makes a **mark** whenever it completes something countable: a window,
 | **stuck** | no mark for 2 min means it hangs ([queues](queues.md#lost-stuck-and-finished-but-not-reported)) |
 
 * **A mark at least every 15 s or so.** On a CPU one listening window takes 13–15 s, the longest single piece (F33); on a GPU, a quarter of a second.
-* **Progress never goes backwards.** When much sound stays unexplained, the engine decodes and repairs a second time (F36), which can't be known in advance: progress then slows instead of jumping back. For the same reason "repair pass 12 of 30" is never shown.
+* **Progress never goes backwards.** When much sound stays unexplained, the engine decodes and repairs a second time (F36), which can't be known in advance: progress then slows instead of jumping back. For the same reason "repair pass 12 of 30" is never shown. Each finished piece takes the progress a little closer to the end of the stretch the core is in, and only the next stretch goes beyond it.
+* **The decode goes over the whole recording in one compiled call**, which can't make marks itself and grows with the length: 18 s for 18 minutes of sound on a CPU. It runs beside the thread that makes the marks, writes down which moment it is at, and is told there to stop (`marks.beside`). If it doesn't get on, there are no marks, so a hang still shows.
+* **The caller hears a mark every two seconds at most.** The core makes far more; at each of them it only asks whether to stop.
+* **A stop goes through the core as something it can't catch.** The core catches every ordinary error, skips the pass that raised it and goes on, so a stop raised as one would give a result with other captions. The same holds for whatever the caller's function raises when it is told a mark.
 * **Each part has a share of the total**, learned from past jobs, different on CPU and GPU.
 * **Each machine times its own steps** and sends durations, never clock times: clocks of different machines differ. Waiting and starting are timed by the job system.
 
@@ -85,7 +89,7 @@ All models are used through a few narrow functions: read the audio with the main
 
 ## Settings
 
-Today's 133 environment variables become a handful ([the full sorted list](#the-complete-list)).
+Today's 133 environment variables become a handful ([the full sorted list](#the-complete-list)). `process` has them outside already: it takes the options and settings below, removes every other switch of the core from its environment, and sets the core's own from them. Inside the core the variables are still there; they go with its inner cleanup.
 
 | group | how many | what becomes of them |
 |---|---|---|
@@ -102,7 +106,7 @@ Today's 133 environment variables become a handful ([the full sorted list](#the-
 | option | values |
 |---|---|
 | `process`: `waqf` | off (default), on |
-| `process`: `trace` | off (default), on |
+| `process`: `trace` (comes with the core's inner cleanup) | off (default), on |
 | `translate`: `source` | one of the sources |
 | `translate`: `allow_unverified` | off (default); on is needed for sources marked "unavailable" |
 
@@ -112,10 +116,9 @@ Today's 133 environment variables become a handful ([the full sorted list](#the-
 |---|---|
 | `device` | `cpu` or `gpu`. It sets the number format of every model together, so untested mixtures can't happen |
 | `threads` | default: one per physical core, for every engine process, so a job running alone has the whole machine |
-| `models` | folder of the model bundle |
-| `third_model` | on (default); off to save memory |
+| `third_model` | on; off to save memory isn't offered yet, because it changes captions and nothing in the result would say so |
 | `memory_limit` | default: what the machine has |
-| `precompile` | on for a worker, off for a single run |
+| `precompile` | on (default) or off, for a single run. Only a CPU uses it, and it needs a C++ compiler |
 
 **Why the tuned numbers become fixed:** they were found together, by testing on hundreds of recordings. Changing one from outside gives an engine nobody has checked, and the build wouldn't show it. To try another value, change the code: that makes a new build, compared with the old one like any other.
 

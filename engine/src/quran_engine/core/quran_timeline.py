@@ -1,6 +1,7 @@
 """quran_timeline: the main acoustic model, loaded once, and its posteriors for a whole recording.
 (The old command line stood here too, hence the name.)"""
 from quran_engine.places import DATA,WORK
+from quran_engine import marks
 import sys,os,warnings
 os.environ.setdefault('MKL_ENABLE_INSTRUCTIONS','AVX512')          # the same int8 Whisper arithmetic on every CPU, set before any library loads (tools/analyze_video.py, docs/ISSUES.md Round 22)
 warnings.filterwarnings('ignore')
@@ -45,7 +46,7 @@ def ctc_logprobs(wav,threads=None):
             if _CTC[0] is _EAGER[0]: raise
             log(f'compiled acoustic model failed ({type(e).__name__}: {str(e)[:120]}); falling back to the plain model'); _CTC[0]=m=_EAGER[0]
             with torch.inference_mode(): lg=torch.log_softmax(m(torch.from_numpy(x)[None].to(_EAGER[0].device)).logits[0],-1).cpu().numpy()
-        parts.append((s/sr,lg))
+        parts.append((s/sr,lg)); marks.reached(len(parts),len(starts))
     fr=0.02; total=int(np.ceil(n/sr/fr)); full=np.zeros((total,parts[0][1].shape[1]),np.float32)
     for j,(t,lg) in enumerate(parts):
         f0=int(round(t/fr)); f1=f0+len(lg)

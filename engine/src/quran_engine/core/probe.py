@@ -9,6 +9,7 @@ that does not depend on the absolute scale of the posteriors.
   probe(lp, t0, t1, words) -> dict(z, score, mu, sd, times)   words = list of global word indices
 Diacritics (harakat) and the word separator are ignored: they are frequent and uninformative.
 """
+from quran_engine import marks
 import sys,unicodedata,numpy as np
 from numba import njit
 from quran_engine.core import ctcdec as C,qdecode as QD
@@ -74,7 +75,7 @@ _STREAM=np.ascontiguousarray(LETTER_STREAM,np.int32)
 _RNG=np.random.RandomState(12345); _NSTART=_RNG.randint(0,len(LETTER_STREAM)-100,size=4000)
 def null_stats(lpw,n,m=40):
     """mean/sd of the spotting score of m random Quran letter slices of length n in the same window"""
-    sc=_scores(np.ascontiguousarray(lpw,dtype=np.float32),_STREAM,_NSTART[:m],n)          # (Round 25: one compiled call; the walk-back of every random string in Python was most of the time of a talk with quotes)
+    marks.alive(); sc=_scores(np.ascontiguousarray(lpw,dtype=np.float32),_STREAM,_NSTART[:m],n)          # (Round 25: one compiled call; the walk-back of every random string in Python was most of the time of a talk with quotes)
     return float(sc.mean()),float(sc.std())
 def probe(lp,t0,t1,words,m=40,pad=0.0):
     f0=int(max(0,t0-pad)/0.02); f1=min(len(lp),int((t1+pad)/0.02)+1); lpw=lp[f0:f1]

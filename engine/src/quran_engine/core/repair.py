@@ -8,6 +8,7 @@ AND a z-score above the null distribution of random Quran letter sequences. Pass
 The result keeps the v1 structure: an['spans'] = list of dict(words=[dict(g,id,start,end)], ...); an['diag'] logs insertions.
 """
 from quran_engine.places import DATA,WORK
+from quran_engine import marks
 import sys,os,json,numpy as np,unicodedata
 from collections import Counter as collections_Counter
 from quran_engine.core import probe as PB,ctcdec as C,retrieve as R,voiceflow as VFM
@@ -1155,7 +1156,7 @@ def whisper_scores(k,wav,a,b,texts,ctx='',rev=False):
         from quran_engine.core import analyze_video as AV,wscore as WS
         seg,sr=AV.read_window(wav,a,b)
         if rev: seg=seg[::-1].copy()
-        _t=_t0.time(); sc=WS.score(seg,miss,None,ctx=ctx); WSTAT['calls']+=1; WSTAT['calls_x']=WSTAT.get('calls_x',0)+1; WSTAT['sec']+=_t0.time()-_t; WSTAT['audio']+=len(seg)/sr
+        _t=_t0.time(); sc=WS.score(seg,miss,None,ctx=ctx); marks.reached(); WSTAT['calls']+=1; WSTAT['calls_x']=WSTAT.get('calls_x',0)+1; WSTAT['sec']+=_t0.time()-_t; WSTAT['audio']+=len(seg)/sr
         for t,(lp_,n_) in zip(miss,sc): d[f"{pf}{a:.2f}-{b:.2f}|{ctx}|{t}"]=float(lp_)
         _os.makedirs(_os.path.dirname(fn),exist_ok=True); _j.dump(d,open(fn,'w'),ensure_ascii=False)
     return [d[kx] for kx in keys]
@@ -3115,6 +3116,7 @@ def finish_repair(an,k,passes=None,wav=None):
     if pre is None: return an
     P=dict(PASSES); P.update(passes or {}); TR=pre['TR']; lp=an['lpq'] if 'lpq' in an else np.load(f'{WORK}/ctc/{k}.npy').astype(np.float32)
     def T(name,w):
+        marks.reached()
         if TR is not None: TR.append((name,sorted((x['g'],round(x['start'],2),round(x['end'],2),x.get('src','q')) for x in w)))
     words=_last_passes(an,lp,pre['words'],pre['diag'],k,wav or an.get('wav'),P,T)
     return _tail(an,words,pre['diag'],TR,T,lp=lp,late=_late_fill(an,lp,k,wav,P,pre['diag']),src=(k,wav or an.get('wav')) if (wav or an.get('wav')) else None)
@@ -3131,6 +3133,7 @@ def repair(an,k,passes=None,wav=None,finish=True):
     from quran_engine.core import narrative as _NA          # the sound of a phrase can stand in several places of the text: the story of the recitation (go on from the word before, finish a verse, start it at its first word) decides which (tools/narrative.py).  It runs AFTER the passes that read the sound (below): a label the story changes at the decode stage changes what pass C expects (the opener of the verse it sees) and the passes that decide by the sound (D, B) never get to speak - (placed at the decode stage, it cost muqattaat_dev_02 its basmala and 3:1:1)
     TR=[] if os.environ.get('QURAN_TRACE') else None                      # opt-in: word list after every pass (stability analysis: where does a perturbed run first diverge?)
     def T(name,w):
+        marks.reached()
         if TR is not None: TR.append((name,sorted((x['g'],round(x['start'],2),round(x['end'],2),x.get('src','q')) for x in w)))
     T('decode',words)
     if P['D']: words=pass_D(an,lp,words,diag); T('D',words)

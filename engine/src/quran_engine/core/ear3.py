@@ -10,6 +10,7 @@ facebook/w2v-bert-2.0; the training data listed on its card should be checked be
   available()                        files present and transformers importable
   logprobs(k,wav,t0,t1)              (n x V) log-probabilities in the engine's vocabulary on its 20 ms grid for the audio stretch t0..t1 (seconds; cut to the audio), and the stretch's start in seconds: (lp,a0).  Cached on disk by audio key."""
 from quran_engine.places import DATA,WORK
+from quran_engine import marks
 import os,json,math
 import numpy as np
 DIR=DATA+'/models/w2vbert-quran'; CACHE=WORK+'/ear3'
@@ -41,6 +42,7 @@ def _model():
         torch.set_num_threads(TH.default_threads()); _faster_positions()
         _S['m']=Wav2Vec2BertForCTC.from_pretrained(DIR).eval(); _S['vocab']=json.load(open(DIR+'/vocab.json'))['phonemes']
         dev=_device()
+        marks.reached()          # (on a CPU it is loaded in the middle of a recording, which takes seconds)
         if dev!='cpu': _S['m']=_S['m'].to(dev)          # the GPU backend (QURAN_CTC_DEVICE=cuda, tools/modal_engine.py): plain fp32 like the main acoustic model; the default is the CPU
     return _S['m']
 def _device():
@@ -99,7 +101,7 @@ def _read(x):
         if f is None: parts.append((s/SR,None)); continue
         dev=_device()
         with torch.inference_mode(): lg=m(input_features=f[0].to(dev),attention_mask=f[1].to(dev)).logits
-        parts.append((s/SR,torch.log_softmax(lg[0].float(),-1).cpu().numpy()))
+        parts.append((s/SR,torch.log_softmax(lg[0].float(),-1).cpu().numpy())); marks.reached()
     total=int(math.ceil(n/SR/FR3)); V=next(p for _,p in parts if p is not None).shape[1]; full=np.full((total,V),np.nan,np.float32)
     for j,(t,lp) in enumerate(parts):
         if lp is None: continue

@@ -1,5 +1,6 @@
 """v2 production pipeline: audio/video -> JSON (CPU).  analyze_full -> voice-flow aware segmentation -> qjson2."""
 from quran_engine.places import DATA
+from quran_engine import marks
 import sys,os,time,tempfile,warnings; warnings.filterwarnings('ignore')
 from quran_engine.core import device; device.configure()          # QURAN_DEVICE=cpu|gpu, before any model or pass module reads its settings
 import numpy as np
@@ -18,11 +19,10 @@ def _alongside(kid,wav,inf):
             from quran_engine.core import ear2 as E2
             if E2.available(): E2.logprobs(kid,wav,int(math.ceil(inf.frames/inf.samplerate/0.02)))          # (cached on disk by audio key: the analysis finds it there)
         except Exception as e: log(f'second ear alongside the acoustic model failed ({type(e).__name__}: {str(e)[:100]})')
-    ts=[threading.Thread(target=f,daemon=True) for f in (feats,ear2)]
-    for t in ts: t.start()
+    over=threading.Event(); ts=[marks.helper(f,over) for f in (feats,ear2)]
     def ahead():          # the second model reads every sound unit on the idle CPU cores: the passes then find the readings ready (repair.unit_text takes them from repair._PREFETCH; the same texts as read on demand)
         try:
-            ts[0].join(); ts[1].join(); f=out.get('feats')          # after the second ear's own pass over the recording: that one is needed first
+            ts[0].join(); ts[1].join(); marks.alive(); f=out.get('feats')          # after the second ear's own pass over the recording: that one is needed first
             from quran_engine.core import ear2 as E2
             if f is None or not E2.available(): return
             from concurrent.futures import ThreadPoolExecutor
@@ -33,11 +33,12 @@ def _alongside(kid,wav,inf):
             RP._PREFETCH.clear(); RP._PREFETCH[kid]={f'fc:{u0:.2f}-{u1:.2f}':ex.submit(read,u0,u1) for u0,u1 in VFM.VoiceFlow(f['db'],f['f0']).units(0.25) if u1-u0<RP.FC_UNIT_S}
             ex.shutdown(wait=False)
         except Exception as e: log(f'reading the sound units ahead failed ({type(e).__name__}: {str(e)[:100]})')
-    t3=threading.Thread(target=ahead,daemon=True); t3.start(); ts.append(t3)
+    ts.append(marks.helper(ahead,over))
     def wait():
         for t in ts: t.join()
         return out.get('feats')
-    return wait
+    def end(): over.set(); wait()          # (the recording was stopped: nobody works on it any more when its files are deleted)
+    wait.end=end; return wait
 def run_wav(wav,name='audio',model_path=None,lam=1.0,bias=1.0,second_pass=True,lp=None,verbose=True,stages=None,translations=None,sentence_captions=False):
     from quran_engine.core import analysis2 as A2,boundary_data as BD,seg2,qjson2 as QJ
     from quran_engine.core import quran_timeline as QT
@@ -47,9 +48,16 @@ def run_wav(wav,name='audio',model_path=None,lam=1.0,bias=1.0,second_pass=True,l
     t0=time.time()
     kid=hashlib.sha1(sf.read(wav,dtype='float32')[0]).hexdigest()[:32]     # cache key = audio content (never the file name); the array is hashed in place (the bytes are those of .tobytes(), without a second copy of the recording)
     side=_alongside(kid,wav,inf) if lp is None else None
-    if lp is None: lp=QT.ctc_logprobs(wav)
-    feats=side() if side else None
+    marks.begins('listening')
+    try:
+        if lp is None: lp=QT.ctc_logprobs(wav)
+        feats=side() if side else None
+    except BaseException:
+        if side: side.end()
+        raise
+    marks.begins('repairing')
     t1=time.time(); an=A2.analyze_full(kid,lp,wav,feats=feats,second_pass=second_pass); t2=time.time()
+    marks.begins('placing_captions')
     seq=BD.seq_of(an); mp=model_path or DATA+'/break_model_v2.pkl'
     p=seg2.predict2(an,seq,mp) if len(seq) else np.zeros(0); ph=seg2.segment2(an,seq,p,lam=lam,bias=bias) if len(seq) else []
     J=QJ.build(kid,an,ph,video_name=name,translations=translations,sentences=sentence_captions); t3=time.time()

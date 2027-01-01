@@ -57,7 +57,8 @@ engine/
 ├─ src/quran_engine/
 │   ├─ audio.py              read a file, make the working audio and its audio hash (ffmpeg only)
 │   ├─ translate.py          the sources, and the text of one for a result (no speech models)
-│   ├─ process/              (later) the run as the rest of the system sees it: marks, stop, error kinds
+│   ├─ process.py            the run as the rest of the system sees it: marks, stop, error kinds
+│   ├─ marks.py              where the core says how far it is (0120)
 │   ├─ result.py             what was found in a recording, in the words of contracts/
 │   ├─ bundle/               the model and data bundle: manifest.json names every file with its size and checksum (the files live outside git)
 │   ├─ places.py             where the bundle and the work folder are
@@ -207,7 +208,7 @@ config/
 ├─ processor.yaml        places per node, Modal accounts' limits, idle wait
 └─ local/  server/       what differs per environment (never secrets)
 
-checks/                  caption replay, scoring and blind reading, moved from the engine; recording sets stay outside git, found through one settings file
+checks/                  the caption gate, on Modal (0101), and the engine's tests with the models there; later scoring and blind reading, moved from the engine. Recording sets stay outside git
 
 tests/                   across systems: the whole path through the real programs with the pretend worker; outages and kill tests across programs; later the real-run checks after a deployment. The upload checks stand beside the storage adapter and also run against the R2 bucket `quranp-dev`, by hand and rarely (`just check-real-storage`). Unit tests stay beside each package, and Jobline keeps its own tests inside jobline/
 

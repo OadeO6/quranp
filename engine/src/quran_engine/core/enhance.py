@@ -6,6 +6,7 @@ recording it hears too few letters for the constrained decoder to find the verse
   denoise_gate(x)   non-stationary spectral gate (the algorithm of the noisereduce package, MIT): a time-frequency bin below `thresh` times its own time-smoothed level (time constant 2 s) is attenuated by a sigmoid mask,
                     smoothed over 500 Hz x 50 ms; processed in chunks of GATE_CHUNK_S seconds like the WPE (memory).
   enhance(x)        gate(wpe(x)), peak-normalised to 0.9."""
+from quran_engine import marks
 import numpy as np
 from scipy.signal import stft,istft,filtfilt,fftconvolve
 SR=16000; CHUNK_S=60.0
@@ -27,7 +28,7 @@ def dereverb_wpe(x,taps=10,delay=3,iters=3,nperseg=512,noverlap=384):
             R=R+1e-8*np.eye(taps,dtype=np.complex64)[None]*np.maximum(np.real(np.einsum('fkk->f',R)),1e-12)[:,None,None]
             G=np.linalg.solve(R,P[...,None])[...,0]                                                   # (F,taps)
             X=Y-np.einsum('fk,fkt->ft',np.conj(G),Yt)
-        _,y=istft(X,SR,nperseg=nperseg,noverlap=noverlap); y=y[:len(seg)]; out[a:a+len(y)]=y
+        _,y=istft(X,SR,nperseg=nperseg,noverlap=noverlap); y=y[:len(seg)]; out[a:a+len(y)]=y; marks.reached()
     return out
 def _smooth_filter(n_f,n_t):
     f=np.outer(np.concatenate([np.linspace(0,1,n_f+2)[1:-1],[1],np.linspace(1,0,n_f+2)[1:-1]]),np.concatenate([np.linspace(0,1,n_t+2)[1:-1],[1],np.linspace(1,0,n_t+2)[1:-1]]))
@@ -49,7 +50,7 @@ def denoise_gate(x,**kw):
     if n<=step+ov: return _gate(x,**kw)
     out=np.zeros(n,np.float32)
     for a in range(0,n,step):
-        b=min(n,a+step); lo=max(0,a-ov); hi=min(n,b+ov); y=_gate(x[lo:hi],**kw); out[a:b]=y[a-lo:b-lo]
+        b=min(n,a+step); lo=max(0,a-ov); hi=min(n,b+ov); y=_gate(x[lo:hi],**kw); out[a:b]=y[a-lo:b-lo]; marks.reached()
     return out
 def enhance(x):
     y=denoise_gate(dereverb_wpe(x)); return (y/(np.abs(y).max()+1e-9)*0.9).astype(np.float32)

@@ -116,7 +116,7 @@ try:
         torch.manual_seed(0); emb=torch.nn.Embedding(64+8+1,64); mod=types.SimpleNamespace(left_max_position_embeddings=64,right_max_position_embeddings=8,distance_embedding=emb,scaling=64**-0.5)
         q=torch.randn(1,4,150,64)
         with torch.inference_mode(): a=lib(mod,q,q)[1]; b=E3._distinct_positions(mod,q,q)[1]
-        check('the third model\'s position term equals the library\'s',a.shape==b.shape and float((a-b).abs().max())<1e-6,float((a-b).abs().max()))
+        check('the third model\'s position term equals the library\'s, to rounding (which depends on the processor)',a.shape==b.shape and float((a-b).abs().max())<1e-5,float((a-b).abs().max()))
 except (ImportError,AttributeError) as e: print('SKIP the library has no such function:',e)
 # the third model is asked only for sound the first ear barely hears
 from quran_engine.core import analysis2 as A2,ctcdec as CD
