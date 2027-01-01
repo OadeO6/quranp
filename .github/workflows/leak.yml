@@ -1,0 +1,18 @@
+name: leak
+on:
+  push: { branches: ['ci/a-leak'] }
+permissions: { contents: read }
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix: { round: [1, 2, 3, 4, 5, 6] }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/prepare
+        with: { images: 'true' }
+      - run: tools/fetch.sh ffmpeg
+      - run: uv run --locked pytest -q --numprocesses 4 backend/requests -p leakwatch
+        env: { PYTHONPATH: tools/leak, PYTHONTRACEMALLOC: '40' }
