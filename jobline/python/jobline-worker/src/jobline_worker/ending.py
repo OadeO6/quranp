@@ -91,9 +91,8 @@ def ending_of(job: Job, work: asyncio.Task[Result], *, asked_to_stop: bool) -> E
             error = unfit
     details = _details(error)
     _LOG.error("the handler of %s failed on job %s:\n%s", job.kind, job.id, details)
-    if asked_to_stop:
-        return STOPPED  # it stumbled while it was cleaning up, which is no fault of the job
-    return failed("handler_error", details)
+    # Asked to stop, it stumbled while it was cleaning up, which is no fault of the job.
+    return STOPPED if asked_to_stop else failed("handler_error", details)
 
 
 def _done(result: Result) -> Ending:
