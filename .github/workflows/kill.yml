@@ -1,0 +1,19 @@
+name: kill
+on:
+  push: { branches: ['ci/a-kill'] }
+permissions: { contents: read }
+jobs:
+  kill:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: { round: [1, 2, 3, 4, 5, 6] }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/prepare
+        with: { go-modules: jobline/server, images: 'true' }
+      - run: tools/fetch.sh ffmpeg
+      - run: |
+          go -C jobline/server build -o "$RUNNER_TEMP/jobline" ./cmd/jobline
+          JOBLINE_PROGRAM="$RUNNER_TEMP/jobline" uv run --locked --all-packages pytest -q -s tests/test_killing_requests.py tests/test_modes.py 2>&1 | grep -E 'requests, |^(FAILED|ERROR|E  )|passed|failed'
