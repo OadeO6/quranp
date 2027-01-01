@@ -13,6 +13,7 @@ members = [
     "jobline-worker",
     "quran-engine",
     "quranp-backend",
+    "quranp-cli",
     "quranp-contracts",
     "quranp-extract-worker",
     "quranp-worker-kit",
@@ -1751,6 +1752,17 @@ requires-dist = [
     { name = "structlog", specifier = ">=26,<27" },
     { name = "uvicorn", specifier = ">=0.58,<1" },
 ]
+
+[[package]]
+name = "quranp-cli"
+version = "0.1.0"
+source = { editable = "cli" }
+dependencies = [
+    { name = "httpx" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "httpx", specifier = ">=0.28,<1" }]
 
 [[package]]
 name = "quranp-contracts"

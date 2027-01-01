@@ -13,6 +13,7 @@ on:
       - config/**
       - tests/**
       - contracts/**
+      - cli/**
       - dev/seaweedfs/**
       - justfile
       - pyproject.toml
@@ -42,4 +43,4 @@ jobs:
           go-modules: jobline/server
           images: 'true'
       - run: tools/fetch.sh ffmpeg
-      - run: uv run --locked just check-together
+      - run: uv run --locked just check-cli check-together
