@@ -1,0 +1,21 @@
+diff --git a/backend/requests/src/quranp_backend/requests/following.py b/backend/requests/src/quranp_backend/requests/following.py
+index f8511e6..176f08f 100644
+--- a/backend/requests/src/quranp_backend/requests/following.py
++++ b/backend/requests/src/quranp_backend/requests/following.py
+@@ -334,6 +334,8 @@ class Following:
+             found = await read_checked(self._storage, processing.place)
+             timings = found.timings
+             made = await make_texts(self._translations, found, missing)
++        async with self._uow() as tx:
++            await store.note(tx, row.id, "done", result=row.processing, reused=row.reused)
+         async with self._uow() as tx:
+             await self._translations.save(tx, row.processing, made)
+             if processing.timings is None:
+@@ -349,7 +351,6 @@ class Following:
+             )
+             if finished is None:
+                 return False
+-            await store.note(tx, row.id, "done", result=row.processing, reused=row.reused)
+             await self._record_times(tx, finished, processing, timings)
+         return True
+ 

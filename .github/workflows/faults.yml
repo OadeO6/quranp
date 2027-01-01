@@ -1,0 +1,36 @@
+# Each job breaks one promise, and one file of tests should notice.
+name: faults
+on:
+  push:
+    branches: [ci/a-together-faults]
+permissions:
+  contents: read
+jobs:
+  try:
+    name: ${{ matrix.broken }} ${{ matrix.tests }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {broken: command-sends-the-wrong-bytes, tests: tests/test_whole_path.py}
+          - {broken: another-recordings-sound, tests: tests/test_whole_path.py}
+          - {broken: another-recordings-sound, tests: tests/test_killing_requests.py}
+          - {broken: another-recordings-sound, tests: backend/requests/tests/test_requests.py}
+          - {broken: repeats-are-not-recognised, tests: tests/test_killing.py}
+          - {broken: repeats-are-not-recognised, tests: tests/test_killing_requests.py}
+          - {broken: one-job-for-each-guest, tests: tests/test_killing_requests.py}
+          - {broken: the-end-is-noted-in-a-transaction-of-its-own, tests: backend/requests/tests/test_requests.py}
+          - {broken: the-relay-forgets-what-did-not-arrive, tests: tests/test_killing.py}
+          - {broken: the-relay-forgets-what-did-not-arrive, tests: tests/test_killing_requests.py}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/prepare
+        with:
+          go-modules: jobline/server
+          images: 'true'
+      - run: tools/fetch.sh ffmpeg
+      - run: git apply --verbose 'broken/${{ matrix.broken }}.patch'
+      - run: cd jobline/server && go build -o "$RUNNER_TEMP/jobline" ./cmd/jobline
+      - run: JOBLINE_PROGRAM="$RUNNER_TEMP/jobline" uv run --locked --all-packages pytest -q -rA --tb=short ${{ matrix.tests }}

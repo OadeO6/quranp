@@ -1,0 +1,21 @@
+diff --git a/backend/requests/src/quranp_backend/platform/repeats.py b/backend/requests/src/quranp_backend/platform/repeats.py
+index abaf057..24357f6 100644
+--- a/backend/requests/src/quranp_backend/platform/repeats.py
++++ b/backend/requests/src/quranp_backend/platform/repeats.py
+@@ -101,7 +101,7 @@ class Repeats:
+                     KeptAnswerRow.kept_until > tx.now,
+                 )
+             )
+-        if row is None:
++        if row is None or row.status:
+             return None
+         if (row.call, row.body_hash) != (call.call, call.body_hash):
+             raise KeyReusedError("this Idempotency-Key was used for another call or another body")
+@@ -123,7 +123,6 @@ class Repeats:
+             .on_conflict_do_update(
+                 index_elements=[KeptAnswerRow.caller, KeptAnswerRow.key_hash],
+                 set_=row,
+-                where=KeptAnswerRow.kept_until <= tx.now,
+             )
+             .returning(KeptAnswerRow.status)
+         )
