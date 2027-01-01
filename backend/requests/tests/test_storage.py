@@ -21,10 +21,16 @@ from support import NOWHERE, REPOSITORY
 from testcontainers.core.container import DockerContainer
 from testcontainers.core.wait_strategies import HttpWaitStrategy
 
+from quranp_backend.api.files import UploadedPart
 from quranp_backend.platform.errors import UnavailableError
 from quranp_backend.platform.ids import new_id
 from quranp_backend.platform.settings import StorageSettings
-from quranp_backend.platform.storage import S3Storage, SignedUpload
+from quranp_backend.platform.storage import (
+    PartsRefusedError,
+    PartTag,
+    S3Storage,
+    SignedUpload,
+)
 
 pytestmark = pytest.mark.real_storage
 
@@ -133,6 +139,62 @@ async def test_a_link_takes_nothing_but_what_was_announced(place: Place) -> None
     assert await place.storage.look_up(place.name) is None
 
 
+PART = 5 * 1024 * 1024
+"""The smallest a part may be, unless it is the last."""
+
+
+async def test_a_small_object_is_read_whole(place: Place) -> None:
+    link = place.sign(size=len(BODY), content_type="video/mp4")
+    assert await place.storage.read(place.name) is None
+    assert put(link) == 200
+    assert await place.storage.read(place.name) == BODY
+
+
+async def test_an_upload_in_parts_goes_on_after_a_part_that_failed(place: Place) -> None:
+    storage, name = place.storage, place.name
+    upload = await storage.begin_parts(name, content_type="video/mp4")
+    bodies = [b"a" * PART, b"b" * PART, b"the end"]
+    links = [
+        storage.sign_part(name, upload, number, size=len(body), works_for=DAY)
+        for number, body in enumerate(bodies, 1)
+    ]
+
+    def send(number: int, body: bytes) -> httpx.Response:
+        link = links[number - 1]
+        headers = link.headers | {"Content-Length": str(len(body))}
+        return httpx.put(link.url, content=body, headers=headers, timeout=60)
+
+    tags = {number: send(number, bodies[number - 1]).headers["ETag"] for number in (3, 1)}
+    # The second part breaks off, and a link takes no other size than its own.
+    assert send(2, b"b" * 100).status_code == 403
+    with pytest.raises(PartsRefusedError):
+        named = [PartTag(1, tags[1]), PartTag(2, tags[1]), PartTag(3, tags[3])]
+        await storage.finish_parts(name, upload, named)
+    assert await storage.look_up(name) is None
+
+    tags[2] = send(2, bodies[1]).headers["ETag"]
+    # As the tags come through our API, whatever the store makes them look like.
+    told = [UploadedPart(number=number, etag=tags[number]) for number in (1, 2, 3)]
+    parts = [PartTag(part.number, part.etag) for part in told]
+    await storage.finish_parts(name, upload, parts)
+    stored = await storage.look_up(name)
+    assert stored is not None
+    assert (stored.size, stored.content_type) == (2 * PART + 7, "video/mp4")
+    await storage.finish_parts(name, upload, parts)  # again, which changes nothing
+    assert await storage.look_up(name) == stored
+    # The links are dead now, unlike that of a single upload.
+    assert send(2, bodies[1]).status_code in {403, 404}
+
+
+async def test_an_upload_in_parts_can_be_dropped(place: Place) -> None:
+    storage, name = place.storage, place.name
+    upload = await storage.begin_parts(name, content_type="video/mp4")
+    await storage.drop_parts(name, upload)
+    await storage.drop_parts(name, upload)
+    link = storage.sign_part(name, upload, 1, size=len(BODY), works_for=DAY)
+    assert put(link) in {403, 404}
+
+
 async def test_the_bucket_is_there(place: Place, store: StorageSettings) -> None:
     await place.storage.ping()
     wrong = S3Storage(store.model_copy(update={"secret_key": SecretStr("wrong")}))
@@ -146,3 +208,7 @@ async def test_a_store_that_is_away_is_said_to_be_away(store: StorageSettings) -
         await away.ping()
     with pytest.raises(UnavailableError):
         await away.look_up("x")
+    with pytest.raises(UnavailableError):
+        await away.begin_parts("x", content_type="video/mp4")
+    with pytest.raises(UnavailableError):
+        await away.finish_parts("x", "u", [PartTag(1, "t")])

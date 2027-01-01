@@ -155,36 +155,47 @@ func (d *Dispatcher) Round(ctx context.Context, source Source) {
 		return
 	}
 	for _, pool := range d.pools() {
-		asking := d.asking(func(a *ask) bool {
-			return a.checked && a.Free > 0 && slices.Contains(a.Session.Pools, pool)
-		})
-		if len(asking) == 0 {
-			continue
-		}
-		start := time.Now()
-		handout, err := source.HandOut(ctx, pool, asking)
-		if err != nil {
-			d.complain(ctx, "couldn't hand out jobs, trying again", err)
-			// It may have been saved all the same. The next round looks for what these
-			// sessions have, before they are given anything else.
-			for _, a := range d.asks {
-				if slices.ContainsFunc(asking, func(s jobs.Slots) bool { return s.Session.ID == a.Session.ID }) {
-					a.checked = false
-				}
-			}
-			continue
-		}
-		if len(handout) > 0 {
-			d.served[pool] = d.rounds
-		}
-		d.took(pool, time.Since(start))
-		for _, a := range d.asks {
-			given := handout[a.Session.ID]
-			a.given = append(a.given, given...)
-			a.Free -= len(given)
+		// A hand-out gives only so many at once. Whoever has got some by then hears of them
+		// before the next begins.
+		for d.handOut(ctx, source, pool) == jobs.HandOutAtOnce {
+			d.answer()
 		}
 	}
 	d.answer()
+}
+
+// handOut gives jobs of a pool to everyone who asks for them, and says how many.
+func (d *Dispatcher) handOut(ctx context.Context, source Source, pool string) (count int) {
+	asking := d.asking(func(a *ask) bool {
+		return a.checked && a.Free > 0 && slices.Contains(a.Session.Pools, pool)
+	})
+	if len(asking) == 0 {
+		return 0
+	}
+	start := time.Now()
+	handout, err := source.HandOut(ctx, pool, asking)
+	if err != nil {
+		d.complain(ctx, "couldn't hand out jobs, trying again", err)
+		// It may have been saved all the same. The next round looks for what these
+		// sessions have, before they are given anything else.
+		for _, a := range d.asks {
+			if slices.ContainsFunc(asking, func(s jobs.Slots) bool { return s.Session.ID == a.Session.ID }) {
+				a.checked = false
+			}
+		}
+		return 0
+	}
+	if len(handout) > 0 {
+		d.served[pool] = d.rounds
+	}
+	d.took(pool, time.Since(start))
+	for _, a := range d.asks {
+		given := handout[a.Session.ID]
+		a.given = append(a.given, given...)
+		a.Free -= len(given)
+		count += len(given)
+	}
+	return count
 }
 
 // giveMissed first gives new asks what an earlier answer didn't bring them, so

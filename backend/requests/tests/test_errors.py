@@ -6,9 +6,10 @@ import logging
 import httpx
 import pytest
 from starlette.types import Message
-from support import Caller, refused
+from support import Caller, client_of, refused
 
 from quranp_backend.app import make_public_app
+from quranp_backend.platform.settings import Settings
 from quranp_backend.platform.telemetry import configure_logs
 from quranp_backend.wiring import Backend
 
@@ -39,6 +40,17 @@ async def test_messages_have_a_largest_size(stranger: Caller) -> None:
         headers = {"Idempotency-Key": "k" * 22}
         answer = await stranger.http.post("/v1/guests", content=body, headers=headers)  # type: ignore[arg-type]  # an async iterator is fine
         assert refused(answer, 413, "too_large")
+
+
+async def test_the_docs_page_is_only_there_when_asked_for(
+    backend: Backend, stranger: Caller, settings: Settings
+) -> None:
+    assert not settings.environment.docs_page  # nobody asked for it here
+    assert refused(await stranger.get("/docs"), 404, "not_found")
+    async with client_of(make_public_app(backend, docs_page=True)) as http:
+        page = await http.get("/docs")
+        assert page.status_code == 200
+        assert "/v1/openapi.json" in page.text
 
 
 async def test_a_slash_too_many_is_just_unknown(stranger: Caller) -> None:

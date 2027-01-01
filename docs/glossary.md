@@ -39,7 +39,7 @@ One word for each idea. Where other words are common, the row says which to avoi
 | **job** | one piece of background work kept by the job system. *Avoid:* task |
 | **processing job** | the special kind of job: processing one piece of audio on CPU or GPU, shared by every request for that audio |
 | **background job** | any ordinary job that is not processing: extracting audio, e-mail, push notifications. *Avoid:* standard job, task |
-| **kind** | what a job does, such as `process`, `extract` or `email`. Each kind has its own queue and rules |
+| **kind** | what a job does, such as `process`, `extract` or `email`. Each kind has its own rules, and one queue or several |
 | **key** | what makes two jobs the same: the same key is always the same job |
 | **attempt** | one try of a job on one place |
 | **failed job** | the job system's side of a failure: a job that gave up, kept with its reason |

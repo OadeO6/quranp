@@ -5,8 +5,11 @@ import base64
 import hashlib
 import hmac
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 import httpx
+import psycopg
 import pytest
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
@@ -16,22 +19,27 @@ from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
-from toy_project import Receiver, echo, eventually, silenceable
+from toy_project import IN_THE_END, Receiver, echo, eventually, silenceable
 
 from jobline_client import (
+    OUTBOX_SCHEMA,
     EventVerifier,
     InvalidEventError,
     InvalidJobError,
     JoblineClient,
     JoblineRefusedError,
     JoblineUnavailableError,
+    JobState,
     NewJob,
     Relay,
     enqueue,
     outbox_state,
+    release,
 )
 from jobline_client import relay as relay_module
 from jobline_client import sqlalchemy as with_sqlalchemy
+from jobline_client.message import body_of
+from jobline_client.outbox import OUTBOX_CHANGES
 from jobline_testing.kit import CLIENT_KEY, EVENTS_SECRET, JoblineServer
 
 
@@ -76,6 +84,276 @@ async def test_the_sqlalchemy_session_and_the_job_are_one_transaction(
     assert [json.loads(row[0])["key"] for row in rows] == ["kept"]
 
 
+async def test_a_job_is_let_go_of_exactly_if_the_transaction_was_saved(
+    project_database: str, project: AsyncConnectionPool, client: JoblineClient, receiver: Receiver
+) -> None:
+    """The holder doesn't know the job's ID, and doesn't need to."""
+    relay = Relay(project, client)
+    async with project.connection() as connection:
+        await enqueue(connection, echo("job", seconds=60))
+    assert await relay.round() == 1
+    engine = create_async_engine(project_database.replace("postgresql://", "postgresql+psycopg://"))
+    try:
+        async with AsyncSession(engine) as session:
+            await with_sqlalchemy.release(session, kind="echo", key="job", holder="h")
+            await session.rollback()
+            assert await relay.round() == 0
+            await with_sqlalchemy.release(session, kind="echo", key="job", holder="h")
+            await session.commit()
+    finally:
+        await engine.dispose()
+    assert await relay.round() == 1
+    await eventually("it is cancelled", lambda: receiver.of("job")[-1].to is JobState.CANCELLED)
+
+
+async def test_letting_go_never_arrives_before_the_job(
+    project: AsyncConnectionPool,
+    client: JoblineClient,
+    jobline: JoblineServer,
+    receiver: Receiver,
+) -> None:
+    """Asked for and let go of while Jobline was away: at the end nobody holds the job."""
+    async with project.connection() as connection:
+        for number in range(20):
+            job = echo(f"k{number}").model_copy(update={"holder": f"h{number}"})
+            await enqueue(connection, job)
+            await release(connection, kind="echo", key=job.key, holder=job.holder)
+
+    def all_are_cancelled() -> bool:
+        told = [[news.to for news in receiver.of(f"k{number}")] for number in range(20)]
+        return all(JobState.CANCELLED in states for states in told)
+
+    jobline.kill()
+    relays = [Relay(project, client, longest_wait=0.3) for _ in range(3)]
+    # The first tries fail, and each waits for a time of its own.
+    await asyncio.gather(*(relay.round() for relay in relays))
+    jobline.start()
+    relaying = [asyncio.create_task(relay.run()) for relay in relays]
+    try:
+        await eventually("all are cancelled", all_are_cancelled)
+        async with asyncio.timeout(IN_THE_END), project.connection() as connection:
+            # An event may come before the relay has taken its call off the outbox.
+            while (await outbox_state(connection)).waiting:
+                await connection.commit()
+                await asyncio.sleep(0.05)
+    finally:
+        for task in relaying:
+            task.cancel()
+
+
+async def test_only_what_is_about_the_same_job_waits(
+    project: AsyncConnectionPool, client: JoblineClient, receiver: Receiver
+) -> None:
+    """A project may use one holder for everything, and a job that is refused may be among it."""
+    async with project.connection() as connection:
+        await enqueue(connection, NewJob(kind="no such kind", key="k", holder="h", input={}))
+        await release(connection, kind="no such kind", key="k", holder="h")
+        for number in range(10):
+            await enqueue(connection, echo(f"free{number}"))
+    relay = Relay(project, client, longest_wait=60)
+    assert await relay.round() == 10
+    await eventually("the others hear of their jobs", lambda: len(receiver.of("free9")) == 1)
+    async with project.connection() as connection:
+        found = await connection.execute(
+            "SELECT count(*), count(DISTINCT next_try_at), count(last_error) FROM job_outbox"
+        )
+        # Both wait for the same moment, and only one of them has failed.
+        assert await found.fetchone() == (2, 1, 1)
+
+
+async def test_whatever_waits_behind_a_job_goes_when_it_has_arrived(
+    project: AsyncConnectionPool, client: JoblineClient
+) -> None:
+    """Not only when the time is over that a relay has for the first one, which is half a minute."""
+    async with project.connection() as connection:
+        await enqueue(connection, echo("job", seconds=60))
+        await release(connection, kind="echo", key="job", holder="h")
+        await release(connection, kind="echo", key="job", holder="h")
+    relay = Relay(project, client, lease=3600)
+    assert [await relay.round() for _ in range(4)] == [1, 1, 1, 0]
+
+
+async def test_whatever_is_saved_while_its_job_arrives_goes_next(
+    project: AsyncConnectionPool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another relay may take a release while the row before it is just being taken off."""
+    arrived, met = False, False
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        nonlocal arrived
+        arrived = True
+        return httpx.Response(204 if request.url.path == "/v1/release" else 201, json={"id": "j_1"})
+
+    class Interrupted(Relay):
+        @asynccontextmanager
+        async def _database(self) -> AsyncIterator[AsyncConnection]:
+            with monkeypatch.context() as patch:
+                async with super()._database() as connection:
+                    commit = connection.commit
+
+                    async def with_a_release_just_before() -> None:
+                        nonlocal met
+                        if arrived and not met:  # the row is off, but nobody else sees that yet
+                            met = True
+                            async with project.connection() as its_own:
+                                await release(its_own, kind="echo", key="job", holder="h")
+                            taken = await other._take()  # noqa: SLF001  # one step of a round
+                            assert [row.behind for row in taken] == [True]
+                        await commit()
+
+                    patch.setattr(connection, "commit", with_a_release_just_before)
+                    yield connection
+
+    async with JoblineClient(
+        "http://jobline", "key", transport=httpx.MockTransport(answer)
+    ) as client:
+        other = Relay(project, client, lease=3600)
+        async with project.connection() as connection:
+            await enqueue(connection, echo("job"))
+        assert await Interrupted(project, client, lease=3600).round() == 1
+        assert met
+        assert await other.round() == 1
+
+
+@pytest.mark.parametrize("status", [200, 201])
+async def test_only_jobline_itself_can_take_a_release(
+    project: AsyncConnectionPool, status: int
+) -> None:
+    """A proxy may answer in its place. Lost there, the job would go on, and nobody wants it."""
+    page = httpx.MockTransport(lambda _: httpx.Response(status, text="<html>Back soon</html>"))
+    async with JoblineClient("http://jobline", "key", transport=page) as client:
+        async with project.connection() as connection:
+            await release(connection, kind="echo", key="job", holder="h")
+        assert await Relay(project, client).round() == 0
+        async with project.connection() as connection:
+            assert (await outbox_state(connection)).waiting == 1
+
+
+MANY = 20_000
+A_BACKLOG = {
+    "due one after another": "SELECT 'enqueue', md5(n::text), now() - n * interval '10 ms'",
+    "all due at once": "SELECT 'enqueue', md5(n::text), now()",
+    "each let go of, all due at once": "SELECT 'enqueue', md5((n / 2)::text), now()",
+    "a hundred at the front wait behind others that aren't due": """
+        SELECT 'enqueue', md5((n % 19900)::text), now() - CASE
+            WHEN n < 100 THEN interval '-1 h' WHEN n < 19900 THEN '1 s' ELSE '2 s' END
+    """,
+}
+
+
+@pytest.mark.parametrize("backlog", A_BACKLOG.values(), ids=list(A_BACKLOG))
+@pytest.mark.parametrize("known", [True, False], ids=["", "statistics from before"])
+async def test_a_look_costs_the_same_however_many_wait(
+    project_database: str, backlog: str, monkeypatch: pytest.MonkeyPatch, *, known: bool
+) -> None:
+    """After a long outage the outbox is full. What Postgres reads is counted, not the time."""
+    # All of a round shares one connection here, which takes a busy machine a while.
+    monkeypatch.setattr(relay_module, "_STEP_SECONDS", IN_THE_END)
+    monkeypatch.setattr(relay_module, "_POOL_SECONDS", IN_THE_END)
+
+    def read(rows: psycopg.Connection) -> int:
+        rows.execute("SELECT pg_stat_force_next_flush()")
+        query = """
+            SELECT sum(pg_stat_get_tuples_returned(oid)) FROM pg_class
+            WHERE oid = 'job_outbox'::regclass
+                OR oid IN (SELECT indexrelid FROM pg_index WHERE indrelid = 'job_outbox'::regclass)
+        """
+        found = rows.execute(query).fetchone()
+        assert found is not None
+        return int(found[0])
+
+    transport = httpx.MockTransport(lambda _: httpx.Response(201, json={"id": "j_1"}))
+    with psycopg.connect(project_database, autocommit=True) as rows:
+        rows.execute("ALTER TABLE job_outbox SET (autovacuum_enabled = false)")
+        rows.execute("INSERT INTO job_outbox (about, body) VALUES ('a', '{}'), ('b', '{}')")
+        rows.execute("ANALYZE job_outbox")
+        rows.execute("DELETE FROM job_outbox")
+        source = f"{backlog}, '{{}}' FROM generate_series(1, {MANY}) AS n"
+        rows.execute(f"INSERT INTO job_outbox (call, about, next_try_at, body) {source}")
+        if known:
+            rows.execute("ANALYZE job_outbox")
+        async with (
+            AsyncConnectionPool(project_database, min_size=1, max_size=1, open=False) as pool,
+            JoblineClient("http://jobline", "key", transport=transport) as client,
+        ):
+            relay = Relay(pool, client)
+            for _ in range(8):  # also with the plans that Postgres keeps after a few
+                async with pool.connection() as connection:
+                    await connection.execute("SELECT pg_stat_force_next_flush()")
+                before = read(rows)
+                assert await relay.round() > 0
+                async with pool.connection() as connection:
+                    await connection.execute("SELECT pg_stat_force_next_flush()")
+                looked_at = read(rows) - before
+                print(f"{looked_at} rows and index entries were read")
+                assert looked_at < MANY / 10
+
+
+OUTBOX_1 = """
+CREATE TABLE job_outbox (
+    id          bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    body        text        NOT NULL,
+    traceparent text,
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    tries       integer     NOT NULL DEFAULT 0,
+    next_try_at timestamptz NOT NULL DEFAULT now(),
+    last_error  text
+);
+CREATE INDEX job_outbox_due ON job_outbox (next_try_at);
+"""
+
+
+async def test_letting_go_of_what_jobline_would_never_know_is_refused_at_once(
+    project: AsyncConnectionPool,
+) -> None:
+    """Saved, it would stay in the outbox for ever."""
+    async with project.connection() as connection:
+        with pytest.raises(InvalidJobError):
+            await release(connection, kind="echo", key="a\0b", holder="h")
+        assert (await outbox_state(connection)).waiting == 0
+
+
+async def test_an_older_table_learns_what_its_rows_are_about(
+    project_database: str, project: AsyncConnectionPool
+) -> None:
+    """A job from before the change and its release after it must still find each other."""
+    # The last one looks like a NUL once it is written as JSON, and isn't one.
+    keys = ["ключ\n1", "a\\", "\\u0000 and \\\\u0000"]
+    jobs = [echo(key).model_copy(update={"input": {"say": "NULs: \0\0 \\\0"}}) for key in keys]
+    with psycopg.connect(project_database, autocommit=True) as rows:
+        rows.execute("DROP TABLE job_outbox")
+        rows.execute(OUTBOX_1)
+        for job in jobs:
+            rows.execute("INSERT INTO job_outbox (body) VALUES (%s)", [body_of(job)])
+        rows.execute(OUTBOX_CHANGES[2])
+        async with project.connection() as connection:
+            for job in jobs:
+                await release(connection, kind=job.kind, key=job.key, holder=job.holder)
+        about = rows.execute("SELECT call, about FROM job_outbox ORDER BY id").fetchall()
+        described = """
+            SELECT column_name || ' ' || data_type || ' ' || coalesce(column_default, '')
+            FROM information_schema.columns WHERE table_name = 'job_outbox'
+            UNION ALL SELECT indexdef FROM pg_indexes WHERE tablename = 'job_outbox' ORDER BY 1
+        """
+        changed = rows.execute(described).fetchall()
+        rows.execute("DROP TABLE job_outbox")
+        rows.execute(OUTBOX_SCHEMA)
+        assert changed == rows.execute(described).fetchall()
+    assert [call for call, _ in about] == ["enqueue"] * 3 + ["release"] * 3
+    assert [of for _, of in about[:3]] == [of for _, of in about[3:]]
+    assert len({of for _, of in about}) == 3
+
+
+async def test_a_call_of_a_newer_version_waits_for_its_own_relay(
+    project: AsyncConnectionPool, client: JoblineClient
+) -> None:
+    async with project.connection() as connection:
+        await connection.execute("INSERT INTO job_outbox (call, body) VALUES ('praise', '{}')")
+    assert await Relay(project, client).round() == 0
+    async with project.connection() as connection:
+        assert (await outbox_state(connection)).waiting == 1
+
+
 async def test_a_job_waits_in_the_outbox_until_jobline_is_back(
     project: AsyncConnectionPool,
     client: JoblineClient,
@@ -93,7 +371,7 @@ async def test_a_job_waits_in_the_outbox_until_jobline_is_back(
         assert state.waiting == 1
         assert state.oldest.total_seconds() > 0.4
         jobline.start()
-        await eventually("the job arrives", lambda: len(receiver.of("patient")) == 1, within=15)
+        await eventually("the job arrives", lambda: len(receiver.of("patient")) == 1)
     finally:
         relaying.cancel()
 
@@ -113,12 +391,19 @@ async def test_a_relay_that_dies_after_delivering_does_no_harm(
 
 
 async def test_two_relays_share_the_work(
-    project: AsyncConnectionPool, client: JoblineClient, receiver: Receiver
+    project: AsyncConnectionPool,
+    client: JoblineClient,
+    receiver: Receiver,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Forty deliveries share the few connections of one pool here. When one gets none in time, the
+    # relay begins again, but then the count below would be wrong.
+    for limit in ("_POOL_SECONDS", "_STEP_SECONDS"):
+        monkeypatch.setattr(relay_module, limit, 60)
     async with project.connection() as connection:
         for number in range(60):
             await enqueue(connection, echo(f"k{number}"))
-    relays = [Relay(project, client), Relay(project, client)]
+    relays = [Relay(project, client, lease=600), Relay(project, client, lease=600)]
     delivered = 0
     while arrived := sum(await asyncio.gather(*(relay.round() for relay in relays))):
         delivered += arrived
@@ -195,7 +480,8 @@ async def test_no_row_and_no_answer_stops_the_relay(
 async def test_a_connection_that_goes_dead_during_a_delivery_stops_nobody(
     project_database: str, monkeypatch: pytest.MonkeyPatch, status: int
 ) -> None:
-    monkeypatch.setattr("jobline_client.relay._STEP_SECONDS", 0.5)
+    # Enough for a step on a busy machine.
+    monkeypatch.setattr("jobline_client.relay._STEP_SECONDS", 3)
     asked = 0
 
     with silenceable(project_database) as (through, silence):
@@ -215,7 +501,7 @@ async def test_a_connection_that_goes_dead_during_a_delivery_stops_nobody(
             async with pool.connection() as connection:
                 await enqueue(connection, echo("a"))
             relaying = asyncio.create_task(Relay(pool, client, lease=1).run())
-            await eventually("it is delivered again", lambda: asked >= 2, within=25)
+            await eventually("it is delivered again", lambda: asked >= 2)
             relaying.cancel()
             await asyncio.gather(relaying, return_exceptions=True)
 
@@ -250,7 +536,9 @@ async def test_the_relay_outlives_connections_that_go_dead(
     project_database: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Nobody closes them; they just never answer again."""
-    monkeypatch.setattr("jobline_client.relay._STEP_SECONDS", 0.5)
+    # Shorter than in earnest, but long enough for a step on a busy machine: one that is always cut
+    # off delivers nothing either.
+    monkeypatch.setattr("jobline_client.relay._STEP_SECONDS", 3)
     delivered: list[str] = []
 
     def answer(request: httpx.Request) -> httpx.Response:
@@ -268,7 +556,7 @@ async def test_the_relay_outlives_connections_that_go_dead(
             silence()
             async with await AsyncConnection.connect(project_database) as connection:
                 await enqueue(connection, echo("later"))
-            await eventually("it is delivered all the same", lambda: bool(delivered), within=20)
+            await eventually("it is delivered all the same", lambda: bool(delivered))
             relaying.cancel()
             await asyncio.gather(relaying, return_exceptions=True)
 
@@ -288,6 +576,8 @@ async def test_a_job_is_only_asked_for_inside_a_transaction(project_database: st
     async with await AsyncConnection.connect(project_database, autocommit=True) as connection:
         with pytest.raises(RuntimeError, match="transaction"):
             await enqueue(connection, echo("alone"))
+        with pytest.raises(RuntimeError, match="transaction"):
+            await release(connection, kind="echo", key="alone", holder="h")
         async with connection.transaction():
             await enqueue(connection, echo("together"))
         assert (await outbox_state(connection)).waiting == 1

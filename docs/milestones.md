@@ -63,7 +63,7 @@ Agreed with the owner on 2026-12-24. It replaces two larger drafts ([where to st
 
 ## Milestone 2: real captions, end to end, on CPU
 
-Agreed with the owner on 2026-12-28, after milestone 1 was reviewed and found done. Handed to a new building session with [this brief](notes/2026-12-28-milestone-2-handover.md). Resumed in a fresh session on 2026-12-29 ([resume](notes/2026-12-29-milestone-2-resume.md)). Progress: [the log](notes/2026-12-28-milestone-2-log.md), and [the engine track's](notes/2026-12-31-milestone-2-engine-log.md).
+Agreed with the owner on 2026-12-28, after milestone 1 was reviewed and found done. Handed to a new building session with [this brief](notes/2026-12-28-milestone-2-handover.md). **Since 2026-12-31 it is built in two tracks, with a lean way of checking it and the engine's correctness on Modal's GPU: [the note](notes/2026-12-31-milestone-2-scope-cut.md). The scope below is unchanged.** Resumed in a fresh session on 2026-12-29 ([resume](notes/2026-12-29-milestone-2-resume.md)). Progress: [the log](notes/2026-12-28-milestone-2-log.md), and [the engine track's](notes/2026-12-31-milestone-2-engine-log.md).
 
 **The goal:** a real recording, uploaded through our API, asked for on CPU, comes back as real captions with a translation, **identical to today's engine**, through the whole system and with every guarantee of milestone 1 still holding. This is the first milestone that does the product's actual work.
 
@@ -96,14 +96,14 @@ Agreed with the owner on 2026-12-28, after milestone 1 was reviewed and found do
 
 ### Done when
 
-1. A real recording gives captions **identical** to today's engine. Two things show it together ([0101](decisions.md#the-engine)):
+1. A real recording gives captions **identical** to today's engine. Two things show it together ([0101](decisions.md#the-engine), [0108](decisions.md#scope-and-way-of-working)):
    * the pilot set of 35 real videos through the engine's `process` on Modal, old and new in the same container;
-   * 10 to 15 recordings through `quranp process` on CPU on our server, the whole system, each compared with today's engine run on CPU on the same machine. At least three are raw videos and three are separate audio files, each with a translation, and every result validates against format 1.
-2. The engine passes the caption gate ([0101](decisions.md#the-engine)): the pilot set through the moved core alone, then through `process`; and once, through `process`, the full replay sets (the 101 videos, the census and the truth sets).
+   * three recordings through `quranp process` on CPU on our server, the whole system, each compared with today's engine run on CPU on the same machine: a raw video, a separate audio file and one more, each with a translation, and every result validates against format 1.
+2. The engine passes the caption gate ([0101](decisions.md#the-engine)): the pilot set through the moved core alone, then through `process`; and once, through the moved core, the full replay sets (the 101 videos, the census and the truth sets). `process` wraps the core and changes nothing it computes.
 3. The same audio from two guests is processed once; a second request joins the running job; a GPU request joining a waiting CPU job moves it; adding a source after the result needs no new processing.
 4. A file that isn't audio fails with `not_audio`, one over 60 minutes with `too_long`, a GPU request with no GPU worker with `gpu_unavailable` after the grace period; each can be rerun; content swapped after its confirmation is refused.
 5. Progress moves at least every ~15 s on CPU, and a cancel stops the work within one mark.
 6. The kill tests now also kill the CPU agent and its engine processes in the middle of a job, and the extract worker: nothing accepted is lost, nothing is done twice, one result counts.
 7. A multipart upload resumes after a failed part.
 8. One request is one trace across the backend, the extract job, the processing job and the translation.
-9. Every part was reviewed by an independent reviewer and its findings fixed; the docs and the code agree, with a decision line for every justified change.
+9. Every part passed its whole suites on GitHub's CI and was reviewed once by a fresh, isolated reviewer, and its findings are fixed, each with a test of its own ("Finishing a part" in `AGENTS.md`); the docs and the code agree, with a decision line for every justified change.

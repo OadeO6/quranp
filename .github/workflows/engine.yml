@@ -3,8 +3,8 @@
 name: engine
 
 on:
-  workflow_dispatch:
   push:
+    # Also the branches on which work goes on, and those that only exist to be tested.
     branches: [main, 'milestone-*', 'ci/**']
     paths: &paths
       - engine/**
@@ -17,6 +17,7 @@ on:
       - .github/workflows/engine.yml
   pull_request:
     paths: *paths
+  workflow_dispatch:
 
 permissions:
   contents: read

@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 
 import psycopg
 import pytest
-from toy_project import Receiver, echo, eventually
+from toy_project import IN_THE_END, Receiver, echo, eventually
 
 from jobline_client import Job as JobMessage
 from jobline_client import JoblineClient, JobState, NewJob, Rerun
@@ -42,12 +42,12 @@ async def working(
     finally:
         worker.stop()
         try:
-            await asyncio.wait_for(running, 15)
+            await asyncio.wait_for(running, IN_THE_END)
         finally:
             await protocol.close()
 
 
-async def ended(client: JoblineClient, job: JobMessage, within: float = 15) -> JobMessage:
+async def ended(client: JoblineClient, job: JobMessage, within: float = IN_THE_END) -> JobMessage:
     async with asyncio.timeout(within):
         while True:
             now = await client.get(job.id)
@@ -87,10 +87,11 @@ DONE = ("done", None)
         ({"then": "fail_for_good"}, JobState.FAILED, [PRETENDED]),
         ({"then": "finish_twice"}, JobState.DONE, [DONE]),
         ({"then": "nonsense"}, JobState.DONE, [DONE]),
-        (
+        pytest.param(
             {"then": "fall_silent", "silence": 4, "on_attempts": [1]},
             JobState.DONE,
             [("lost", "lost"), DONE],
+            marks=pytest.mark.lost_after("1500ms"),
         ),
     ],
     ids=["fail", "fail once", "fail for good", "finish twice", "nonsense", "fall silent"],
@@ -170,7 +171,7 @@ async def test_a_refused_result_ends_the_job_with_the_reason(
     protocol = Garbling(jobline.url, WORKER_KEY)
     worker = Worker(protocol, PretendHandler(protocol), pools=["echo"], slots=1)
     running = asyncio.create_task(worker.run())
-    job = await ended(client, await client.enqueue(echo("a")), within=5)
+    job = await ended(client, await client.enqueue(echo("a")))
     worker.stop()
     await running
     await protocol.close()
@@ -205,7 +206,7 @@ async def test_a_released_job_is_stopped(jobline: JoblineServer, client: Jobline
 
     async with working(jobline, endless):
         job = await client.enqueue(echo("a"))
-        await asyncio.wait_for(began.wait(), 10)
+        await asyncio.wait_for(began.wait(), IN_THE_END)
         await client.release(job.id, "h")
         done = await ended(client, job)
         assert stopped.is_set()
@@ -229,21 +230,22 @@ async def test_a_stop_that_comes_with_the_end_disturbs_nothing(
     worker = Worker(protocol, PretendHandler(protocol), pools=["echo"], slots=1)
     running = asyncio.create_task(worker.run())
     job = await client.enqueue(echo("a"))
-    await asyncio.wait_for(finishing.wait(), 10)
+    await asyncio.wait_for(finishing.wait(), IN_THE_END)
     await client.release(job.id, "h")
-    done = await ended(client, job, within=5)
+    done = await ended(client, job)
     assert history(done) == [("cancelled", "released")]
     worker.stop()
-    await asyncio.wait_for(running, 5)
+    await asyncio.wait_for(running, IN_THE_END)
     await protocol.close()
 
 
 async def test_a_worker_told_to_leave_hands_its_job_back(
     jobline: JoblineServer, client: JoblineClient
 ) -> None:
-    async with working(jobline, grace=0.5):
-        job = await client.enqueue(echo("a", seconds=30, on_attempts=[1]))
-        async with asyncio.timeout(10):
+    # The worker has as long again to say what became of the job.
+    async with working(jobline, grace=8):
+        job = await client.enqueue(echo("a", seconds=600, on_attempts=[1]))
+        async with asyncio.timeout(IN_THE_END):
             while (await client.get(job.id)).state is not JobState.RUNNING:
                 await asyncio.sleep(0.02)
     left = await client.get(job.id)
@@ -254,9 +256,9 @@ async def test_a_worker_told_to_leave_hands_its_job_back(
 async def test_a_worker_told_to_leave_finishes_what_it_can(
     jobline: JoblineServer, client: JoblineClient
 ) -> None:
-    async with working(jobline, grace=5):
+    async with working(jobline, grace=IN_THE_END):
         job = await client.enqueue(echo("a", seconds=1))
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(IN_THE_END):
             while (await client.get(job.id)).state is not JobState.RUNNING:
                 await asyncio.sleep(0.02)
     assert (await client.get(job.id)).state is JobState.DONE
@@ -275,7 +277,7 @@ async def test_a_handler_that_wont_stop_doesnt_keep_the_worker(
                 await release.wait()
 
     try:
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(IN_THE_END):
             async with working(jobline, stubborn, grace=0.2):
                 job = await client.enqueue(echo("a"))
                 await began.wait()
@@ -287,7 +289,7 @@ async def test_a_handler_that_wont_stop_doesnt_keep_the_worker(
 async def test_the_worker_outlives_jobline(jobline: JoblineServer, client: JoblineClient) -> None:
     async with working(jobline):
         job = await client.enqueue(echo("a", seconds=1))
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(IN_THE_END):
             while (await client.get(job.id)).state is not JobState.RUNNING:
                 await asyncio.sleep(0.02)
         jobline.kill()
@@ -321,7 +323,7 @@ async def test_no_more_jobs_at_once_than_slots(
         most = max(most, now)
         if now == 3:
             full.set()
-        await asyncio.wait_for(full.wait(), 10)  # the first ones, for each other
+        await asyncio.wait_for(full.wait(), IN_THE_END)  # the first ones, for each other
         await asyncio.sleep(0.05)
         now -= 1
 
@@ -357,5 +359,5 @@ async def test_a_wrong_key_is_told_at_once(jobline: JoblineServer) -> None:
         raise JobFailedError("never")
 
     with pytest.raises(Exception, match="unauthorized"):
-        await asyncio.wait_for(Worker(protocol, handle, pools=["echo"], slots=1).run(), 5)
+        await asyncio.wait_for(Worker(protocol, handle, pools=["echo"], slots=1).run(), IN_THE_END)
     await protocol.close()

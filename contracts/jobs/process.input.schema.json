@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ProcessInput",
+  "description": "What a `process` job is given: a recording to find the recitation in.",
+  "type": "object",
+  "required": [
+    "audio",
+    "seconds",
+    "options",
+    "into"
+  ],
+  "properties": {
+    "audio": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Where the working audio is in our storage."
+    },
+    "seconds": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "description": "How long it is."
+    },
+    "options": {
+      "$ref": "#/$defs/ProcessOptions"
+    },
+    "into": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The folder in our storage that takes the result. The worker adds the job's ID and the attempt, so two attempts never write to the same place."
+    }
+  },
+  "$defs": {
+    "ProcessOptions": {
+      "type": "object",
+      "required": [
+        "waqf"
+      ],
+      "properties": {
+        "waqf": {
+          "type": "boolean",
+          "description": "Whether captions break at the stop signs of the text."
+        }
+      },
+      "description": "What changes the result."
+    }
+  }
+}

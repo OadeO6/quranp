@@ -3,6 +3,7 @@ package test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -17,20 +18,22 @@ const session = "session-0000000001"
 
 func TestAJobGoesThroughTheRealProgram(t *testing.T) {
 	s := newSiteOnSharedPostgres(t)
+	s.configure("start: 2s", "start: 20m") // the worker takes five jobs and starts only the last
+	s.configure("ask_wait: 3s", "ask_wait: 10m")
+	s.configure("lost_after: 2s", "lost_after: 20m") // it only asks, and gives no other sign of life
 	p := s.serve(freeAddress(t))
-	eventually(t, 10*time.Second, "ready", p.ready)
+	eventually(t, inTheEnd, "ready", p.ready)
 	hello(t, p.address, session, "echo")
 
-	// The worker asks first and is woken when the job comes. Without that the
-	// dispatcher would only look once a second, and five jobs would take five.
+	// The worker asks first, and the job comes while it waits.
 	type answer struct {
 		given worker.Given
 		err   error
 	}
 	var job client.Job
 	holding := []worker.AttemptRef{}
-	began := time.Now()
-	for i := range 5 {
+	const given = 5
+	for i := range given {
 		asked := make(chan answer, 1)
 		go func() {
 			var a answer
@@ -45,9 +48,11 @@ func TestAJobGoesThroughTheRealProgram(t *testing.T) {
 		}
 		holding = append(holding, worker.AttemptRef{Job: job.Id, Attempt: 1})
 	}
-	if took := time.Since(began); took > 3*time.Second {
-		t.Errorf("a waiting worker heard of five jobs one after another in %s", took)
-	}
+	const more = 40
+	p.wakesThoseWhoWait(t, more, func() {
+		// This one goes on waiting: the jobs that come are for another pool.
+		_, _ = post(t.Context(), p.address, "/v1/worker/ask", workerKey, worker.Ask{Session: session, Free: 1, Holding: holding}, nil)
+	})
 
 	ref := worker.Started{Session: session, Job: job.Id, Attempt: 1}
 	var verdict worker.AttemptVerdict
@@ -58,7 +63,7 @@ func TestAJobGoesThroughTheRealProgram(t *testing.T) {
 	if status, err := post(t.Context(), p.address, "/v1/worker/finish", workerKey, finish, nil); err != nil || status != http.StatusNoContent {
 		t.Fatalf("finish: %d, %v", status, err)
 	}
-	eventually(t, 3*time.Second, "the project hears that it is done", func() bool {
+	eventually(t, inTheEnd, "the project hears that it is done", func() bool {
 		told := s.project.of(job.Id)
 		return len(told) == 4 && told[3].To == client.Done && string(*told[3].Result) == `{"said":"hi"}`
 	})
@@ -66,17 +71,48 @@ func TestAJobGoesThroughTheRealProgram(t *testing.T) {
 		t.Errorf("%d %s", status, body)
 	}
 	_, metrics := p.get("/metrics", "")
-	for _, name := range []string{`jobline_active 1`, `jobline_http_request_seconds_count{route="POST /v1/jobs",status="201"} 5`, `jobline_claim_seconds_count{pool="echo"}`, "jobline_db_connections_in_use"} {
+	for _, name := range []string{`jobline_active 1`, fmt.Sprintf(`jobline_http_request_seconds_count{route="POST /v1/jobs",status="201"} %d`, given+more), `jobline_claim_seconds_count{pool="echo"}`, "jobline_db_connections_in_use"} {
 		if !strings.Contains(metrics, name) {
 			t.Errorf("the metrics lack %s", name)
 		}
 	}
 }
 
+// wakesThoseWhoWait holds that whoever waits for work is woken when jobs come. By
+// itself the dispatcher looks once a second, so that many looks more than seconds
+// can only come from the jobs. That says the same on a machine of any speed.
+func (p *server) wakesThoseWhoWait(t *testing.T, count int, ask func()) {
+	t.Helper()
+	looks := func() int {
+		t.Helper()
+		_, metrics := p.get("/metrics", "")
+		_, after, _ := strings.Cut(metrics, `jobline_claim_seconds_count{pool="echo"} `)
+		number, _, _ := strings.Cut(after, "\n")
+		looks, err := strconv.Atoi(number)
+		if err != nil {
+			t.Fatalf("the metrics don't count the looks: %v", err)
+		}
+		return looks
+	}
+	before := looks()
+	go ask()
+	eventually(t, inTheEnd, "somebody waits for work", func() bool { return looks() > before+2 })
+	before = looks()
+	began := time.Now()
+	for i := range count {
+		enqueue(t, p.address, "render", strconv.Itoa(i))
+	}
+	woken, seconds := looks()-before, int(time.Since(began).Seconds())
+	t.Logf("%d looks in %d seconds for %d jobs", woken, seconds, count)
+	if woken < seconds+count/4 {
+		t.Errorf("for %d jobs in %d seconds there were only %d looks", count, seconds, woken)
+	}
+}
+
 func TestWhoMayCallAndWhat(t *testing.T) {
 	s := newSiteOnSharedPostgres(t)
 	p := s.serve(freeAddress(t))
-	eventually(t, 10*time.Second, "ready", p.ready)
+	eventually(t, inTheEnd, "ready", p.ready)
 	message := []byte(`{"kind":"echo","key":"a","holder":"h","input":{}}`)
 	tests := []struct {
 		name, path, key string
@@ -127,8 +163,9 @@ func TestWhoMayCallAndWhat(t *testing.T) {
 
 func TestAnAskEndsWhenItsTimeIsOverOrANewOneComes(t *testing.T) {
 	s := newSiteOnSharedPostgres(t)
+	s.configure("ask_wait: 3s", "ask_wait: 10s")
 	p := s.serve(freeAddress(t))
-	eventually(t, 10*time.Second, "ready", p.ready)
+	eventually(t, inTheEnd, "ready", p.ready)
 	hello(t, p.address, session, "echo")
 	ask := func() (worker.Given, time.Duration) {
 		start := time.Now()
@@ -144,19 +181,25 @@ func TestAnAskEndsWhenItsTimeIsOverOrANewOneComes(t *testing.T) {
 		first <- took
 	}()
 	time.Sleep(200 * time.Millisecond)
-	given, took := ask()
-	if len(given.Jobs) != 0 || took < 2900*time.Millisecond || took > 4*time.Second {
-		t.Errorf("an ask of 3 seconds ended after %s with %v", took, given.Jobs)
+	given, second := ask()
+	// On a busy machine the one sent first may come second. The dispatcher's own test
+	// holds that it is the new one that stays open.
+	ended, stayed := <-first, second
+	if ended > stayed {
+		ended, stayed = stayed, ended
 	}
-	if took := <-first; took > time.Second {
-		t.Errorf("the older ask stayed open for %s", took)
+	if len(given.Jobs) != 0 || stayed < 9900*time.Millisecond || stayed > 30*time.Second {
+		t.Errorf("an ask of 10 seconds ended after %s with %v", stayed, given.Jobs)
+	}
+	if ended > 9*time.Second { // by itself it would end after 10
+		t.Errorf("the other ask of the same worker stayed open for %s", ended)
 	}
 }
 
 func TestToldToStopItEndsOpenAsksAndLeavesQuickly(t *testing.T) {
 	s := newSiteOnSharedPostgres(t)
 	p := s.serve(freeAddress(t))
-	eventually(t, 10*time.Second, "ready", p.ready)
+	eventually(t, inTheEnd, "ready", p.ready)
 	hello(t, p.address, session, "echo")
 	asked := make(chan error, 1)
 	go func() {

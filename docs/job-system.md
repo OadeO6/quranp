@@ -27,7 +27,7 @@ Our own system for all background work. **Jobline** is its working name; the fin
 | **progress and stall time** | workers send marks; no mark for that long means stuck | [queues](queues.md#time-limits) |
 | **try policy** | how many tries, the waits between them, and whether a lost worker counts | [queues](queues.md#tries) |
 | **expiry** | a job not started by then is dropped | notifications that are pointless when late |
-| **pool unavailable** | no usable worker in a pool for longer than a grace period: its waiting jobs fail with a reason | `gpu_unavailable`, `cpu_unavailable` ([queues](queues.md#if-no-worker-of-a-mode-can-work)) |
+| **pool unavailable** | no usable worker in a pool for longer than a grace period: whoever asked for it fails, with a reason, and nobody else | `gpu_unavailable`, `cpu_unavailable` ([queues](queues.md#if-no-worker-of-a-mode-can-work)) |
 | **pool budget** | a spending limit per pool per time window, summed from the cost workers report with each attempt. When it is used up, new and waiting jobs fail with a reason, running ones finish, and nothing overflows into the pool | the `gpu` pool's daily limit: `gpu_daily_limit` ([queues](queues.md#the-daily-gpu-spending-limit)) |
 
 ## Its interfaces, all standard
@@ -54,7 +54,7 @@ Postgres has known limits as a queue. The systems that run on it at scale (Hatch
 | a busy queue table fills with dead rows and slows down | jobs are claimed from small tables that hold only what is waiting or running. Finished jobs move to history | Solid Queue, PGMQ |
 | deleting old rows makes more dead rows | history and events are split into partitions by time. Old partitions are detached and archived whole, never deleted row by row | Hatchet, PGMQ |
 | clean-up is held back by any long transaction | the queue's database runs nothing else: no reports, no chart queries. Monitoring tables are kept apart. Transactions are short; time limits for idle and slow statements are set | Hatchet, PlanetScale |
-| many connections and polling | workers never connect to the database. Only the server does, with a small pool | Hatchet v1 |
+| many connections and polling | workers never connect to the database. Only the server does, with a small pool ([how many](#how-many-connections-it-takes)) | Hatchet v1 |
 | one transaction for every small step | claims go in batches. Collecting marks, signs of life and completions, and writing them together every few milliseconds, comes when our load asks for it ([0080](decisions.md#the-job-system)) | Hatchet v1, River |
 | `LISTEN/NOTIFY` puts commits in single file | not used. One copy of the server is active, holding all worker connections, so it knows when a job is added and wakes waiting workers in its own memory | Recall.ai's finding |
 | bloated indexes | busy tables use growing numbers as row IDs, not random UUIDs (public IDs are unaffected). Autovacuum runs more often on queue tables; indexes are rebuilt without stopping when needed | Hatchet, River |
@@ -66,14 +66,24 @@ Postgres has known limits as a queue. The systems that run on it at scale (Hatch
 |---|---|
 | the same key is never two jobs | a unique index on the key |
 | two workers never get the same job | the claim uses `FOR UPDATE SKIP LOCKED` on the small tables of waiting jobs |
-| one active server, one placer | a Postgres advisory lock. Spares wait for it and take over within seconds if the active one stops. No job's safety rests on it ([0082](decisions.md#the-job-system)) |
+| one active server, one placer | a Postgres advisory lock, on a connection that does nothing else. Spares wait for it and take over within seconds if the active one stops. A database that is only slow doesn't cost it the lock: it gives up after 10 s without an answer ([0106](decisions.md#the-job-system)). No job's safety rests on it ([0082](decisions.md#the-job-system)) |
 | a waiting worker hears of new work at once | its `ask` is held open (long polling), and the active server wakes it in its own memory |
-| a try later | the job's `next try at`; a failed try sets it further ahead each time |
+| who is next, however many wait | a list of the turns in line, `turn_waiting`, which the database keeps itself: a transaction notes the turns it changed, and at its very end looks at each of them once, all in one order. The placer reads the front of that list, and for a worker that refuses large jobs the front of each group of sizes it takes ([0102](decisions.md#the-job-system)) |
+| a try later | the job's `next try at`; a failed try sets it further ahead each time. Until then the job isn't in line |
+| what the time calls for | three looks, each in a loop of its own, every second: for silent workers, over connections that nothing else uses; for the time limits of the jobs workers have; for waiting jobs whose pool can't work or that expired. None waits for the others |
+| a backlog that is to be told something | up to 200 jobs, or 500 holders, are settled in one transaction, and the next follow; fewer in each from when that took too long, until there is time to spare again. A job that more than 100 people hold is settled by itself, for 500 of them at a time. Events are read from the outbox 200 at a time, and 16 are on their way at once |
+| a new layout while the version before works | what needs a lock that keeps others waiting is over in a moment, however many jobs there are; indexes are made while everybody goes on, and the turns of the jobs that were there before are filled in a few hundred at a time |
 | a lost worker | its jobs go back to waiting after its signs of life stop. From then on its attempt is over: whatever it still reports about it is refused ([0077](decisions.md#the-job-system)) |
 
 **One placer, for placed kinds.** Only the active server hands out placed jobs, one decision after another, whenever something changes: a job arrives, a slot asks for work, an attempt ends, a timer fires. Fair turns and the overflow budget are therefore exact, and there are no races between placers. One decision takes a few milliseconds; we expect a few jobs a second at most. **Direct kinds** don't use the placer: a worker asks for the kinds it serves and gets the oldest job whose time has come.
 
 **When the server restarts,** everything is in its database. Running jobs go on, keep their results, and repeat their reports until the server answers. Only handing out new work pauses.
+
+### How many connections it takes
+
+Each copy of the server, active or spare, opens at most **8 connections** on a machine with up to 4 cores: 4 for its work, 3 that only the workers' signs of life, the look for silent workers and the check of keys use, and 1 that holds the lock. With more cores the 4 become as many as there are cores; `pool_max_conns` in the address of the database sets another number. `jobline migrate` takes 4 at most, for as long as it runs.
+
+We plan one active copy and one spare. During an update both exist twice, which is 32, and 36 with the migration. The backend opens at most 20 for each of its processes, 15 for its own work and 5 for the relay that empties the outbox, also twice during an update, if its database lies on the same Postgres: 40. Together that is 76 of the 97 that Postgres leaves by default (`max_connections` is 100, and 3 are kept for its administrators). A third copy of the server still fits, with 92. A second process of the backend doesn't while an update runs: that would be 116, so raise `max_connections` before.
 
 ### A broker only where a kind needs it
 
@@ -91,7 +101,7 @@ This is Hatchet's own path: Postgres only at first, and a broker added when thro
 
 * **The server:** Go, one program and one container image. Several copies can run; one is active.
 * **A Python worker library:** a worker only writes `handle(job, progress) -> result`. The library speaks the protocol: hello, ask, started, report, finish, bye. The CPU agent, the GPU worker and the background workers are all built on it.
-* **A Python client library with transactional enqueue:** a project creates a job **inside its own database transaction**: `jobs.enqueue(tx, kind, key, holder, input)`. The library writes the job into a small outbox table in the project's own Postgres database, owned and created by the library, in the same transaction as the project's own change. A relay in the library delivers it, repeating until received; the key and the holder make repeats harmless. So no project writes an outbox of its own for jobs. When nothing else is saved at the same moment, a plain API call with a key is enough.
+* **A Python client library with transactional enqueue:** a project creates a job **inside its own database transaction**: `jobs.enqueue(tx, kind, key, holder, input)`. The library writes the job into a small outbox table in the project's own Postgres database, owned and created by the library, in the same transaction as the project's own change. A relay in the library delivers it, repeating until received; the key and the holder make repeats harmless. What one holder says about one job arrives in the order in which it was saved, so letting go never overtakes the asking; nothing else waits for anything, so one job that is refused holds up no other. So no project writes an outbox of its own for jobs. When nothing else is saved at the same moment, a plain API call with a key is enough.
 * **Events out, with the outbox built in:** when a job changes state, the event is recorded with the change and delivered as a CloudEvents webhook until received. A receiver only has to handle a repeat harmlessly, for example by storing each event ID once.
 * **A Modal runner:** a ready-made worker that runs each job as one call to any Modal function. It saves the call's ID, reads progress from Modal's queue, cancels, applies time limits, and holds back when the account is out of credit. Our GPU worker is this runner, pointed at our engine function ([processor](processor.md#gpu-workers-and-modal)).
 * **Its own documentation and tests**, including the pretend worker and the kill tests ([operations](operations.md#testing)).

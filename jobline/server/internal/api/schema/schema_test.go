@@ -27,6 +27,7 @@ var messages = map[string]reflect.Type{
 	"client/NewJob":          reflect.TypeFor[client.NewJob](),
 	"client/Job":             reflect.TypeFor[client.Job](),
 	"client/Release":         reflect.TypeFor[client.Release](),
+	"client/ReleaseByKey":    reflect.TypeFor[client.ReleaseByKey](),
 	"client/Rerun":           reflect.TypeFor[client.Rerun](),
 	"client/RerunMany":       reflect.TypeFor[client.RerunMany](),
 	"client/Reran":           reflect.TypeFor[client.Reran](),

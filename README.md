@@ -4,7 +4,7 @@ A system that takes a video or audio file, finds the Quran recitation in it, and
 
 ## Start
 
-You need Linux or macOS with [uv](https://docs.astral.sh/uv/), [Go](https://go.dev/dl/) 1.21 or newer (it fetches the exact version by itself), Docker with Compose, **ffmpeg 6.1.1** (the one Ubuntu 24.04 has; the engine's checks need it), and `just`:
+You need Linux or macOS with [uv](https://docs.astral.sh/uv/), [Go](https://go.dev/dl/) 1.21 or newer (it fetches the exact version by itself), Docker with Compose, **ffmpeg 6.1.1** (the one Ubuntu 24.04 has; the checks of the engine, the workers and all systems together need it), and `just`:
 
 ```
 uv tool install rust-just==1.60.0
@@ -19,7 +19,7 @@ If `just` stops with an unknown attribute, it is older than the pinned version: 
 
 | port | what |
 |---|---|
-| 18200 | the backend: the public API, `/healthz`, `/readyz` |
+| 18200 | the backend: the public API, `/healthz`, `/readyz`, and `/docs`, a page to try every call |
 | 18201 | Postgres, with the databases `quranp` and `jobline` |
 | 18202 | object storage (SeaweedFS, S3 API) |
 | 18203 | Jobline: `/healthz`, `/readyz`, `/metrics` and its API |

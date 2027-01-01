@@ -64,7 +64,7 @@
           "files"
         ],
         "summary": "Register File",
-        "description": "Register a file and get the link to upload it to.",
+        "description": "Register a file and get the link, or the links, to upload it to.",
         "operationId": "register_file_v1_files_post",
         "security": [
           {
@@ -168,6 +168,23 @@
             "description": "Makes the call safe to repeat for 24 hours: a random string for each thing you want done, 22 to 200 letters, digits, - or _."
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/CompleteUpload"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Message"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -484,6 +501,30 @@
         "title": "CheckMessage",
         "description": "What one check found."
       },
+      "CompleteUpload": {
+        "properties": {
+          "parts": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/UploadedPart"
+                },
+                "type": "array",
+                "maxItems": 10000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parts",
+            "description": "All parts. Left out for a file with one link."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "CompleteUpload",
+        "description": "What confirms an upload in parts."
+      },
       "EchoMessage": {
         "properties": {
           "echo": {
@@ -660,7 +701,15 @@
             "title": "Content Type"
           },
           "upload": {
-            "$ref": "#/components/schemas/UploadMessage"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UploadMessage"
+              },
+              {
+                "$ref": "#/components/schemas/UploadInPartsMessage"
+              }
+            ],
+            "title": "Upload"
           }
         },
         "type": "object",
@@ -698,6 +747,45 @@
         ],
         "title": "NewGuestMessage",
         "description": "A new guest identity."
+      },
+      "PartMessage": {
+        "properties": {
+          "number": {
+            "type": "integer",
+            "title": "Number"
+          },
+          "first_byte": {
+            "type": "integer",
+            "title": "First Byte",
+            "description": "Where the part begins in the file, counted from 0."
+          },
+          "size": {
+            "type": "integer",
+            "title": "Size"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Headers",
+            "description": "Send exactly these, or storage refuses the part."
+          }
+        },
+        "type": "object",
+        "required": [
+          "number",
+          "first_byte",
+          "size",
+          "url",
+          "headers"
+        ],
+        "title": "PartMessage",
+        "description": "One part of a file, and the link that takes it."
       },
       "Problem": {
         "properties": {
@@ -856,11 +944,42 @@
         "title": "StartEcho",
         "description": "An echo to send."
       },
+      "UploadInPartsMessage": {
+        "properties": {
+          "method": {
+            "type": "string",
+            "const": "PUT",
+            "title": "Method",
+            "default": "PUT"
+          },
+          "parts": {
+            "items": {
+              "$ref": "#/components/schemas/PartMessage"
+            },
+            "type": "array",
+            "title": "Parts"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expires At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "parts",
+          "expires_at"
+        ],
+        "title": "UploadInPartsMessage",
+        "description": "How to upload a large file: one call for each part, in any order, several at once or not.\n\nA part that fails is sent again with the same link. Storage answers each with an `ETag` header;\nconfirm the upload with all of them."
+      },
       "UploadMessage": {
         "properties": {
           "method": {
             "type": "string",
-            "title": "Method"
+            "const": "PUT",
+            "title": "Method",
+            "default": "PUT"
           },
           "url": {
             "type": "string",
@@ -882,13 +1001,36 @@
         },
         "type": "object",
         "required": [
-          "method",
           "url",
           "headers",
           "expires_at"
         ],
         "title": "UploadMessage",
         "description": "How to upload a file: one call, straight to storage."
+      },
+      "UploadedPart": {
+        "properties": {
+          "number": {
+            "type": "integer",
+            "maximum": 10000.0,
+            "minimum": 1.0,
+            "title": "Number"
+          },
+          "etag": {
+            "type": "string",
+            "pattern": "^[\\x21-\\x7e]{1,1024}$",
+            "title": "Etag",
+            "description": "Its `ETag` header, as it was sent."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "number",
+          "etag"
+        ],
+        "title": "UploadedPart",
+        "description": "What storage answered when a part arrived."
       }
     },
     "securitySchemes": {

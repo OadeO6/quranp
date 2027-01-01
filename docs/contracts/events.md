@@ -34,7 +34,7 @@ Every event has: job (and request, in *requests*' own list), attempt, number wit
 | `joined` | job system | another request now waits for this job |
 | `reused` | job system | the earlier result that was found |
 | `moved_to_gpu` | job system | the expected CPU wait at that moment |
-| `pool_unavailable` | job system | no worker of a pool usable for longer than the grace period, or its budget used up (with which); its waiting jobs fail |
+| `pool_unavailable` | job system | the pool, and the `holders` who asked for it: it had no usable worker for longer than the grace period, or its budget is used up (with which). For them the job failed, and it goes on for others. When nobody is left the whole job fails, and that is no event of this kind but a `state_changed` to `failed` with this reason |
 | `alive` | worker | free memory, places used, CPU time taken away (only the latest is kept) |
 | `progress` | worker | what it is doing, done, total, seconds spent on the previous part (measured there) |
 | `stuck` | job system | what it was doing, since when there was no mark, where the code was hanging |

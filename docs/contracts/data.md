@@ -11,12 +11,12 @@ The layout itself is code: the migrations in `backend/requests/migrations/`. Tab
 | guests | `guest` | app install | our ID (the turn key), token hash, created; later the limits used today |
 | | `operator_key` | operator | name, key hash, withdrawn or not |
 | files | `video` | video | our ID, guest (empty for an operator's own) |
-| | `file` | stored file | our ID, video, kind, place, declared size and type, state (`registered`, `uploaded`), the tag storage gave its content when it was confirmed; later multipart upload ID, file hash, audio |
-| | `audio` (later) | distinct sound | audio hash, length, place of the working audio, extractor version |
+| | `file` | stored file | our ID, video, kind, place, declared size and type, state (`registered`, `uploaded`), the tag storage gave its content when it was confirmed; for an upload in parts, storage's ID of it and the size of a part; once it was read, its file hash, its audio and what is wrong with it |
+| | `audio` | distinct sound | audio hash, length, place of the working audio, extractor version |
 | diagnostics | `echo` | echo asked for | what to say, who asked, its job's state, attempts, what came back |
 | platform | `kept_answer` | call made with an `Idempotency-Key`, for 24 hours | the caller, hash of the key, the call, hash of the body, status, the answer encrypted ([asking twice](api.md#asking-twice)) |
 | | `received_event` | event of Jobline that has had its effect, for 30 days | its ID, when; written with what the event caused, so a repeat changes nothing |
-| public | `job_outbox` | job not yet delivered to the job system | owned by the Jobline client library, created by our migrations ([job-system](../job-system.md#what-is-delivered)) |
+| public | `job_outbox` | call not yet delivered to the job system: asking for a job, or letting go of one | the call, whose job it is about (so that what one holder says about one job arrives in its order), its trace, tries and the next try; owned by the Jobline client library, created by our migrations ([job-system](../job-system.md#what-is-delivered)) |
 | requests (later) | `request` | thing asked for | guest, file or video, mode asked, mode used, sources, options, state, failure reason, job ID, the request it reruns, who reran it |
 | | `request_event` | thing that happened to a request | kind, time, data |
 | | `time_record` | finished request | the seconds spent in each place ([events](events.md#the-time-record)) |
@@ -33,7 +33,7 @@ The layout itself is code: the numbered migrations in `jobline/server/internal/s
 | table | one row per | main contents |
 |---|---|---|
 | `job_active` | job waiting or running; small | kind, **key** (unique with the kind), state, pool, fairness key, size, input, trace, expiry, tries, next try at, the present attempt with its times and last mark, whether it was asked to stop |
-| `job_holder` | active job and holder | since when it needs the job, and when it let go; kept, so that a late repeat of its enqueue is recognised |
+| `job_holder` | active job and holder | since when it needs the job, the pool it asked for, and when it let go; kept, so that a late repeat of its enqueue is recognised. Also where the job waits, its kind and its size, as the job's own row says them: so those who want a job elsewhere are found without a look at every job |
 | `job_attempt` | try of an active job | worker, state, times, failure |
 | `job_history` | finished job, whole; partitioned by month | the same, with its end state, result or failure, holders and attempts. A finished job leaves the three tables above |
 | `job_history_holder` | holder who asked for a job after it was done; partitioned by month | kept apart, because a result that is reused often has many |
@@ -42,6 +42,8 @@ The layout itself is code: the numbered migrations in `jobline/server/internal/s
 | `credential` | client or worker | name, role, hash of its key, withdrawn or not |
 | `outbox` | event not yet delivered | written with the change it reports |
 | `turn` | fairness key of a placed pool | when it was last served |
+| `turn_waiting` | turn with a job in line, in any pool; kept by the database itself | since when it waits, its oldest job, and the size of its smallest, by which a worker that refuses large jobs finds its next one ([0102](../decisions.md#the-job-system)) |
+| `turn_changed` | turn whose line a transaction has changed; only while that lasts | nobody else ever sees a row of it |
 | later: `overflow_budget`, `pool_spend` | moved job; pool and day | come by migration with the CPU-to-GPU moves and the daily limit |
 
 Row IDs on busy tables are growing numbers; public IDs are separate.

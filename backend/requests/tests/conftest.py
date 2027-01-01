@@ -1,14 +1,16 @@
 """The backend on a real Postgres, with a fake clock and fake storage."""
 
+import os
 from collections.abc import AsyncIterator, Iterator
 
 import httpx
 import psycopg
 import pytest
 from fakes import FakeStorage, MovableClock
-from support import OPERATOR_KEY, Caller, client_of, new_database, new_guest, settings_for
+from support import OPERATOR_KEY, Caller, client_of, new_guest, settings_for
 from testcontainers.community.postgres import PostgresContainer
 
+from jobline_testing.databases import Databases
 from quranp_backend.app import make_internal_app, make_public_app
 from quranp_backend.main import migrate
 from quranp_backend.platform.settings import Settings
@@ -17,7 +19,13 @@ from quranp_backend.wiring import Backend, open_backend
 
 @pytest.fixture(scope="session")
 def postgres() -> Iterator[str]:
-    """Return the address of a Postgres server, without a database name."""
+    """Return the address of a Postgres server, without a database name.
+
+    It is one started for these tests, or the one that TEST_POSTGRES names.
+    """
+    if given := os.environ.get("TEST_POSTGRES"):
+        yield given
+        return
     container = PostgresContainer("postgres:18.7-trixie", driver=None)
     container.with_command("postgres -c fsync=off -c max_connections=300")
     container.with_tmpfs_mount("/var/lib/postgresql")
@@ -26,16 +34,24 @@ def postgres() -> Iterator[str]:
 
 
 @pytest.fixture(scope="session")
-def template(postgres: str) -> str:
+def databases(postgres: str) -> Iterator[Databases]:
+    with Databases(postgres) as of_this_run:
+        yield of_this_run
+
+
+@pytest.fixture(scope="session")
+def template(databases: Databases) -> str:
     """Migrate one database, which every test gets a copy of."""
-    url = new_database(postgres)
+    url = databases.new()
     migrate(url)
     return url.rsplit("/", 1)[1]
 
 
 @pytest.fixture
-def database(postgres: str, template: str) -> str:
-    return new_database(postgres, template)
+def database(databases: Databases, template: str) -> Iterator[str]:
+    url = databases.new(template)
+    yield url
+    databases.drop(url)
 
 
 @pytest.fixture

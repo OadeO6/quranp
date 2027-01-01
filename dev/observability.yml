@@ -50,6 +50,13 @@ services:
       <<: *logs
       options: { <<: *logs-options, tag: quranp-backend }
 
+  extract-worker:
+    environment: *traces
+    depends_on: *grafana
+    logging:
+      <<: *logs
+      options: { <<: *logs-options, tag: quranp-extract-worker }
+
   pretend-worker:
     environment: *traces
     depends_on: *grafana

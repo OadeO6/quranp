@@ -1,10 +1,11 @@
 name: repository
 
 on:
-  workflow_dispatch:
   push:
+    # Also the branches on which work goes on, and those that only exist to be tested.
     branches: [main, 'milestone-*', 'ci/**']
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read

@@ -1,0 +1,114 @@
+{
+  "format": 1,
+  "duration": 34.2,
+  "recitation_found": true,
+  "check_advised": false,
+  "warnings": [
+    {
+      "code": "sound_not_captioned",
+      "details": {
+        "from_s": 6.0,
+        "to_s": 34.0
+      }
+    }
+  ],
+  "surahs": [
+    {
+      "surah": 112,
+      "first_ayah": 3,
+      "last_ayah": 4,
+      "seconds": 4.6
+    }
+  ],
+  "captions": [
+    {
+      "kind": "basmala",
+      "start": 0.1,
+      "end": 1.1,
+      "parts": [],
+      "arabic": "بِسْمِ ٱللَّهِ",
+      "word_times": [
+        [
+          0.1,
+          0.4
+        ],
+        [
+          0.5,
+          1.0
+        ]
+      ],
+      "ends_verse": false,
+      "repeat": false,
+      "quoted": false,
+      "same_text_as": [],
+      "unsure": false,
+      "doubt": []
+    },
+    {
+      "kind": "verse",
+      "start": 1.2,
+      "end": 5.8,
+      "parts": [
+        {
+          "surah": 112,
+          "ayah": 3,
+          "first_word": 1,
+          "last_word": 4
+        },
+        {
+          "surah": 112,
+          "ayah": 4,
+          "first_word": 1,
+          "last_word": 2
+        }
+      ],
+      "arabic": "لَمْ يَلِدْ وَلَمْ يُولَدْ وَلَمْ يَكُن",
+      "word_times": [
+        [
+          1.2,
+          1.6
+        ],
+        [
+          1.6,
+          2.4
+        ],
+        [
+          2.5,
+          2.9
+        ],
+        [
+          2.9,
+          4.0
+        ],
+        [
+          4.2,
+          4.6
+        ],
+        [
+          4.6,
+          5.5
+        ]
+      ],
+      "ends_verse": false,
+      "repeat": false,
+      "quoted": false,
+      "same_text_as": [],
+      "unsure": true,
+      "doubt": [
+        "weak_sound"
+      ]
+    }
+  ],
+  "made_by": {
+    "engine_version": "0",
+    "build": "3e52610+78b49e16040b",
+    "processing_version": 0,
+    "mode": "cpu",
+    "processor": "Intel Xeon Platinum 8259CL"
+  },
+  "timings": {
+    "listening": 21.4,
+    "repairing": 9.8,
+    "placing_captions": 0.6
+  }
+}

@@ -1,0 +1,26 @@
+[project]
+name = "quranp-worker-kit"
+version = "0.1.0"
+description = "What every worker of quranp needs around its job: storage, logs, traces, a clean stop"
+requires-python = "==3.12.*"
+dependencies = [
+  "boto3>=1.45,<2",
+  "jobline-worker",
+  "opentelemetry-exporter-otlp-proto-http>=1.46,<2",
+  "opentelemetry-instrumentation-httpx==0.67b2",
+  "opentelemetry-sdk>=1.46,<2",
+  "pydantic>=2.14,<3",
+  "pydantic-settings>=2.16,<3",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.6,<0.14"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+addopts = ["--import-mode=importlib", "--strict-markers", "--strict-config"]
+filterwarnings = ["error"]
+xfail_strict = true
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+timeout = 300  # against a test that hangs; a busy machine takes its time

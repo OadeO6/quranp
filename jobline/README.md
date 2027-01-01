@@ -28,7 +28,7 @@ After changing a contract, run `codegen.sh`. The generated code is committed.
 It needs Postgres 18 and a configuration file ([what it may say](api/config.schema.json)). Settings come from the environment; `jobline help` lists them. The number of database connections is part of the database's address: `…?pool_max_conns=20`.
 
 ```
-jobline migrate                        # once for each new version
+jobline migrate                        # once for each new version, also while the one before is at work
 jobline keys add client my-service     # prints a key
 jobline keys add worker my-worker
 jobline serve                          # as many copies as you like; one is active

@@ -54,6 +54,8 @@ const (
 type Pool struct {
 	Dispatch Dispatch `yaml:"dispatch"`
 	Build    string   `yaml:"build"`
+	// UnavailableAfter is zero for a pool whose jobs wait however long it takes.
+	UnavailableAfter Duration `yaml:"unavailable_after"`
 }
 
 // SameKey is what a second enqueue of a key gets.
@@ -113,6 +115,25 @@ func (k Kind) AllowsPool(pool string) bool { return slices.Contains(k.Pools, poo
 
 // AllowsMove says whether a waiting job may change from one pool to another.
 func (k Kind) AllowsMove(from, to string) bool { return slices.Contains(k.Moves, Move{from, to}) }
+
+// leadsBack says whether a job can come back to a pool by moving on and on.
+func (k Kind) leadsBack(start string) bool {
+	seen := []string{start}
+	for next := 0; next < len(seen); next++ {
+		for _, move := range k.Moves {
+			if move.From != seen[next] || move.To == move.From {
+				continue
+			}
+			if move.To == start {
+				return true
+			}
+			if !slices.Contains(seen, move.To) {
+				seen = append(seen, move.To)
+			}
+		}
+	}
+	return false
+}
 
 // WaitAfter is the wait before the next try, after so many that counted.
 func (k Kind) WaitAfter(tries int) time.Duration {
@@ -214,6 +235,12 @@ func (c *Config) check() error {
 	if c.Events.LongestWait < c.Events.FirstWait {
 		problems = append(problems, errors.New("events: longest_wait is shorter than first_wait"))
 	}
+	for name, pool := range c.Pools {
+		// Otherwise a pool could count as unable while its worker is only late.
+		if pool.UnavailableAfter != 0 && pool.UnavailableAfter <= c.Workers.LostAfter {
+			problems = append(problems, fmt.Errorf("pool %s: unavailable_after must be longer than lost_after", name))
+		}
+	}
 	for name, kind := range c.Kinds {
 		for _, pool := range kind.Pools {
 			if _, ok := c.Pools[pool]; !ok {
@@ -223,6 +250,10 @@ func (c *Config) check() error {
 		for _, move := range kind.Moves {
 			if !kind.AllowsPool(move.From) || !kind.AllowsPool(move.To) || move.From == move.To {
 				problems = append(problems, fmt.Errorf("kind %s: the move from %s to %s isn't between two of its pools", name, move.From, move.To))
+			}
+			// Such a job would go round and round while it waits.
+			if kind.leadsBack(move.From) {
+				problems = append(problems, fmt.Errorf("kind %s: the moves from %s lead back to it", name, move.From))
 			}
 		}
 	}

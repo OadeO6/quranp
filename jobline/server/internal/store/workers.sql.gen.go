@@ -12,7 +12,8 @@ import (
 
 const claimChosen = `-- name: ClaimChosen :many
 SELECT id, public_id, kind, key, state, pool, fairness_key, size, input, traceparent, created_at, queued_at, expires_at, next_try_at, tries, lost_free_used, sequence, attempt, session_id, given_at, started_at, last_mark_at, last_mark_number, progress, stop_reason, stop_asked_at FROM job_active
-WHERE id = ANY ($2::bigint[]) AND pool = $1 AND state = 'waiting'
+WHERE id = ANY ($2::bigint[]) AND pool = $1 AND state = 'waiting' AND next_try_at IS NULL
+    AND (expires_at IS NULL OR expires_at > $3::timestamptz)
 ORDER BY id
 FOR UPDATE SKIP LOCKED
 `
@@ -20,10 +21,11 @@ FOR UPDATE SKIP LOCKED
 type ClaimChosenParams struct {
 	Pool string
 	Ids  []int64
+	Now  time.Time
 }
 
 func (q *Queries) ClaimChosen(ctx context.Context, arg ClaimChosenParams) ([]JobActive, error) {
-	rows, err := q.db.Query(ctx, claimChosen, arg.Pool, arg.Ids)
+	rows, err := q.db.Query(ctx, claimChosen, arg.Pool, arg.Ids, arg.Now)
 	if err != nil {
 		return nil, err
 	}
@@ -71,8 +73,7 @@ func (q *Queries) ClaimChosen(ctx context.Context, arg ClaimChosenParams) ([]Job
 
 const claimOldest = `-- name: ClaimOldest :many
 SELECT id, public_id, kind, key, state, pool, fairness_key, size, input, traceparent, created_at, queued_at, expires_at, next_try_at, tries, lost_free_used, sequence, attempt, session_id, given_at, started_at, last_mark_at, last_mark_number, progress, stop_reason, stop_asked_at FROM job_active
-WHERE pool = $1 AND state = 'waiting'
-    AND (next_try_at IS NULL OR next_try_at <= $2::timestamptz)
+WHERE pool = $1 AND state = 'waiting' AND next_try_at IS NULL
     AND (expires_at IS NULL OR expires_at > $2::timestamptz)
 ORDER BY queued_at, id
 LIMIT $3::integer
@@ -85,8 +86,8 @@ type ClaimOldestParams struct {
 	AtMost int
 }
 
-// The oldest jobs of a pool whose time has come. Rows another transaction works
-// on are passed over, so nobody waits and nobody gets the same job.
+// The oldest jobs in the line of a pool. Rows another transaction works on are passed
+// over, so nobody waits and nobody gets the same job.
 func (q *Queries) ClaimOldest(ctx context.Context, arg ClaimOldestParams) ([]JobActive, error) {
 	rows, err := q.db.Query(ctx, claimOldest, arg.Pool, arg.Now, arg.AtMost)
 	if err != nil {
@@ -177,11 +178,193 @@ func (q *Queries) ForgetOldSessions(ctx context.Context, before time.Time) error
 
 const forgetOldTurns = `-- name: ForgetOldTurns :exec
 DELETE FROM turn WHERE served_at < $1
+    AND NOT EXISTS (SELECT FROM turn_waiting AS line WHERE line.pool = turn.pool AND line.turn = turn.fairness_key)
 `
 
+// But for those that wait at this moment: they go on counting from it.
 func (q *Queries) ForgetOldTurns(ctx context.Context, before time.Time) error {
 	_, err := q.db.Exec(ctx, forgetOldTurns, before)
 	return err
+}
+
+const frontOfLine = `-- name: FrontOfLine :many
+SELECT turn, since, served FROM turn_waiting
+WHERE pool = $1
+ORDER BY since, served, first LIMIT $2::integer
+`
+
+type FrontOfLineParams struct {
+	Pool   string
+	AtMost int
+}
+
+type FrontOfLineRow struct {
+	Turn   string
+	Since  time.Time
+	Served int64
+}
+
+// The turns of a pool that have waited longest.
+func (q *Queries) FrontOfLine(ctx context.Context, arg FrontOfLineParams) ([]FrontOfLineRow, error) {
+	rows, err := q.db.Query(ctx, frontOfLine, arg.Pool, arg.AtMost)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []FrontOfLineRow{}
+	for rows.Next() {
+		var i FrontOfLineRow
+		if err := rows.Scan(&i.Turn, &i.Since, &i.Served); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const frontOfLineUpTo = `-- name: FrontOfLineUpTo :many
+WITH RECURSIVE groups (without, code, below, turn, since, served, first) AS (
+    (
+        SELECT 52, -1::bigint, rough_size($2::double precision, 52), NULL::text, NULL::timestamptz, NULL::bigint, NULL::bigint
+        UNION ALL SELECT 47, rough_size($2::double precision, 52) - 1, rough_size($2::double precision, 47), NULL::text, NULL::timestamptz, NULL::bigint, NULL::bigint
+        UNION ALL SELECT 42, rough_size($2::double precision, 47) - 1, rough_size($2::double precision, 42), NULL::text, NULL::timestamptz, NULL::bigint, NULL::bigint
+        UNION ALL SELECT 37, rough_size($2::double precision, 42) - 1, rough_size($2::double precision, 37), NULL::text, NULL::timestamptz, NULL::bigint, NULL::bigint
+        UNION ALL SELECT 32, rough_size($2::double precision, 37) - 1, rough_size($2::double precision, 32), NULL::text, NULL::timestamptz, NULL::bigint, NULL::bigint
+        UNION ALL SELECT 0, rough_size($2::double precision, 32) - 1, rough_size($2::double precision, 0) + 1, NULL::text, NULL::timestamptz, NULL::bigint, NULL::bigint
+    )
+    UNION ALL
+    -- From a group it goes on to the first turn of the next one.
+    SELECT groups.without, next.code, groups.below, next.turn, next.since, next.served, next.first
+    FROM groups CROSS JOIN LATERAL (
+        (
+            SELECT rough_size(one.smallest, 52) AS code, one.turn, one.since, one.served, one.first FROM turn_waiting AS one
+            WHERE groups.without = 52 AND one.pool = $1 AND rough_size(one.smallest, 52) > groups.code
+            ORDER BY rough_size(one.smallest, 52), one.since, one.served, one.first LIMIT 1
+        )
+        UNION ALL
+        (
+            SELECT rough_size(one.smallest, 47) AS code, one.turn, one.since, one.served, one.first FROM turn_waiting AS one
+            WHERE groups.without = 47 AND one.pool = $1 AND rough_size(one.smallest, 47) > groups.code
+            ORDER BY rough_size(one.smallest, 47), one.since, one.served, one.first LIMIT 1
+        )
+        UNION ALL
+        (
+            SELECT rough_size(one.smallest, 42) AS code, one.turn, one.since, one.served, one.first FROM turn_waiting AS one
+            WHERE groups.without = 42 AND one.pool = $1 AND rough_size(one.smallest, 42) > groups.code
+            ORDER BY rough_size(one.smallest, 42), one.since, one.served, one.first LIMIT 1
+        )
+        UNION ALL
+        (
+            SELECT rough_size(one.smallest, 37) AS code, one.turn, one.since, one.served, one.first FROM turn_waiting AS one
+            WHERE groups.without = 37 AND one.pool = $1 AND rough_size(one.smallest, 37) > groups.code
+            ORDER BY rough_size(one.smallest, 37), one.since, one.served, one.first LIMIT 1
+        )
+        UNION ALL
+        (
+            SELECT rough_size(one.smallest, 32) AS code, one.turn, one.since, one.served, one.first FROM turn_waiting AS one
+            WHERE groups.without = 32 AND one.pool = $1 AND rough_size(one.smallest, 32) > groups.code
+            ORDER BY rough_size(one.smallest, 32), one.since, one.served, one.first LIMIT 1
+        )
+        UNION ALL
+        (
+            SELECT rough_size(one.smallest, 0) AS code, one.turn, one.since, one.served, one.first FROM turn_waiting AS one
+            WHERE groups.without = 0 AND one.pool = $1 AND rough_size(one.smallest, 0) > groups.code
+            ORDER BY rough_size(one.smallest, 0), one.since, one.served, one.first LIMIT 1
+        )
+    ) AS next
+    WHERE next.code < groups.below
+)
+SELECT line.turn::text AS turn, line.since::timestamptz AS since, line.served::bigint AS served FROM (
+    SELECT groups.turn, groups.since, groups.served, groups.first FROM groups WHERE groups.turn IS NOT NULL
+    UNION ALL
+    -- Those behind the first of each group, if more than one is asked for.
+    SELECT more.turn, more.since, more.served, more.first FROM groups CROSS JOIN LATERAL (
+    (
+        SELECT one.turn, one.since, one.served, one.first FROM turn_waiting AS one
+        WHERE groups.without = 52 AND $3::integer > 1 AND one.pool = $1 AND rough_size(one.smallest, 52) = groups.code
+            AND (one.since, one.served, one.first) > (groups.since, groups.served, groups.first)
+        ORDER BY one.since, one.served, one.first LIMIT $3::integer - 1
+    )
+    UNION ALL
+    (
+        SELECT one.turn, one.since, one.served, one.first FROM turn_waiting AS one
+        WHERE groups.without = 47 AND $3::integer > 1 AND one.pool = $1 AND rough_size(one.smallest, 47) = groups.code
+            AND (one.since, one.served, one.first) > (groups.since, groups.served, groups.first)
+        ORDER BY one.since, one.served, one.first LIMIT $3::integer - 1
+    )
+    UNION ALL
+    (
+        SELECT one.turn, one.since, one.served, one.first FROM turn_waiting AS one
+        WHERE groups.without = 42 AND $3::integer > 1 AND one.pool = $1 AND rough_size(one.smallest, 42) = groups.code
+            AND (one.since, one.served, one.first) > (groups.since, groups.served, groups.first)
+        ORDER BY one.since, one.served, one.first LIMIT $3::integer - 1
+    )
+    UNION ALL
+    (
+        SELECT one.turn, one.since, one.served, one.first FROM turn_waiting AS one
+        WHERE groups.without = 37 AND $3::integer > 1 AND one.pool = $1 AND rough_size(one.smallest, 37) = groups.code
+            AND (one.since, one.served, one.first) > (groups.since, groups.served, groups.first)
+        ORDER BY one.since, one.served, one.first LIMIT $3::integer - 1
+    )
+    UNION ALL
+    (
+        SELECT one.turn, one.since, one.served, one.first FROM turn_waiting AS one
+        WHERE groups.without = 32 AND $3::integer > 1 AND one.pool = $1 AND rough_size(one.smallest, 32) = groups.code
+            AND (one.since, one.served, one.first) > (groups.since, groups.served, groups.first)
+        ORDER BY one.since, one.served, one.first LIMIT $3::integer - 1
+    )
+    UNION ALL
+    (
+        SELECT one.turn, one.since, one.served, one.first FROM turn_waiting AS one
+        WHERE groups.without = 0 AND $3::integer > 1 AND one.pool = $1 AND rough_size(one.smallest, 0) = groups.code
+            AND (one.since, one.served, one.first) > (groups.since, groups.served, groups.first)
+        ORDER BY one.since, one.served, one.first LIMIT $3::integer - 1
+    )
+    ) AS more
+    WHERE groups.turn IS NOT NULL
+) AS line
+ORDER BY line.since, line.served, line.first LIMIT $3::integer
+`
+
+type FrontOfLineUpToParams struct {
+	Pool    string
+	Largest float64
+	AtMost  int
+}
+
+type FrontOfLineUpToRow struct {
+	Turn   string
+	Since  time.Time
+	Served int64
+}
+
+// The same for a place that takes jobs up to a size: the turns that have waited longest
+// among those with a job for it. The sizes up to that one are taken in six parts, from
+// coarse to fine, and each part group by group (rough_size): of each group the first
+// turns, and of these the first. How many groups there are depends on how many digits
+// the sizes have, and not on how many turns wait. Only in the last part each size is a
+// group of its own, and that holds just the sizes less than a millionth below the limit.
+func (q *Queries) FrontOfLineUpTo(ctx context.Context, arg FrontOfLineUpToParams) ([]FrontOfLineUpToRow, error) {
+	rows, err := q.db.Query(ctx, frontOfLineUpTo, arg.Pool, arg.Largest, arg.AtMost)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []FrontOfLineUpToRow{}
+	for rows.Next() {
+		var i FrontOfLineUpToRow
+		if err := rows.Scan(&i.Turn, &i.Since, &i.Served); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const giveTurnBack = `-- name: GiveTurnBack :exec
@@ -253,6 +436,36 @@ func (q *Queries) GivenToSessions(ctx context.Context, sessionIds []int64) ([]Jo
 	return items, nil
 }
 
+const jobsExpired = `-- name: JobsExpired :many
+SELECT public_id FROM job_active WHERE state = 'waiting' AND expires_at <= $1::timestamptz
+ORDER BY expires_at LIMIT $2::integer
+`
+
+type JobsExpiredParams struct {
+	Now    time.Time
+	AtMost int
+}
+
+func (q *Queries) JobsExpired(ctx context.Context, arg JobsExpiredParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, jobsExpired, arg.Now, arg.AtMost)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var public_id string
+		if err := rows.Scan(&public_id); err != nil {
+			return nil, err
+		}
+		items = append(items, public_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const jobsOfSession = `-- name: JobsOfSession :many
 SELECT id, public_id, kind, key, state, pool, fairness_key, size, input, traceparent, created_at, queued_at, expires_at, next_try_at, tries, lost_free_used, sequence, attempt, session_id, given_at, started_at, last_mark_at, last_mark_number, progress, stop_reason, stop_asked_at FROM job_active WHERE session_id = $1 ORDER BY id
 `
@@ -304,15 +517,108 @@ func (q *Queries) JobsOfSession(ctx context.Context, sessionID *int64) ([]JobAct
 	return items, nil
 }
 
-const jobsUnderTimeLimits = `-- name: JobsUnderTimeLimits :many
-SELECT public_id, kind, state, given_at, started_at, last_mark_at, stop_reason, stop_asked_at, expires_at
-FROM job_active WHERE session_id IS NOT NULL
-UNION ALL
-SELECT public_id, kind, state, given_at, started_at, last_mark_at, stop_reason, stop_asked_at, expires_at
-FROM job_active WHERE state = 'waiting' AND expires_at <= $1::timestamptz
+const jobsTooLarge = `-- name: JobsTooLarge :many
+SELECT public_id FROM job_active
+WHERE pool = $1 AND state = 'waiting' AND coalesce(size, 0) > $2::double precision
+ORDER BY coalesce(size, 0)
+LIMIT $3::integer
 `
 
-type JobsUnderTimeLimitsRow struct {
+type JobsTooLargeParams struct {
+	Pool   string
+	Above  float64
+	AtMost int
+}
+
+// Jobs that wait in a pool although they are larger than a size.
+func (q *Queries) JobsTooLarge(ctx context.Context, arg JobsTooLargeParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, jobsTooLarge, arg.Pool, arg.Above, arg.AtMost)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var public_id string
+		if err := rows.Scan(&public_id); err != nil {
+			return nil, err
+		}
+		items = append(items, public_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const jobsWantedElsewhere = `-- name: JobsWantedElsewhere :many
+WITH RECURSIVE found AS (
+    (
+        SELECT one.size, one.job_id FROM job_holder AS one
+        WHERE one.kind = $1 AND one.waits_in = $2::text AND one.pool = $3::text
+            AND one.size > $4::double precision AND one.size <= $5::double precision
+            AND one.released_at IS NULL AND one.pool <> one.waits_in
+        ORDER BY one.size, one.job_id LIMIT 1
+    )
+    UNION ALL
+    SELECT next.size, next.job_id FROM found CROSS JOIN LATERAL (
+        SELECT one.size, one.job_id FROM job_holder AS one
+        WHERE one.kind = $1 AND one.waits_in = $2::text AND one.pool = $3::text
+            AND (one.size, one.job_id) > (found.size, found.job_id) AND one.size <= $5::double precision
+            AND one.released_at IS NULL AND one.pool <> one.waits_in
+        ORDER BY one.size, one.job_id LIMIT 1
+    ) AS next
+)
+SELECT job.public_id FROM found JOIN job_active AS job ON job.id = found.job_id
+WHERE job.state = 'waiting'
+LIMIT $6::integer
+`
+
+type JobsWantedElsewhereParams struct {
+	Kind   *string
+	Here   string
+	Wanted string
+	Above  float64
+	UpTo   float64
+	AtMost int
+}
+
+// Jobs of a kind that wait in one pool while somebody wants them in another, and
+// that are larger than one size and no larger than another. From each job found it
+// goes on to the next, past all the others who want the same.
+func (q *Queries) JobsWantedElsewhere(ctx context.Context, arg JobsWantedElsewhereParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, jobsWantedElsewhere,
+		arg.Kind,
+		arg.Here,
+		arg.Wanted,
+		arg.Above,
+		arg.UpTo,
+		arg.AtMost,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var public_id string
+		if err := rows.Scan(&public_id); err != nil {
+			return nil, err
+		}
+		items = append(items, public_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const jobsWithWorkers = `-- name: JobsWithWorkers :many
+SELECT public_id, kind, state, given_at, started_at, last_mark_at, stop_reason, stop_asked_at
+FROM job_active WHERE session_id IS NOT NULL
+`
+
+type JobsWithWorkersRow struct {
 	PublicID    string
 	Kind        string
 	State       State
@@ -321,20 +627,18 @@ type JobsUnderTimeLimitsRow struct {
 	LastMarkAt  *time.Time
 	StopReason  *StopReason
 	StopAskedAt *time.Time
-	ExpiresAt   *time.Time
 }
 
-// What the timers look at: every job a worker has, and those that expired. Two
-// halves, so that each finds its rows by its own small index.
-func (q *Queries) JobsUnderTimeLimits(ctx context.Context, now time.Time) ([]JobsUnderTimeLimitsRow, error) {
-	rows, err := q.db.Query(ctx, jobsUnderTimeLimits, now)
+// Every job a worker has, for its time limits.
+func (q *Queries) JobsWithWorkers(ctx context.Context) ([]JobsWithWorkersRow, error) {
+	rows, err := q.db.Query(ctx, jobsWithWorkers)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []JobsUnderTimeLimitsRow{}
+	items := []JobsWithWorkersRow{}
 	for rows.Next() {
-		var i JobsUnderTimeLimitsRow
+		var i JobsWithWorkersRow
 		if err := rows.Scan(
 			&i.PublicID,
 			&i.Kind,
@@ -344,7 +648,6 @@ func (q *Queries) JobsUnderTimeLimits(ctx context.Context, now time.Time) ([]Job
 			&i.LastMarkAt,
 			&i.StopReason,
 			&i.StopAskedAt,
-			&i.ExpiresAt,
 		); err != nil {
 			return nil, err
 		}
@@ -359,10 +662,12 @@ func (q *Queries) JobsUnderTimeLimits(ctx context.Context, now time.Time) ([]Job
 const jobsWithoutLiveWorker = `-- name: JobsWithoutLiveWorker :many
 SELECT job_active.public_id FROM job_active
 JOIN worker_session ON worker_session.id = job_active.session_id
-WHERE worker_session.state <> 'live'
+WHERE worker_session.state <> 'live' AND job_active.session_id IS NOT NULL
 ORDER BY job_active.id
 `
 
+// That only jobs with a session are meant, a join alone doesn't tell Postgres, which
+// then reads all that wait.
 func (q *Queries) JobsWithoutLiveWorker(ctx context.Context) ([]string, error) {
 	rows, err := q.db.Query(ctx, jobsWithoutLiveWorker)
 	if err != nil {
@@ -381,6 +686,35 @@ func (q *Queries) JobsWithoutLiveWorker(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const keepLine = `-- name: KeepLine :execrows
+UPDATE job_active SET next_try_at = CASE WHEN expires_at <= $2::timestamptz THEN expires_at END
+WHERE id IN (
+    SELECT due.id FROM job_active AS due
+    WHERE due.pool = $1 AND due.state = 'waiting' AND coalesce(due.next_try_at, due.expires_at) IS NOT NULL
+        AND (due.next_try_at IS NULL OR due.expires_at IS NULL OR due.next_try_at < due.expires_at)
+        AND coalesce(due.next_try_at, due.expires_at) <= $2::timestamptz
+    ORDER BY coalesce(due.next_try_at, due.expires_at)
+    LIMIT $3::integer
+    FOR UPDATE SKIP LOCKED
+)
+`
+
+type KeepLineParams struct {
+	Pool   string
+	Now    time.Time
+	AtMost int
+}
+
+// Brings into line the jobs of a pool whose next try has come, and takes out those
+// that have expired, at most so many. Jobs somebody works on follow with the next look.
+func (q *Queries) KeepLine(ctx context.Context, arg KeepLineParams) (int64, error) {
+	result, err := q.db.Exec(ctx, keepLine, arg.Pool, arg.Now, arg.AtMost)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const liveSessions = `-- name: LiveSessions :many
@@ -463,37 +797,114 @@ func (q *Queries) LockActives(ctx context.Context, publicIds []string) ([]JobAct
 	return items, nil
 }
 
+const lockTurns = `-- name: LockTurns :exec
+INSERT INTO turn (pool, fairness_key, served_at)
+SELECT DISTINCT $1::text, named.key, $2::timestamptz
+FROM (SELECT unnest($3::text[]) AS key) AS named
+ORDER BY named.key
+ON CONFLICT (pool, fairness_key) DO UPDATE SET pool = excluded.pool WHERE false
+`
+
+type LockTurnsParams struct {
+	Pool         string
+	ServedAt     time.Time
+	FairnessKeys []string
+}
+
+// Makes sure that some turns have a row and that these are ours, in one order: so two
+// who hand out jobs at the same time don't wait for each other in a circle.
+func (q *Queries) LockTurns(ctx context.Context, arg LockTurnsParams) error {
+	_, err := q.db.Exec(ctx, lockTurns, arg.Pool, arg.ServedAt, arg.FairnessKeys)
+	return err
+}
+
 const loseSilentSessions = `-- name: LoseSilentSessions :many
 UPDATE worker_session SET state = 'lost'
 WHERE id IN (
     SELECT silent.id FROM worker_session AS silent
     WHERE silent.state = 'live' AND silent.last_seen_at <= $1
     ORDER BY silent.id
-    FOR UPDATE
+    FOR NO KEY UPDATE SKIP LOCKED
 )
-RETURNING id, worker, session, pools, slots, max_size, build, state, hello_at, last_seen_at
+RETURNING id
 `
 
-func (q *Queries) LoseSilentSessions(ctx context.Context, silentSince time.Time) ([]WorkerSession, error) {
+// It waits for nobody: a session that somebody holds at this moment is just giving a
+// sign of life, being given a job, or saying bye.
+func (q *Queries) LoseSilentSessions(ctx context.Context, silentSince time.Time) ([]int64, error) {
 	rows, err := q.db.Query(ctx, loseSilentSessions, silentSince)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []WorkerSession{}
+	items := []int64{}
 	for rows.Next() {
-		var i WorkerSession
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const oldestOfTurns = `-- name: OldestOfTurns :many
+SELECT DISTINCT job.id, asked.turn::text AS turn, job.queued_at, job.size
+FROM (SELECT unnest($2::text[]) AS turn, unnest($3::double precision[]) AS largest) AS asked
+CROSS JOIN LATERAL (
+    SELECT front.id, front.queued_at, front.size FROM (
+        SELECT one.id, one.queued_at, coalesce(one.size, 0)::double precision AS size, one.expires_at FROM job_active AS one
+        WHERE one.pool = $1 AND turn_of(one.fairness_key, one.id) = asked.turn AND one.state = 'waiting' AND one.next_try_at IS NULL
+        ORDER BY one.queued_at, one.id LIMIT $4::integer
+    ) AS front
+    WHERE front.size <= asked.largest AND (front.expires_at IS NULL OR front.expires_at > $5::timestamptz)
+    ORDER BY front.queued_at, front.id LIMIT $6::integer
+) AS job
+ORDER BY job.queued_at, job.id
+`
+
+type OldestOfTurnsParams struct {
+	Pool    string
+	Turns   []string
+	Largest []float64
+	LookAt  int
+	Now     time.Time
+	ForEach int
+}
+
+type OldestOfTurnsRow struct {
+	ID       int64
+	Turn     string
+	QueuedAt time.Time
+	Size     float64
+}
+
+// The oldest jobs of some turns, each up to a size, for each turn so many. It looks
+// only so far into a turn: SmallOfTurns finds what lies behind that.
+func (q *Queries) OldestOfTurns(ctx context.Context, arg OldestOfTurnsParams) ([]OldestOfTurnsRow, error) {
+	rows, err := q.db.Query(ctx, oldestOfTurns,
+		arg.Pool,
+		arg.Turns,
+		arg.Largest,
+		arg.LookAt,
+		arg.Now,
+		arg.ForEach,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []OldestOfTurnsRow{}
+	for rows.Next() {
+		var i OldestOfTurnsRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.Worker,
-			&i.Session,
-			&i.Pools,
-			&i.Slots,
-			&i.MaxSize,
-			&i.Build,
-			&i.State,
-			&i.HelloAt,
-			&i.LastSeenAt,
+			&i.Turn,
+			&i.QueuedAt,
+			&i.Size,
 		); err != nil {
 			return nil, err
 		}
@@ -555,7 +966,7 @@ func (q *Queries) SaveSession(ctx context.Context, arg SaveSessionParams) (Worke
 }
 
 const seeSession = `-- name: SeeSession :one
-UPDATE worker_session SET last_seen_at = $3, state = 'live'
+UPDATE worker_session SET last_seen_at = greatest(last_seen_at, $3), state = 'live'
 WHERE worker = $1 AND session = $2 AND state <> 'gone'
 RETURNING id, worker, session, pools, slots, max_size, build, state, hello_at, last_seen_at
 `
@@ -566,7 +977,8 @@ type SeeSessionParams struct {
 	LastSeenAt time.Time
 }
 
-// A sign of life, which also brings back a session that was lost.
+// A sign of life, which also brings back a session that was lost. Of two at once the
+// later one counts.
 func (q *Queries) SeeSession(ctx context.Context, arg SeeSessionParams) (WorkerSession, error) {
 	row := q.db.QueryRow(ctx, seeSession, arg.Worker, arg.Session, arg.LastSeenAt)
 	var i WorkerSession
@@ -596,6 +1008,72 @@ func (q *Queries) SessionIsLive(ctx context.Context, id int64) (bool, error) {
 	return exists, err
 }
 
+const smallOfTurns = `-- name: SmallOfTurns :many
+SELECT DISTINCT job.id, asked.turn::text AS turn, job.queued_at, job.size
+FROM (SELECT unnest($2::text[]) AS turn, unnest($3::double precision[]) AS largest) AS asked
+CROSS JOIN LATERAL (
+    SELECT small.id, small.queued_at, small.size FROM (
+        SELECT one.id, one.queued_at, coalesce(one.size, 0)::double precision AS size, one.expires_at FROM job_active AS one
+        WHERE one.pool = $1 AND turn_of(one.fairness_key, one.id) = asked.turn AND one.state = 'waiting' AND one.next_try_at IS NULL
+            AND coalesce(one.size, 0) <= asked.largest
+        ORDER BY coalesce(one.size, 0) LIMIT $4::integer
+    ) AS small
+    WHERE small.expires_at IS NULL OR small.expires_at > $5::timestamptz
+    ORDER BY small.queued_at, small.id LIMIT $6::integer
+) AS job
+ORDER BY job.queued_at, job.id
+`
+
+type SmallOfTurnsParams struct {
+	Pool    string
+	Turns   []string
+	Largest []float64
+	LookAt  int
+	Now     time.Time
+	ForEach int
+}
+
+type SmallOfTurnsRow struct {
+	ID       int64
+	Turn     string
+	QueuedAt time.Time
+	Size     float64
+}
+
+// The same for turns that begin with very many jobs too large: of their smallest jobs
+// the oldest.
+func (q *Queries) SmallOfTurns(ctx context.Context, arg SmallOfTurnsParams) ([]SmallOfTurnsRow, error) {
+	rows, err := q.db.Query(ctx, smallOfTurns,
+		arg.Pool,
+		arg.Turns,
+		arg.Largest,
+		arg.LookAt,
+		arg.Now,
+		arg.ForEach,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SmallOfTurnsRow{}
+	for rows.Next() {
+		var i SmallOfTurnsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Turn,
+			&i.QueuedAt,
+			&i.Size,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const takeTurn = `-- name: TakeTurn :exec
 INSERT INTO turn (pool, fairness_key, served_at) VALUES ($1, $2, $3)
 ON CONFLICT (pool, fairness_key) DO UPDATE SET served = DEFAULT, served_at = excluded.served_at
@@ -612,91 +1090,41 @@ func (q *Queries) TakeTurn(ctx context.Context, arg TakeTurnParams) error {
 	return err
 }
 
-const turns = `-- name: Turns :many
-SELECT fairness_key, served, served_at FROM turn WHERE pool = $1 AND fairness_key = ANY ($2::text[])
+const workersOfPools = `-- name: WorkersOfPools :many
+SELECT
+    pool::text AS pool, coalesce(build, '')::text AS build,
+    coalesce(max_size, 'infinity')::double precision AS largest,
+    bool_or(state = 'live' AND last_seen_at > $1::timestamptz)::boolean AS live,
+    max(last_seen_at)::timestamptz AS last_seen_at
+FROM worker_session, unnest(pools) AS pool
+GROUP BY pool, coalesce(build, ''), coalesce(max_size, 'infinity')
 `
 
-type TurnsParams struct {
-	Pool string
-	Keys []string
-}
-
-type TurnsRow struct {
-	FairnessKey string
-	Served      int64
-	ServedAt    time.Time
-}
-
-func (q *Queries) Turns(ctx context.Context, arg TurnsParams) ([]TurnsRow, error) {
-	rows, err := q.db.Query(ctx, turns, arg.Pool, arg.Keys)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []TurnsRow{}
-	for rows.Next() {
-		var i TurnsRow
-		if err := rows.Scan(&i.FairnessKey, &i.Served, &i.ServedAt); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const waitingToBePlaced = `-- name: WaitingToBePlaced :many
-SELECT id, turn_key, queued_at, size FROM (
-    SELECT id, queued_at, size,
-        coalesce('key:' || fairness_key, 'job:' || id)::text AS turn_key,
-        row_number() OVER (PARTITION BY coalesce('key:' || fairness_key, 'job:' || id) ORDER BY queued_at, id) AS nth
-    FROM job_active
-    WHERE pool = $1 AND state = 'waiting'
-        AND (next_try_at IS NULL OR next_try_at <= $2::timestamptz)
-        AND (expires_at IS NULL OR expires_at > $2::timestamptz)
-        AND ($3::double precision IS NULL OR coalesce(size, 0) <= $3)
-) AS waiting
-WHERE nth <= $4::integer
-ORDER BY queued_at, id
-`
-
-type WaitingToBePlacedParams struct {
+type WorkersOfPoolsRow struct {
 	Pool       string
-	Now        time.Time
-	Largest    *float64
-	ForEachKey int
+	Build      string
+	Largest    float64
+	Live       bool
+	LastSeenAt time.Time
 }
 
-type WaitingToBePlacedRow struct {
-	ID       int64
-	TurnKey  string
-	QueuedAt time.Time
-	Size     *float64
-}
-
-// For each fairness key its oldest jobs that some place could take. A key that
-// has thousands waiting can't push the others out of sight.
-func (q *Queries) WaitingToBePlaced(ctx context.Context, arg WaitingToBePlacedParams) ([]WaitingToBePlacedRow, error) {
-	rows, err := q.db.Query(ctx, waitingToBePlaced,
-		arg.Pool,
-		arg.Now,
-		arg.Largest,
-		arg.ForEachKey,
-	)
+// What is known of the workers of each pool, by the build they run and the
+// largest job they take.
+func (q *Queries) WorkersOfPools(ctx context.Context, silentSince time.Time) ([]WorkersOfPoolsRow, error) {
+	rows, err := q.db.Query(ctx, workersOfPools, silentSince)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []WaitingToBePlacedRow{}
+	items := []WorkersOfPoolsRow{}
 	for rows.Next() {
-		var i WaitingToBePlacedRow
+		var i WorkersOfPoolsRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.TurnKey,
-			&i.QueuedAt,
-			&i.Size,
+			&i.Pool,
+			&i.Build,
+			&i.Largest,
+			&i.Live,
+			&i.LastSeenAt,
 		); err != nil {
 			return nil, err
 		}

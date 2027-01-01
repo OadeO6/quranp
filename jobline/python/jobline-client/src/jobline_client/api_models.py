@@ -95,7 +95,7 @@ class NewJob(BaseModel):
     """
     pool: str | None = None
     """
-    Needed only when the kind may run in more than one pool.
+    Where this holder wants the job to run; needed only when the kind may run in more than one pool. A job that waits elsewhere for others moves here if the configuration allows it, or if no worker there can take it, but only once this pool has a usable worker. If the pool can't work, this holder alone is told that its job failed with `pool_unavailable`, and the job goes on for the others.
     """
     fairness_key: Annotated[str | None, Field(max_length=200, min_length=1)] = None
     """
@@ -136,6 +136,12 @@ class JobTimes(BaseModel):
 
 
 class Release(BaseModel):
+    holder: Annotated[str, Field(max_length=200, min_length=1)]
+
+
+class ReleaseByKey(BaseModel):
+    kind: Annotated[str, Field(max_length=100, min_length=1)]
+    key: Annotated[str, Field(max_length=500, min_length=1)]
     holder: Annotated[str, Field(max_length=200, min_length=1)]
 
 
@@ -192,7 +198,7 @@ class JobChanged(BaseModel):
     key: str
     holders: Annotated[list[str], Field(min_length=1)]
     """
-    Whom the event is for: everyone who needs the job, or, once nobody does, the last to let go.
+    Whom the event is for: everyone who needs the job, or, once nobody does, the last to let go. What it says holds for them alone: `failed` with `pool_unavailable` can come to those who asked for a pool that can't work, while the job goes on for others.
     """
     sequence: Annotated[int, Field(ge=1)]
     """

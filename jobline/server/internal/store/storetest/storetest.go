@@ -3,15 +3,20 @@ package storetest
 
 import (
 	"context"
-	"crypto/rand"
 	"fmt"
 	"io"
 	"log"
+	"math/rand/v2"
 	"net"
 	"net/netip"
+	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -23,24 +28,97 @@ import (
 	"jobline/server/internal/store"
 )
 
-const (
-	image    = "postgres:18.7-trixie"
-	template = "jobline_template"
-)
+const image = "postgres:18.7-trixie"
+
+// shared is the server that the tests of one program share, and what this
+// program has on it.
+//
+// Several programs may use the server at the same time, and it may outlive them
+// all. So each holds a lock on it for as long as it lives, and names its databases
+// after that lock. Every program begins by dropping those whose lock nobody holds:
+// one that was killed could take nothing with it. The Python libraries' tests go
+// by the same names and locks (jobline_testing.databases).
+type shared struct {
+	url  string
+	run  int64
+	held *pgx.Conn // never used again: the lock is free when it ends
+	made atomic.Int64
+}
 
 // server starts one Postgres for all tests of a package; testcontainers removes
-// it when the test program ends, however it ends.
-var server = sync.OnceValues(func() (string, error) {
+// it when the test program ends, however it ends. If TEST_POSTGRES names a server,
+// such as postgresql://user:password@127.0.0.1:5432, the tests use that one, which
+// saves the start on a slow machine.
+var server = sync.OnceValues(func() (*shared, error) {
 	ctx := context.Background()
-	_, url, err := start(ctx)
+	url, err := os.Getenv("TEST_POSTGRES")+"/postgres?sslmode=disable", error(nil)
+	if os.Getenv("TEST_POSTGRES") == "" {
+		_, url, err = start(ctx)
+	}
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	if err := prepareTemplate(ctx, url); err != nil {
-		return "", err
+	s := &shared{url: url, run: rand.Int64()} //nolint:gosec // a name, and nothing secret
+	if s.held, err = pgx.Connect(ctx, url); err != nil {
+		return nil, fmt.Errorf("connect: %w", err)
 	}
-	return url, nil
+	if _, err := s.held.Exec(ctx, "SELECT pg_advisory_lock($1)", s.run); err != nil {
+		return nil, fmt.Errorf("take this program's lock: %w", err)
+	}
+	if err := s.dropLeftovers(ctx); err != nil {
+		return nil, err
+	}
+	return s, s.prepareTemplate(ctx)
 })
+
+var ofARun = regexp.MustCompile("^test_([0-9a-f]{16})_")
+
+// name is that of a database of this program.
+func (s *shared) name(which string) string { return fmt.Sprintf("test_%016x_%s", s.run, which) }
+
+// dropLeftovers drops the databases of programs that aren't there any more.
+func (s *shared) dropLeftovers(ctx context.Context) error {
+	rows, err := s.held.Query(ctx, "SELECT datname::text FROM pg_database")
+	if err != nil {
+		return fmt.Errorf("list the databases: %w", err)
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("list the databases: %w", err)
+	}
+	ofRuns := make(map[int64][]string)
+	for _, name := range names {
+		if found := ofARun.FindStringSubmatch(name); found != nil {
+			run, err := strconv.ParseInt(found[1], 16, 64)
+			if err != nil {
+				continue // it begins like one of ours, and isn't
+			}
+			ofRuns[run] = append(ofRuns[run], name)
+		}
+	}
+	for run, names := range ofRuns {
+		var free bool
+		if err := s.held.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", run).Scan(&free); err != nil {
+			return fmt.Errorf("ask for a lock: %w", err)
+		}
+		if !free {
+			continue // it is alive, or somebody else is dropping them
+		}
+		for _, name := range names {
+			if err := drop(ctx, s.url, name); err != nil {
+				return err
+			}
+		}
+		if _, err := s.held.Exec(ctx, "SELECT pg_advisory_unlock($1)", run); err != nil {
+			return fmt.Errorf("give a lock back: %w", err)
+		}
+	}
+	return nil
+}
+
+func drop(ctx context.Context, url, name string) error {
+	return execute(ctx, url, "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)")
+}
 
 func start(ctx context.Context, more ...testcontainers.ContainerCustomizer) (*postgres.PostgresContainer, string, error) {
 	options := append([]testcontainers.ContainerCustomizer{
@@ -95,12 +173,14 @@ func freePort(ctx context.Context) (string, error) {
 	return port, nil
 }
 
+const template = "template"
+
 // prepareTemplate migrates one database that every test's database is a copy of.
-func prepareTemplate(ctx context.Context, url string) error {
-	if err := execute(ctx, url, "CREATE DATABASE "+template); err != nil {
+func (s *shared) prepareTemplate(ctx context.Context) error {
+	if err := execute(ctx, s.url, "CREATE DATABASE "+s.name(template)); err != nil {
 		return err
 	}
-	pool, err := store.Open(ctx, withDatabase(url, template))
+	pool, err := store.Open(ctx, withDatabase(s.url, s.name(template)))
 	if err != nil {
 		return fmt.Errorf("open the template: %w", err)
 	}
@@ -111,18 +191,28 @@ func prepareTemplate(ctx context.Context, url string) error {
 	return nil
 }
 
-// NewURL returns the address of a new database with Jobline's layout.
+// NewURL returns the address of a new database with Jobline's layout. It is
+// dropped when the test ends.
 func NewURL(t testing.TB) string {
 	t.Helper()
-	url, err := server()
+	s, err := server()
 	if err != nil {
 		t.Fatal(err)
 	}
-	name := "test_" + strings.ToLower(rand.Text())
-	if err := execute(t.Context(), url, fmt.Sprintf("CREATE DATABASE %s TEMPLATE %s", name, template)); err != nil {
+	name := s.name(strconv.FormatInt(s.made.Add(1), 10))
+	if err := execute(t.Context(), s.url, fmt.Sprintf("CREATE DATABASE %s TEMPLATE %s", name, s.name(template))); err != nil {
 		t.Fatal(err)
 	}
-	return withDatabase(url, name)
+	t.Cleanup(func() {
+		// The test's own context is over by now.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), time.Minute)
+		defer cancel()
+		if err := drop(ctx, s.url, name); err != nil {
+			// That says nothing about what was tested, and the next program drops it.
+			t.Logf("a database stays behind for now: %v", err)
+		}
+	})
+	return withDatabase(s.url, name)
 }
 
 // New returns an open pool on a new database with Jobline's layout.

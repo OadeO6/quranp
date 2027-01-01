@@ -28,6 +28,8 @@ from sqlalchemy.exc import ArgumentError
 
 _DURATION = re.compile(r"(\d+)(s|m|h|d)")
 _LONGEST_LINK = timedelta(days=7)
+_SMALLEST_PART = 5 * 1024 * 1024  # S3's own limit, except for the last part
+_MOST_PARTS = 1000  # each has a link, and all links are one answer
 _UNITS = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}
 
 
@@ -50,7 +52,23 @@ class Uploads(_Section):
     """How files get into storage."""
 
     largest_file: Annotated[ByteSize, Field(gt=0)]
+    one_link_up_to: Annotated[ByteSize, Field(gt=0)]
+    """A larger file is uploaded in parts, each with a link of its own."""
+    part_size: Annotated[ByteSize, Field(ge=_SMALLEST_PART)]
     link_works_for: Duration
+
+    @model_validator(mode="after")
+    def _parts_are_few(self) -> Self:
+        if self.largest_file > _MOST_PARTS * self.part_size:
+            message = f"part_size: the largest file would need more than {_MOST_PARTS} parts"
+            raise ValueError(message)
+        return self
+
+
+class Processing(_Section):
+    """What is done with a file."""
+
+    longest_recording: Duration
 
 
 class Repeats(_Section):
@@ -70,13 +88,15 @@ class Config(_Section):
     """What `config/backend.yaml` says."""
 
     uploads: Uploads
+    processing: Processing
     repeats: Repeats
     outbox: Outbox
 
     @model_validator(mode="after")
     def _lifetimes_fit(self) -> Self:
-        if self.uploads.link_works_for > _LONGEST_LINK:
-            message = "uploads.link_works_for: S3 signs links for 7 days at most"
+        # Not quite that long, because a link is made to last a little longer than we say.
+        if self.uploads.link_works_for >= _LONGEST_LINK:
+            message = "uploads.link_works_for: S3 signs links for less than 7 days"
             raise ValueError(message)
         if self.repeats.kept_for > self.uploads.link_works_for:
             message = "repeats.kept_for: a repeated answer would hold a link that is dead already"
@@ -117,6 +137,8 @@ class Environment(BaseSettings):
     """The public API. Port 0 takes a free one."""
     internal_port: int = 8001
     """Metrics and Jobline's events. Never publish this port."""
+    docs_page: bool = False
+    """Whether the public API shows a page at /docs to try it out. For development."""
     log_level: str = "info"
     build: str = "unknown"
 

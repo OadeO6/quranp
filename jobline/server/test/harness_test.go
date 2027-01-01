@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -91,6 +92,22 @@ func newSite(t testing.TB, database string) *site {
 	s.command("keys", "add", "-from-env", "CLIENT_KEY", "client", "app")
 	s.command("keys", "add", "-from-env", "WORKER_KEY", "worker", "w")
 	return s
+}
+
+// configure changes the configuration that the next servers read.
+func (s *site) configure(from, to string) {
+	s.t.Helper()
+	raw, err := os.ReadFile(s.config)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	changed := strings.ReplaceAll(string(raw), from, to)
+	if changed == string(raw) {
+		s.t.Fatalf("the configuration doesn't say %q", from)
+	}
+	if err := os.WriteFile(s.config, []byte(changed), 0o600); err != nil {
+		s.t.Fatal(err)
+	}
 }
 
 func newSiteOnSharedPostgres(t *testing.T) *site {
@@ -202,6 +219,12 @@ func (p *server) stop() time.Duration {
 	return time.Since(start)
 }
 
+// answers says whether it has started: a spare isn't ready, and answers.
+func (p *server) answers() bool {
+	status, _ := p.get("/healthz", "")
+	return status == http.StatusOK
+}
+
 func (p *server) ready() bool {
 	status, _ := p.get("/readyz", "")
 	return status == http.StatusOK
@@ -223,6 +246,11 @@ func (p *server) get(path, key string) (int, string) {
 	body, _ := io.ReadAll(answer.Body)
 	return answer.StatusCode, string(body)
 }
+
+// inTheEnd is how long a test waits for something that has to happen, when how
+// soon isn't what it is about. A busy machine takes its time, and only a program
+// that hangs takes this long. Where the time is what we promise, a test names it.
+const inTheEnd = 2 * time.Minute
 
 func eventually(t testing.TB, within time.Duration, what string, ok func() bool) {
 	t.Helper()

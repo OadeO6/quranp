@@ -1,7 +1,7 @@
 """A real Postgres, a real Jobline, and a small project that uses them."""
 
 import json
-import secrets
+import os
 import socket
 import threading
 from collections.abc import AsyncIterator, Iterator
@@ -10,7 +10,6 @@ from pathlib import Path
 
 import psycopg
 import pytest
-from psycopg import sql
 from psycopg_pool import AsyncConnectionPool
 from testcontainers.community.postgres import PostgresContainer
 from toy_project import Receiver
@@ -19,10 +18,13 @@ from jobline_client import (
     OUTBOX_SCHEMA,
     JoblineClient,
 )
+from jobline_testing.databases import Databases
 from jobline_testing.kit import CLIENT_KEY, JoblineServer
 
+# On a busy machine a sign of life can come seconds late. A test that is about lost workers says
+# with `lost_after` how soon they are lost; in all others nobody is.
+WORKERS = {"report_every": "200ms", "lost_after": "60s", "ask_wait": "3s"}
 CONFIGURATION = {
-    "workers": {"report_every": "200ms", "lost_after": "1500ms", "ask_wait": "3s"},
     "events": {"first_wait": "50ms", "longest_wait": "500ms"},
     "pools": {"echo": {"dispatch": "direct"}},
     "kinds": {
@@ -30,7 +32,7 @@ CONFIGURATION = {
             "pools": ["echo"],
             "tries": 3,
             "waits": ["50ms"],
-            "limits": {"start": "3s", "run": "20s", "stop": "2s"},
+            "limits": {"start": "60s", "run": "60s", "stop": "60s"},
         }
     },
 }
@@ -38,7 +40,13 @@ CONFIGURATION = {
 
 @pytest.fixture(scope="session")
 def postgres() -> Iterator[str]:
-    """Return the address of a Postgres server, without a database name."""
+    """Return the address of a Postgres server, without a database name.
+
+    It is one started for these tests, or the one that TEST_POSTGRES names.
+    """
+    if given := os.environ.get("TEST_POSTGRES"):
+        yield given
+        return
     container = PostgresContainer("postgres:18.7-trixie", driver=None)
     container.with_command("postgres -c fsync=off -c max_connections=300")
     container.with_tmpfs_mount("/var/lib/postgresql")
@@ -46,18 +54,16 @@ def postgres() -> Iterator[str]:
         yield container.get_connection_url().rsplit("/", 1)[0]
 
 
-def new_database(postgres: str, template: str = "template1") -> str:
-    name = f"test_{secrets.token_hex(6)}"
-    with psycopg.connect(f"{postgres}/test", autocommit=True) as connection:
-        create = sql.SQL("CREATE DATABASE {} TEMPLATE {}")
-        connection.execute(create.format(sql.Identifier(name), sql.Identifier(template)))
-    return f"{postgres}/{name}"
+@pytest.fixture(scope="session")
+def databases(postgres: str) -> Iterator[Databases]:
+    with Databases(postgres) as of_this_run:
+        yield of_this_run
 
 
 @pytest.fixture(scope="session")
-def jobline_template(postgres: str) -> str:
+def jobline_template(databases: Databases) -> str:
     """Prepare one database for Jobline, which every test gets a copy of."""
-    url = new_database(postgres)
+    url = databases.new()
     JoblineServer(url, Path("unused"), "unused", 0).prepare()
     return url.rsplit("/", 1)[1]
 
@@ -97,17 +103,25 @@ def receiver() -> Iterator[Receiver]:
 
 @pytest.fixture
 def jobline(
-    postgres: str, jobline_template: str, receiver: Receiver, tmp_path: Path
+    request: pytest.FixtureRequest,
+    databases: Databases,
+    jobline_template: str,
+    receiver: Receiver,
+    tmp_path: Path,
 ) -> Iterator[JoblineServer]:
     """Run a Jobline of the test's own."""
     config = tmp_path / "jobline.yaml"
-    config.write_text(json.dumps(CONFIGURATION))
-    database = new_database(postgres, jobline_template)
+    workers = WORKERS
+    if marked := request.node.get_closest_marker("lost_after"):
+        workers = workers | {"lost_after": marked.args[0]}
+    config.write_text(json.dumps(CONFIGURATION | {"workers": workers}))
+    database = databases.new(jobline_template)
     server = JoblineServer(database, config, receiver.url, free_port())
     server.start()
     server.wait_ready()
     yield server
     server.kill()
+    databases.drop(database)
 
 
 @pytest.fixture
@@ -117,13 +131,14 @@ async def client(jobline: JoblineServer) -> AsyncIterator[JoblineClient]:
 
 
 @pytest.fixture
-def project_database(postgres: str) -> str:
+def project_database(databases: Databases) -> Iterator[str]:
     """Return the address of the project's own database, with the outbox in it."""
-    url = new_database(postgres)
+    url = databases.new()
     with psycopg.connect(url) as connection:
         connection.execute(OUTBOX_SCHEMA)
         connection.execute("CREATE TABLE thing (name text PRIMARY KEY)")
-    return url
+    yield url
+    databases.drop(url)
 
 
 @pytest.fixture

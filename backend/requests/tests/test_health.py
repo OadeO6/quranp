@@ -10,7 +10,13 @@ import httpx
 import psycopg
 import pytest
 from fakes import FakeStorage
-from support import OPERATOR_KEY, Caller, client_of, settings_for
+from support import (
+    OPERATOR_KEY,
+    Caller,
+    client_of,
+    settings_for,
+    until_the_operator_is_known,
+)
 
 from quranp_backend.app import make_public_app
 from quranp_backend.platform.health import Readiness
@@ -43,6 +49,7 @@ async def healthy(
     async with open_backend(settings_for(database, jobline=jobline), storage=storage) as backend:
         await backend.guests.add_operator("ada", OPERATOR_KEY)
         async with client_of(make_public_app(backend)) as http:
+            await until_the_operator_is_known(http)
             yield http
 
 
@@ -75,6 +82,7 @@ async def test_ready_names_what_is_away_and_recovers(
         return [name for name, found in checks.items() if not found["ok"]]
 
     storage.broken = True
+    await asyncio.sleep(1.1)  # an answer is kept for a second
     status, body = await ready(healthy)
     assert (status, failing(body)) == (503, ["storage"])
     storage.broken = False
@@ -100,9 +108,10 @@ async def test_an_operator_learns_them_also_without_the_database(
     async with open_backend(settings_for(database, jobline=jobline), storage=storage) as backend:
         await backend.guests.add_operator("ada", OPERATOR_KEY)
         async with client_of(make_public_app(backend)) as http:
+            await until_the_operator_is_known(http)
             assert (await ready(http))[0] == 200
             name = database.rsplit("/", 1)[1]
-            with psycopg.connect(f"{postgres}/test", autocommit=True) as connection:
+            with psycopg.connect(f"{postgres}/postgres", autocommit=True) as connection:
                 connection.execute(f"ALTER DATABASE {name} ALLOW_CONNECTIONS false")
                 connection.execute(
                     "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s",
