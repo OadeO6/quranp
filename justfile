@@ -9,7 +9,9 @@ export UV_LOCKED := "1"
 # Images say which commit they were built from.
 export BUILD := `git rev-parse --short HEAD`
 
-compose := "docker compose -f dev/compose.yml"
+# With the engine's bundle, if QURAN_ENGINE_BUNDLE names its folder.
+bundle := if env("QURAN_ENGINE_BUNDLE", "") == "" { "" } else { " -f dev/bundle.yml" }
+compose := "docker compose -f dev/compose.yml" + bundle
 observed := compose + " -f dev/observability.yml"
 golangci := "go tool -modfile=tools/go.mod golangci-lint"
 

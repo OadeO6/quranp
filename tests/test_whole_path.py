@@ -3,11 +3,17 @@
 import json
 import secrets
 import time
+from collections.abc import Iterator
+from typing import Any
 
 import httpx
+import pytest
 from collector import Span
 from conftest import Together
-from programs import OPERATOR, eventually
+from programs import IN_THE_END, OPERATOR, eventually
+from recordings import sound
+
+from quranp_contracts.result_v1 import Result
 
 
 def test_a_file_from_its_registration_to_its_confirmation(together: Together) -> None:
@@ -29,6 +35,110 @@ def test_a_file_from_its_registration_to_its_confirmation(together: Together) ->
         assert http.post(f"{file}/complete", headers=mine).json()["state"] == "uploaded"
         assert http.get(file, headers=mine).json()["state"] == "uploaded"
         assert http.get(file, headers=theirs).status_code == 404
+
+
+def upload(http: httpx.Client, body: bytes, kind: str = "audio") -> str:
+    """Register, upload and confirm a file, in as many parts as the backend says."""
+    message = {"kind": kind, "size": len(body), "content_type": "audio/wav"}
+    new = http.post("/v1/files", json=message).json()
+    parts = new["upload"].get("parts")
+    if parts is None:
+        link = new["upload"]
+        assert httpx.put(link["url"], content=body, headers=link["headers"]).is_success
+        confirmed = http.post(f"/v1/files/{new['file']}/complete")
+    else:
+        tags = []
+        for part in parts:
+            piece = body[part["first_byte"] : part["first_byte"] + part["size"]]
+            sent = httpx.put(part["url"], content=piece, headers=part["headers"])
+            assert sent.is_success, sent.text
+            tags.append({"number": part["number"], "etag": sent.headers["ETag"]})
+        confirmed = http.post(f"/v1/files/{new['file']}/complete", json={"parts": tags})
+    assert confirmed.json()["state"] == "uploaded", confirmed.text
+    return str(new["file"])
+
+
+def ask(http: httpx.Client, file: str, mode: str = "cpu", **headers: str) -> str:
+    """Ask for processing."""
+    message = {"file": file, "mode": mode}
+    answer = http.post("/v1/requests", json=message, headers=headers)
+    assert answer.status_code == 202, answer.text
+    return str(answer.json()["id"])
+
+
+def over(http: httpx.Client, request: str, within: float = IN_THE_END) -> dict[str, Any]:
+    """Follow a request to its end, which on a busy machine takes long."""
+    seen: dict[str, Any] = {}
+
+    def is_over() -> bool:
+        seen.update(http.get(f"/v1/requests/{request}").json())
+        return "poll_after" not in seen or seen["state"] in {"done", "failed", "cancelled"}
+
+    try:
+        eventually(f"{request} is over", is_over, within)
+    except AssertionError as error:
+        message = f"{error}; it is {seen}"
+        raise AssertionError(message) from None
+    return dict(http.get(f"/v1/requests/{request}").json())
+
+
+@pytest.fixture
+def guest(together: Together) -> Iterator[httpx.Client]:
+    with httpx.Client(base_url=together.backend.url, timeout=20) as http:
+        http.headers["Authorization"] = f"Bearer {http.post('/v1/guests').json()['token']}"
+        yield http
+
+
+def test_from_a_recording_to_its_captions(together: Together, guest: httpx.Client) -> None:
+    """In parts, through every program, as one trace; then a second time from what is there."""
+    file = upload(guest, sound(80, 220))  # 7 MB
+    trace_id = secrets.token_hex(16)
+    request = ask(guest, file, traceparent=f"00-{trace_id}-{secrets.token_hex(8)}-01")
+    seen = over(guest, request)
+    assert (seen["state"], seen["reused"]) == ("done", False), seen
+    result = guest.get(f"/v1/requests/{request}/result").json()
+    assert Result.model_validate(result).translations["made_up"].text == ["1", "2"]
+
+    way = [
+        ("quranp-backend", "POST /v1/requests"),
+        ("jobline", "POST /v1/jobs"),
+        ("quranp-extract-worker", "job extract"),
+        ("quranp-extract-worker", "fetch"),
+        ("quranp-extract-worker", "store"),
+        ("process-worker", "job process"),
+        ("quranp-backend", "POST /internal/jobline/events"),
+        ("quranp-backend", "finish request"),
+    ]
+
+    def whole() -> bool:
+        spans = together.traces.of(trace_id)
+        known = {span.id for span in spans}
+        first = {span.name for span in spans if span.parent not in known}
+        steps = {(span.service, span.name) for span in spans}
+        return steps.issuperset(way) and first == {"POST /v1/requests"}
+
+    eventually("the trace is whole", whole)
+
+    again = over(guest, ask(guest, file))
+    assert (again["state"], again["reused"]) == ("done", True)
+
+
+def test_what_is_wrong_with_a_file_is_said(guest: httpx.Client) -> None:
+    seen = over(guest, ask(guest, upload(guest, b"not a recording at all" * 100)))
+    assert (seen["state"], seen["reason"]) == ("failed", "not_audio")
+
+
+def test_content_that_was_exchanged_is_refused(guest: httpx.Client) -> None:
+    body = sound(3, 330)
+    message = {"kind": "audio", "size": len(body), "content_type": "audio/wav"}
+    new = guest.post("/v1/files", json=message).json()
+    link = new["upload"]
+    httpx.put(link["url"], content=body, headers=link["headers"])
+    guest.post(f"/v1/files/{new['file']}/complete")
+    # The link still works, and this has the right size and type.
+    assert httpx.put(link["url"], content=sound(3, 440), headers=link["headers"]).is_success
+    seen = over(guest, ask(guest, new["file"]))
+    assert (seen["state"], seen["reason"]) == ("failed", "file_changed")
 
 
 def test_one_request_is_one_trace_through_every_program(together: Together) -> None:
@@ -113,7 +223,7 @@ def test_an_answer_on_an_open_connection_comes_at_once(together: Together) -> No
 
 
 def test_everybody_leaves_when_asked(together: Together) -> None:
-    for program in (*together.workers, together.backend):
+    for program in together.everything[::-1]:
         assert program.stop() == 0, program.log[-2000:]
         program.start()
     together.backend.wait_ready()

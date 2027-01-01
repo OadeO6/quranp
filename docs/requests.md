@@ -33,7 +33,7 @@ The API faces the internet, so it needs to know who is calling before accounts e
 
 ## While it runs
 
-The front end **asks**: the state, the progress, the time spent so far, the expected time left. Each answer says when to ask next (`poll_after`: about 2 s while processing, longer while waiting in a queue), so a phone never asks more than it needs to. The answer comes from *requests*' own database and costs almost nothing.
+The front end **asks**: the state, the progress, the time spent so far, the expected time left. Each answer says when to ask next (`poll_after`: about 2 s while processing, longer while waiting in a queue), so a phone never asks more than it needs to. The answer comes from *requests*' own database and costs almost nothing; only the progress mark of a running job is asked of Jobline, once a second for each job at most, however many ask ([0097](decisions.md#the-three-systems)).
 
 * **A phone can't receive webhooks**, so asking is the way for the app.
 * **Later:** a push notification when a request is done, as a `push` background job, for when the app is closed; a live stream of progress if asking ever costs too much; webhooks for outside clients with a server, repeated until received ([not-now](not-now.md#later-for-the-backend)).
@@ -55,7 +55,7 @@ A request that ends without a result is **failed**, with a reason ([contracts/ap
 * Failed requests are kept in **one list**, with their reason, mode and time, and can be filtered by them.
 * **A user** sees their own failed requests and can rerun one.
 * **An operator** sees everyone's, and can rerun one, all, or those matching a filter, for example every `gpu_unavailable` from last night.
-* A rerun uses the request's own mode unless the call names another. It goes through the usual states from `received` on. It asks for its job again as a new holder ([0091](decisions.md#the-job-system)), so the tries start again, and who reran it and when is recorded.
+* **A rerun is a new request that names the failed one** ([0096](decisions.md#the-three-systems)), so the failed one keeps its reason and its record. It uses the same file, sources and options, and the same mode unless the call names another. As a new holder it asks for its job again ([0091](decisions.md#the-job-system)), so the tries start again. Who reran it and when is recorded, and a request can be rerun only once: after that, the new one counts.
 * There are **no automatic reruns** for now.
 
 ## The files module
@@ -128,7 +128,6 @@ Copying into `.m4a` is the right way, and the fastest. A bare `.aac` loses where
 videos/{video ID}/{file ID}
 working-audio/{audio hash}.flac
 processed/{job ID}/{attempt}
-translations/{job ID}/{source}/{translation version}
 ```
 
 The attempt is part of a result's place, so two machines working on the same job can never overwrite each other. The database says which one counts.
@@ -144,11 +143,13 @@ A processing job's **key** is the audio hash, the options that change processing
 * **Same audio, twice at once:** the second request joins the running job, as above.
 * **Another source** never needs the audio again.
 
+**A job whose result nobody can use** is put on a list: its answer makes no sense, its place holds nothing or something we can't read, or a worker that wasn't updated made it with a version we no longer accept. Its requests fail (one that was `done` already answers `409 result_lost`), and whoever asks next, or reruns, gets a new job with a key of its own ([0099](decisions.md#the-three-systems)). Otherwise the same key would bring back the same broken result for ever.
+
 A re-encoded or trimmed copy has another audio hash and is processed as new. That costs money but is always correct.
 
 ## The translations module
 
-It makes the text of a source for a processing result with the engine's light `engine.translate` package, which needs no speech models (F26). It runs inside the request, in milliseconds once a source is loaded, and is not a job. A translation is stored once per processing result and source, and can always be made again.
+It makes the text of a source for a processing result with the engine's light `engine.translate` package, which needs no speech models (F26). It runs inside the request, in milliseconds once a source is loaded, and is not a job. A translation is stored once per processing result, source and translation version, as a row in Postgres ([0095](decisions.md#the-three-systems)), and can always be made again.
 
 * It keeps the list of sources with their language, status and credit line.
 * A translation can't be made: it is tried again by itself; the processing result is safe.
@@ -159,14 +160,14 @@ It makes the text of a source for a processing result with the engine's light `e
 
 The caller gets our own result format with its own version, built from what the engine returns, so the engine can change without breaking an app in use ([contracts/result](contracts/result.md)). It holds the captions with times, Arabic, verse numbers and word times, the text of each source asked for, a mark where the engine is unsure, and whether a person should check it. **"No recitation found" is a normal result**, not a failure. Every result leads back to the exact engine build that made it.
 
-Each request stays on record with its choices, events, times, worker and result, for monitoring, comparing engine versions and answering "what happened to my video?".
+Each request stays on record with its choices, events, times and result, and Jobline's record of its job names the worker, for monitoring, comparing engine versions and answering "what happened to my video?".
 
 ## Catching up
 
 Events and repeated deliveries are the normal way *requests* hears of a job. A small loop checks behind them every minute, in case something was missed:
 
-* a request waiting on a job for much longer than expected asks Jobline for the job's state, and catches up if it changed;
-* files still `registered` a day after their link was made are listed for a person;
+* a request waiting on a job for much longer than expected asks Jobline for the job's state, and catches up if it changed. If Jobline doesn't know the job, or doesn't know that this request needs it, for example after it was restored from an older backup, it is asked for once more;
+* (later) files still `registered` a day after their link was made are listed for a person;
 * outbox rows that keep failing to deliver are counted and alerted on.
 
 It calls the same services as the API ([repository](repository.md#backend-the-main-backend)), so it can't take a path the API wouldn't.

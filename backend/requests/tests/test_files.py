@@ -242,7 +242,7 @@ async def test_an_upload_somebody_may_know_isnt_dropped(
         breaks.append(raw.dbapi_connection)
 
     def lose_the_answer(dialect: PGDialectAsync_psycopg, connection: PoolProxiedConnection) -> None:
-        do_commit(dialect, connection)
+        do_commit(dialect, connection)  # type: ignore[no-untyped-call]  # SQLAlchemy's own
         if connection.dbapi_connection in breaks:
             raise psycopg.OperationalError("the connection broke")
 

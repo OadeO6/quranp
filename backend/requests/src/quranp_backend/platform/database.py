@@ -6,8 +6,8 @@ never commit. No network call belongs inside: a transaction lasts a few millisec
 """
 
 import asyncio
-from collections.abc import AsyncIterator, Callable, Mapping
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
 from datetime import datetime
 
 import psycopg
@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from jobline_client import JobChangedEvent, NewJob
-from jobline_client.sqlalchemy import enqueue
+from jobline_client.sqlalchemy import enqueue, release
 from quranp_backend.platform.clock import Clock
 from quranp_backend.platform.errors import UnavailableError
 
@@ -85,16 +85,36 @@ class Tx:
         key: str,
         holder: str,
         input: Mapping[str, object],  # noqa: A002  # Jobline's own word for it
+        pool: str | None = None,
+        turn: str | None = None,
+        size: float | None = None,
     ) -> None:
         """Ask for a job, if and only if this transaction is saved.
 
         `holder` is our own ID of the thing that needs the job; Jobline names it in every event.
+        `turn` is who takes turns, and `size` how large the job is, for kinds that are placed.
         """
-        job = NewJob(kind=kind, key=key, holder=holder, input=dict(input))
-        try:
+        await self.ask_for(
+            NewJob(
+                kind=kind,
+                key=key,
+                holder=holder,
+                input=dict(input),
+                pool=pool,
+                fairness_key=turn,
+                size=size,
+            )
+        )
+
+    async def ask_for(self, job: NewJob) -> None:
+        """Ask for a job that is described already."""
+        with _outbox_errors():
             await enqueue(self.session, job)
-        except psycopg.OperationalError as error:  # the library works past SQLAlchemy
-            raise UnavailableError(f"the outbox: {error}") from error
+
+    async def release(self, *, kind: str, key: str, holder: str) -> None:
+        """Let go of a job we asked for, if and only if this transaction is saved."""
+        with _outbox_errors():
+            await release(self.session, kind=kind, key=key, holder=holder)
 
     async def first_time(self, event: JobChangedEvent) -> bool:
         """Note an event, and say whether it is new; a repeated one must change nothing."""
@@ -105,6 +125,15 @@ class Tx:
             .returning(ReceivedEventRow.id)
         )
         return added.scalar() is not None
+
+
+@contextmanager
+def _outbox_errors() -> Iterator[None]:
+    """Name what goes wrong in the library, which works past SQLAlchemy."""
+    try:
+        yield
+    except psycopg.OperationalError as error:
+        raise UnavailableError(f"the outbox: {error}") from error
 
 
 type UnitOfWork = Callable[[], AbstractAsyncContextManager[Tx]]

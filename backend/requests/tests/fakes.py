@@ -1,9 +1,11 @@
-"""What stands in for the outside world in tests: time and storage."""
+"""What stands in for the outside world in tests: time, storage, Jobline and the texts."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
+from jobline_client import Job, NewJob
+from quran_engine.translate import SourceStatus
 from quranp_backend.platform.errors import UnavailableError
 from quranp_backend.platform.storage import (
     PartsRefusedError,
@@ -11,6 +13,7 @@ from quranp_backend.platform.storage import (
     SignedUpload,
     StoredObject,
 )
+from quranp_backend.platform.texts import CaptionToTranslate, MadeTexts, Source
 
 
 @dataclass
@@ -107,3 +110,76 @@ class FakeStorage:
     def upload(self, url: str, *, size: int, content_type: str, etag: str = '"1"') -> None:
         place = url.removeprefix("https://storage.test/").partition("?")[0]
         self.objects[place] = StoredObject(size=size, content_type=content_type, etag=etag)
+
+
+def _source(name: str, status: SourceStatus) -> Source:
+    return Source(
+        id=name,
+        language="en",
+        edition=f"The {name}",
+        translator=f"{name}'s translator",
+        status=status,
+        credit=f"After {name}",
+    )
+
+
+@dataclass
+class FakeTexts:
+    """Three sources whose texts say what they are the texts of."""
+
+    broken: Exception | None = None
+    version: int = 0
+    made: list[str] = field(default_factory=list)
+    """The sources asked for, one for each time."""
+    known: dict[str, Source] = field(
+        default_factory=lambda: {
+            name: _source(name, status)
+            for name, status in (
+                ("free", SourceStatus.AVAILABLE),
+                ("another", SourceStatus.UNCLEAR),
+                ("owned", SourceStatus.UNAVAILABLE),
+            )
+        }
+    )
+
+    async def sources(self) -> Sequence[Source]:
+        return list(self.known.values())
+
+    async def default(self) -> str:
+        return "free"
+
+    async def translate(self, captions: Sequence[CaptionToTranslate], source: str) -> MadeTexts:
+        if self.broken:
+            raise self.broken
+        self.made.append(source)
+        of = f"{source} v{self.version}" if self.version else source
+        texts = tuple(f"{of} {number}" for number, _ in enumerate(captions, 1))
+        return MadeTexts(source=self.known[source], version=self.version, texts=texts)
+
+
+@dataclass
+class FakeJobs:
+    """What Jobline would answer about a job."""
+
+    known: dict[str, Job] = field(default_factory=dict)
+    """By their IDs."""
+    away: bool = True
+    """Whether Jobline can't be reached. Otherwise it has none but the known ones."""
+    new: Job | None = None
+    """What becomes of a job that is asked for once more."""
+    asked: list[NewJob] = field(default_factory=list)
+
+    async def look(self, job: str) -> Job | None:
+        return self.known.get(job)
+
+    async def find(self, job: str) -> Job | None:
+        if self.away:
+            raise UnavailableError("Jobline is away")
+        return self.known.get(job)
+
+    async def ask(self, asked: NewJob) -> Job:
+        if self.away:
+            raise UnavailableError("Jobline is away")
+        self.asked.append(asked)
+        assert self.new is not None
+        return self.new

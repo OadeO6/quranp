@@ -10,7 +10,7 @@ from pydantic import BaseModel
 
 from quranp_backend.platform.caller import Caller, Guest
 from quranp_backend.platform.database import Tx
-from quranp_backend.platform.errors import InvalidError, UnauthorizedError
+from quranp_backend.platform.errors import ConflictError, InvalidError, UnauthorizedError
 from quranp_backend.platform.repeats import (
     Answer,
     AnsweredMeanwhileError,
@@ -78,8 +78,9 @@ class Once:
 
         try:
             await operation(keep=keep)
-        except AnsweredMeanwhileError:
-            # Our work was undone with its transaction; the other call's answer counts.
+        except (AnsweredMeanwhileError, ConflictError):
+            # Our work was undone with its transaction, and the other call's answer counts. Or what
+            # stood in our way is what that call did, such as the rerun of a request.
             kept = await self._repeats.find(call)
             if kept is None:
                 raise
