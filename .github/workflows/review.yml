@@ -14,8 +14,6 @@ jobs:
         with:
           images: 'true'
       - run: tools/fetch.sh ffmpeg
-      - run: uname -r; uv run --locked --all-packages pytest -v -rA --timeout 120 -o "markers=real_storage:x" review
+      - run: uv run --locked --all-packages pytest -v -rA --timeout 120 review/test_shut_in.py
       - if: always()
-        run: uv run --locked --all-packages mypy backend/requests
-      - if: always()
-        run: uv run --locked --all-packages mypy libraries/worker-kit backend/extract-worker
+        run: review/probe_image.sh

@@ -130,12 +130,12 @@ def test_the_network_is_closed(tmp_path: Path) -> None:
 
 
 def test_ending_it_ends_a_decoder_that_left_its_group(tmp_path: Path) -> None:
-    script = "setsid sh -c 'echo $$ >{into}/../pid0; echo $$ >{into}/pid; exec sleep 60' &\nsleep 1"
+    script = "[ -e {into}/pid ] || { setsid sh -c 'echo $$ >{into}/pid; exec sleep 60' >/dev/null 2>&1 </dev/null & sleep 1; }"
     folder = run_with_decoder(tmp_path, script, "/usr")
     time.sleep(1)
     pid = (folder / "pid").read_text().strip()
-    alive = Path(f"/proc/{pid}/cmdline")
-    left = alive.exists() and alive.read_bytes().startswith(b"sleep")
+    command = Path(f"/proc/{pid}/cmdline")
+    left = command.exists() and command.read_bytes().startswith(b"sleep")
     if left:
         os.kill(int(pid), 9)
-    assert not left
+    assert not left, "the decoder goes on after make() has ended"
