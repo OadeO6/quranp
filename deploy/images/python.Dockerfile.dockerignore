@@ -6,6 +6,7 @@
 !libraries
 !engine
 !backend
+!cli
 **/tests
 **/__pycache__
 **/.*

@@ -39,7 +39,10 @@ curl -s -H 'Authorization: Bearer qo_dev_operator_it_protects_nothing_at_all' -H
 ```
 export QURAN_ENGINE_BUNDLE=~/quranp-bundle
 just dev
+uv run quranp process recitation.mp4 --mode cpu --source yusuf_ali -o captions.json
 ```
+
+`uv run quranp --help` shows its other commands. Set `QURANP_KEY` to the operator's key to act as one.
 
 ## Then read
 

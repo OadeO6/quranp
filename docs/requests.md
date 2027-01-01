@@ -194,7 +194,7 @@ It calls the same services as the API ([repository](repository.md#backend-the-ma
 ## Trying it without any app
 
 ```
-quranp process recitation.mp4 --mode gpu --source yusuf_ali
+quranp process recitation.mp4 --mode gpu --source yusuf_ali -o captions.json
 ```
 
-The command-line tool uses the same API, with a guest token or an operator key: it registers and uploads a file, shows the progress and saves the result. With it the whole path can be used and tested before the app exists.
+The command-line tool uses the same API, with a guest token or an operator key: it registers and uploads a file, shows the progress and saves the result. With it the whole path can be used and tested before the app exists. Interrupting `process` stops the request. `result` waits for one that was made before, `rerun` runs a failed one again, and `cancel`, `sources` and `failed` do what they say; `failed` lists your own, or everybody's for an operator, who also has `rerun-failed`.

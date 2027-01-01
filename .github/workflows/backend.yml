@@ -10,6 +10,7 @@ on:
       - libraries/**
       - config/backend.yaml
       - contracts/**
+      - cli/pyproject.toml
       - deploy/images/python.Dockerfile*
       - dev/seaweedfs/**
       - jobline/python/**
