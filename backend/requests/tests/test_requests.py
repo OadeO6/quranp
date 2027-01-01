@@ -1141,7 +1141,8 @@ async def test_running_heard_twice_sets_nothing_back(
     job = (await story.news("process", key, [request], "waiting", sequence=1)).data.job
     jobs.away = False
     mark = {"doing": "listening", "done": 0, "total": 1}
-    jobs.known[job] = story.job(request, id=job, state="running", progress=mark)
+    attempt = {"number": 1, "worker": "w", "state": "running", "given_at": story.clock.now()}
+    jobs.known[job] = story.job(request, id=job, state="running", progress=mark, attempts=[attempt])
     story.passes(minutes=11)
     await story.backend.following.look_after()
     story.passes(seconds=15)
@@ -1149,6 +1150,10 @@ async def test_running_heard_twice_sets_nothing_back(
     assert before > 0.1
     await story.news("process", key, [request], "running", sequence=3, job=job)
     assert (await story.sees(guest, request))["progress"] >= before
+    await story.processed(request)
+    await story.settles()
+    (lost,) = story.rows.execute("SELECT lost_s FROM requests.time_record").fetchall()
+    assert lost == (0,)  # one attempt, and it counted
 
 
 async def test_a_gpu_request_that_was_let_go_doesnt_get_the_others_reason(
