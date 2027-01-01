@@ -1,0 +1,22 @@
+name: review-translations
+on:
+  push:
+    branches: ['ci/a-translations-review']
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/prepare
+        with:
+          images: 'true'
+      - run: tools/fetch.sh ffmpeg
+      - name: The part's own tests
+        if: always()
+        run: uv run --locked --all-packages pytest -q backend/requests/tests/test_requests.py backend/requests/tests/test_request_rules.py backend/requests/tests/test_layout.py contracts -rf
+      - name: The reviewer's tests
+        if: always()
+        run: uv run --locked --all-packages pytest -q backend/requests/tests/test_review_translations.py -rf --tb=short
