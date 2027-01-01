@@ -7,6 +7,9 @@ itself.
 
     modal run checks/gate_on_modal.py --recordings LIST --out FOLDER --dollars 1
 
+GATE_THROUGH=process in the environment runs the new engine through `quran_engine.process`; LIST
+then names working audio, as `quran_engine.audio` makes it. GATE_DEVICE=cpu runs both on a CPU.
+
 LIST has a path on each line. FOLDER gets a file for each recording, and those that are there are
 passed over, so a run that was stopped goes on; a folder holds the results of one version only.
 DOLLARS ends the run after the time that this much pays for, whatever happens. Before each run:
@@ -18,6 +21,7 @@ shows the app as stopped, `modal billing report` says what it cost.
 # mypy: disable-error-code="import-not-found, untyped-decorator"
 
 import contextlib
+import dataclasses
 import json
 import os
 import queue
@@ -28,10 +32,12 @@ import tempfile
 import threading
 import time
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 import modal
+from cpu_image import PYTHON, cpu_image
 from differences import answered, checksum, differ, identity, judges, report
 
 APP = "quranp-caption-gate"
@@ -42,13 +48,16 @@ NEW = Path(os.environ.get("GATE_NEW", Path(__file__).parents[1] / "engine/src"))
 BUNDLE = Path(os.environ.get("GATE_BUNDLE", Path.home() / "quranp-bundle"))
 TOKENIZER = "models/fw-base-quran/tokenizer.json"
 """The volume has all the rest of the models."""
+ON_GPU = os.environ.get("GATE_DEVICE", "gpu") == "gpu"
+NEWCOMER = {"core": "new", "process": "process"}[os.environ.get("GATE_THROUGH", "core")]
 
-CORES, MEMORY_GIB = 4, 24
-AN_HOUR = 0.99 + CORES * 0.0473 + MEMORY_GIB * 0.008
-"""Dollars for a container with an A10G, by Modal's prices of 2026-12-28."""
+# On a CPU as one of our nodes: 4 virtual cores are 2 real ones, and it runs two jobs at a time.
+CORES, MEMORY_GIB = (4, 24) if ON_GPU else (2, 16)
+AN_HOUR = 0.99 * ON_GPU + CORES * 0.0473 + MEMORY_GIB * 0.008
+"""Dollars for a container, by Modal's prices of 2026-12-28; the first is for an A10G."""
 
-_PATIENCE = 20 * 60
-"""Seconds for one recording with both engines; the longest of the sets has an hour of sound."""
+_PATIENCE = 20 * 60 if ON_GPU else 150 * 60
+"""Seconds for one answer; the longest of the sets has an hour and a half of sound."""
 
 _LEAST = 60
 """Seconds that a run must at least be allowed."""
@@ -62,7 +71,7 @@ def _image() -> modal.Image:
     project = tomllib.loads((here / "engine/pyproject.toml").read_text())["project"]
     pinned = project["dependencies"] + project["optional-dependencies"]["process-cpu"]
     nvidia = "/usr/local/lib/python3.12/site-packages/nvidia"
-    return (
+    on_gpu = (
         modal.Image.debian_slim(python_version="3.12")
         .apt_install("ffmpeg")
         .uv_pip_install(
@@ -71,10 +80,18 @@ def _image() -> modal.Image:
             "librosa==1.0.0", "RapidFuzz==3.14.6", "joblib", "tqdm",
             "nvidia-cublas-cu12", "nvidia-cudnn-cu12==9.*",
         )
+        .env({"LD_LIBRARY_PATH": f"{nvidia}/cublas/lib:{nvidia}/cudnn/lib"})
+    )  # fmt: skip
+    return (
+        (on_gpu if ON_GPU else cpu_image())
         .env(
             {
-                "LD_LIBRARY_PATH": f"{nvidia}/cublas/lib:{nvidia}/cudnn/lib",
-                "OMP_NUM_THREADS": str(CORES), "QURAN_THREADS": str(CORES), "QURAN_DEVICE": "gpu",
+                "GATE_PYTHON": "python" if ON_GPU else PYTHON, "GATE_NEWCOMER": NEWCOMER,
+                "OMP_NUM_THREADS": str(CORES), "QURAN_THREADS": str(CORES),
+                "QURAN_DEVICE": "gpu" if ON_GPU else "cpu", "QURAN_WAQF": "off",
+                "GATE_DEVICE": "gpu" if ON_GPU else "cpu",  # for this file, in the container
+                # On a CPU the main model is compiled, as in the old engine's own worker.
+                "QURAN_CTC_ACCEL": "off" if ON_GPU else "compile",
                 "NUMBA_CACHE_DIR": "/tmp/numba",  # noqa: S108  # nobody else is in the container
                 "HF_HUB_OFFLINE": "1", "PYTHONUNBUFFERED": "1",
             }
@@ -84,14 +101,15 @@ def _image() -> modal.Image:
         .add_local_dir(NEW, "/gate/new", ignore=["**/__pycache__"])
         .add_local_file(here / "checks/replay.py", "/gate/replay.py")
         .add_local_file(here / "checks/gate_engine.py", "/gate/gate_engine.py")
-        .add_local_python_source("differences")
+        .add_local_file(here / "checks/gate_process.py", "/gate/gate_process.py")
+        .add_local_python_source("differences", "cpu_image")
         .add_local_dir(BUNDLE, "/gate/data", ignore=["models/**"])
         .add_local_file(BUNDLE / TOKENIZER, f"/gate/data/{TOKENIZER}")
     )  # fmt: skip
 
 
 def _code() -> dict[str, str]:
-    return {"old": identity(OLD), "new": identity(NEW)}
+    return {"old": identity(OLD), "new": identity(NEW), "through": NEWCOMER, "gpu": str(ON_GPU)}
 
 
 if modal.is_local():
@@ -114,13 +132,15 @@ class _Engine:
 
     def __init__(self, which: str) -> None:
         self.which = which
-        folder, work = Path("/gate", which), Path("/work", which)
+        folder, work = Path("/gate", "old" if which == "old" else "new"), Path("/work", which)
         work.mkdir(parents=True)
         if which == "old":  # it looks for both beside its code
             (folder / "data").symlink_to("/bundle")
             (folder / "work").symlink_to(work)
         self._call = [
-            sys.executable, "/gate/gate_engine.py", which, str(folder), "/bundle", str(work),
+            os.environ["GATE_PYTHON"],
+            "/gate/gate_process.py" if which == "process" else "/gate/gate_engine.py",
+            which, str(folder), "/bundle", str(work),
         ]  # fmt: skip
         self._start()
 
@@ -152,6 +172,14 @@ class _Engine:
         raise RuntimeError(message)
 
 
+def _in_our_form(found: dict[str, Any]) -> dict[str, Any]:
+    """Bring the old engine's result into the form that `process` returns."""
+    from quran_engine.result import from_core  # noqa: PLC0415  # it is only there in the container
+
+    form: dict[str, Any] = json.loads(json.dumps(dataclasses.asdict(from_core(found))))
+    return form
+
+
 def _listen(process: subprocess.Popen[str], said: queue.SimpleQueue[str]) -> None:
     assert process.stdout  # noqa: S101  # we asked for a pipe
     for line in process.stdout:
@@ -173,7 +201,9 @@ def put_the_bundle_together() -> None:
 
 
 @app.cls(
-    image=IMAGE, gpu="A10G", cpu=CORES, memory=MEMORY_GIB * 1024,
+    image=IMAGE, gpu="A10G" if ON_GPU else None,
+    # Twice, as the limit too: otherwise a busy container costs more than `AN_HOUR`.
+    cpu=(CORES, CORES), memory=(MEMORY_GIB * 1024, MEMORY_GIB * 1024),
     volumes={"/volume": models}, block_network=True,
     timeout=3 * _PATIENCE, startup_timeout=15 * 60,
     # Nothing is kept warm: at most this many containers, none without work.
@@ -187,7 +217,7 @@ class Gate:
         """Bring the bundle and both engines up."""
         self.begun = time.monotonic()
         put_the_bundle_together()
-        self.old, self.new = _Engine("old"), _Engine("new")
+        self.old, self.new = _Engine("old"), _Engine(os.environ["GATE_NEWCOMER"])
         self.ready_after = time.monotonic() - self.begun
 
     @modal.method()
@@ -196,13 +226,22 @@ class Gate:
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder, name)
             path.write_bytes(recording)
-            found = {"old": self.old.ask(str(path)), "new": self.new.ask(str(path))}
+            # At the same time, which costs less: much of the work is one thread on the CPU.
+            with ThreadPoolExecutor() as both:
+                old, new = both.submit(self._ask_old, path), both.submit(self.new.ask, str(path))
+                found = {"old": old.result(), "new": new.result()}
             if differ(found["old"], found["new"]):
-                found["old_again"] = self.old.ask(str(path))
+                found["old_again"] = self._ask_old(path)
         ran = time.monotonic() - self.begun
         where = {"container": os.environ["MODAL_TASK_ID"], "container_seconds": ran}
         sound = {"name": name, "sound": checksum(recording)}
         return found | where | sound | {"ready_after": self.ready_after}
+
+    def _ask_old(self, path: Path) -> dict[str, Any]:
+        found = self.old.ask(str(path))
+        if "result" in found and os.environ["GATE_NEWCOMER"] == "process":
+            found["result"] = _in_our_form(found["result"])
+        return found
 
 
 class _Sound:

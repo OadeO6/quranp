@@ -10,6 +10,7 @@ import os
 import shutil
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -22,9 +23,10 @@ _LISTENING = {"old": "analyze_video", "new": "quran_engine.core.analyze_video"}
 
 def load(which: str, folder: Path, bundle: Path, work: Path) -> Engine:
     """Load an engine, and make sure that it is on the GPU: by itself it would go on without one."""
+    wanted = os.environ["QURAN_DEVICE"]
     engine = old_engine(folder, work) if which == "old" else packaged_engine(folder, bundle, work)
-    if sys.modules[_DEVICE[which]].configure() != "gpu":
-        sys.exit(f"the {which} engine doesn't run on the GPU")
+    if (found := sys.modules[_DEVICE[which]].configure()) != wanted:
+        sys.exit(f"the {which} engine runs on the {found}, not on the {wanted}")
     importlib.import_module(_REPAIR[which])  # by itself it comes with the first recording
     return engine
 
@@ -33,10 +35,13 @@ class Troubles:
     """Notes what fails inside an engine. It goes on without the part that failed, and says so only
     among its messages, or not at all: two engines that failed alike would pass for the same."""
 
-    def __init__(self, repair: Any) -> None:  # noqa: ANN401  # a module of either engine
+    def __init__(self) -> None:
         self.noted: list[str] = []
         self._messages = sys.stderr
         sys.stderr = self
+
+    def look_at(self, repair: Any) -> None:  # noqa: ANN401  # a module of either engine
+        """Notice the passes that fail without a message."""
         run_pass = repair._safe_pass  # noqa: SLF001
 
         def run_and_look(name: str, work: Any, words: Any, notes: list[Any]) -> Any:  # noqa: ANN401
@@ -66,10 +71,11 @@ def forget(which: str, work: Path) -> None:
         shutil.rmtree(left)
 
 
-def settings(which: str) -> dict[str, str]:
+def settings() -> dict[str, str]:
     """Say what the engine really ran with, which must be the same for both."""
     chosen = {name: value for name, value in os.environ.items() if name.startswith("QURAN_")}
-    whisper = sys.modules[_LISTENING[which]].whisper_model().model
+    listening = sys.modules.get(_LISTENING["old"]) or sys.modules[_LISTENING["new"]]
+    whisper = listening.whisper_model().model
     return chosen | {"whisper": f"{whisper.device}, {whisper.compute_type}"}
 
 
@@ -79,34 +85,50 @@ def answer(which: str, engine: Engine, recording: str, work: Path) -> dict[str, 
     stages: dict[str, float] = {}
     begun = time.monotonic()
     result = engine(recording, stages)
-    seconds = time.monotonic() - begun
-    codes = [warning["code"] for warning in result["summary"]["warnings"]]
-    if "third_ear_skipped_low_memory" in codes:
-        message = "too little memory for the third ear, so this says nothing"
-        raise MemoryError(message)
-    return {"result": result, "seconds": seconds, "stages": stages, "settings": settings(which)}
+    return {"result": result, "seconds": time.monotonic() - begun, "stages": stages}
 
 
-def main() -> None:
-    """Answer until nobody asks any more."""
-    which, folder, bundle, work = sys.argv[1], *(Path(given) for given in sys.argv[2:5])
+def serve(folder: Path, load: Callable[[], Callable[[str], dict[str, Any]]]) -> None:
+    """Load an engine and have it answer until nobody asks any more."""
     # Only answers go to stdout; what the engine prints goes with its errors.
     with os.fdopen(os.dup(1), "w") as answers:
         os.dup2(2, 1)
-        engine = load(which, folder, bundle, work)
-        troubles = Troubles(sys.modules[_REPAIR[which]])
+        troubles = Troubles()
+        process = load()
+        at_the_start = list(troubles.noted)  # a model that wasn't compiled is missing ever after
+        troubles.look_at(sys.modules.get(_REPAIR["old"]) or sys.modules[_REPAIR["new"]])
         for line in sys.stdin:
             said: dict[str, Any]
             troubles.noted.clear()
             try:
-                said = answer(which, engine, json.loads(line)["recording"], work)
+                said = process(json.loads(line)["recording"])
+                _check_memory(said["result"])
+                said["settings"] = settings()
             except Exception as error:  # noqa: BLE001  # one bad recording must not end the run
                 said = {"error": f"{type(error).__name__}: {error}"}
-            said["troubles"] = list(troubles.noted)
+            said["troubles"] = at_the_start + troubles.noted
             check_origin(folder)
             with contextlib.suppress(BrokenPipeError):
                 answers.write(json.dumps(said, ensure_ascii=False) + "\n")
                 answers.flush()
+
+
+def _check_memory(result: dict[str, Any]) -> None:
+    warnings = result["summary"]["warnings"] if "summary" in result else result["warnings"]
+    if "third_ear_skipped_low_memory" in [warning["code"] for warning in warnings]:
+        message = "too little memory for the third ear, so this says nothing"
+        raise MemoryError(message)
+
+
+def main() -> None:
+    """Run one of the two cores."""
+    which, folder, bundle, work = sys.argv[1], *(Path(given) for given in sys.argv[2:5])
+
+    def load_core() -> Callable[[str], dict[str, Any]]:
+        engine = load(which, folder, bundle, work)
+        return lambda recording: answer(which, engine, recording, work)
+
+    serve(folder, load_core)
 
 
 if __name__ == "__main__":

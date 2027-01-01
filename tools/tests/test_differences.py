@@ -60,6 +60,12 @@ def test_the_time_an_engine_took_does_not_count() -> None:
     assert differ(said(seconds=1), said(seconds=2)) == []
 
 
+def test_the_form_that_process_returns_counts_too(tmp_path: Path) -> None:
+    ours = {"duration": 2.0, "captions": [{"start": 1.0}]}
+    assert judged(tmp_path, old=said(ours), new=said(ours))
+    assert not judged(tmp_path, old=said({"captions": []}), new=said({"captions": []}))
+
+
 def test_two_engines_that_agree_pass(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert judged(tmp_path, old=said(), new=said())
     assert "1 the same, 0 different, 0 errors, 0 missing\n2 captions" in capsys.readouterr().out

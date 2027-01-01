@@ -68,7 +68,7 @@ check-engine: _lint-python
 setup-engine:
     UV_PROJECT_ENVIRONMENT={{ engine_env }} uv sync --locked --package quran-engine --extra process-cpu --group dev
 
-# What needs the models and texts too. Name their folder in QURAN_ENGINE_BUNDLE; takes long
+# What needs the models and texts too, from the folder in QURAN_ENGINE_BUNDLE; checks/tests_on_modal.py runs it at Modal
 check-engine-whole: setup-engine
     test -d "${QURAN_ENGINE_BUNDLE:?set it to the folder of the model bundle}"
     # Longer than usual, because reading 4 GB on a busy machine takes minutes.

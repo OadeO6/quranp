@@ -98,7 +98,8 @@ def report(folder: Path, recordings: dict[str, str]) -> bool:
             print(f"{name}: in both, {troubles}")
         else:
             counts["the same"] += 1
-            captions += len(found["old"]["result"]["segments"])
+            result = found["old"]["result"]
+            captions += len(result["segments"] if "segments" in result else result["captions"])
     print(", ".join(f"{number} {what}" for what, number in counts.items()))
     print(f"{captions} captions in those that are the same")  # two silent engines agree as well
     return counts["the same"] == len(recordings) and captions > 0
