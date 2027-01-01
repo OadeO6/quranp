@@ -93,11 +93,11 @@ func mortal(t *testing.T, address string) (between string, die func()) {
 	postgres := database.Host
 	database.Host = listener.Addr().String()
 	var dead atomic.Bool
-	pass := func(to, from net.Conn) {
+	pass := func(to, from net.Conn, answers bool) {
 		buffer := make([]byte, 32<<10)
 		for {
 			n, err := from.Read(buffer)
-			if dead.Load() && (from.RemoteAddr().String() == postgres || err != nil) {
+			if dead.Load() && (answers || err != nil) {
 				<-t.Context().Done()
 			}
 			if err == nil {
@@ -120,8 +120,8 @@ func mortal(t *testing.T, address string) (between string, die func()) {
 				_ = from.Close()
 				continue
 			}
-			go pass(to, from)
-			go pass(from, to)
+			go pass(to, from, false)
+			go pass(from, to, true)
 		}
 	}()
 	return database.String(), func() { dead.Store(true) }
