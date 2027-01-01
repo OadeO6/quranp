@@ -336,6 +336,19 @@ async def test_a_source_added_later_needs_no_new_processing(
     assert (await guest.post(add, allowed)).status_code == 200
 
 
+async def test_each_request_is_processed_from_its_own_sound(
+    story: Story, guest: Caller, other_guest: Caller
+) -> None:
+    file, theirs = await story.uploads(guest), await story.uploads(other_guest)
+    request, other = await story.asks(guest, file), await story.asks(other_guest, theirs)
+    await story.extracted(request, sound="s1")
+    await story.extracted(other, sound="s2")
+    # Once more, now that the sound is known, and with an option that needs work of its own.
+    again = await story.asks(other_guest, theirs, options={"waqf": True})
+    heard = [story.order_of(r, "process").body["input"]["audio"] for r in (request, other, again)]
+    assert heard == [f"working-audio/{sound}.flac" for sound in ("s1", "s2", "s2")]
+
+
 async def test_a_source_can_be_added_on_the_way(story: Story, guest: Caller) -> None:
     request = await story.asks(guest, await story.uploads(guest))
     add = f"/v1/requests/{request}/sources"
@@ -365,6 +378,9 @@ async def test_a_source_added_while_the_texts_are_made_isnt_lost(
     await story.finishes(request)
     await story.settles()
     assert story.states(request) == ["done"]
+    # Ending it was begun twice. Its end is noted with the end itself, so only once.
+    ends = "SELECT count(*) FROM requests.request_event WHERE request = %s AND kind = 'done'"
+    assert story.rows.execute(ends, [request]).fetchone() == (1,)
     result = (await guest.get(f"/v1/requests/{request}/result")).json()
     assert list(result["translations"]) == ["free", "another"]
 

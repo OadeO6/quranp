@@ -1,17 +1,23 @@
 """What the systems do together when nothing goes wrong."""
 
+import hashlib
 import json
+import os
 import secrets
+import subprocess
+import sys
 import time
 from collections.abc import Iterator
+from pathlib import Path
 
 import httpx
+import psycopg
 import pytest
 from callers import ask, over, upload
 from collector import Span
 from conftest import Together
-from programs import OPERATOR, eventually
-from recordings import sound
+from programs import OPERATOR, OPERATOR_KEY, eventually
+from recordings import heard, sound
 
 from quranp_contracts.result_v1 import Result
 
@@ -53,6 +59,7 @@ def test_from_a_recording_to_its_captions(together: Together, guest: httpx.Clien
     assert (seen["state"], seen["reused"]) == ("done", False), seen
     result = guest.get(f"/v1/requests/{request}/result").json()
     assert Result.model_validate(result).translations["made_up"].text == ["1", "2"]
+    assert result["engine"]["build"] == heard(220)
 
     way = [
         ("quranp-backend", "POST /v1/requests"),
@@ -76,6 +83,44 @@ def test_from_a_recording_to_its_captions(together: Together, guest: httpx.Clien
 
     again = over(guest, ask(guest, file))
     assert (again["state"], again["reused"]) == ("done", True)
+
+
+def test_the_command_goes_the_whole_way(together: Together, tmp_path: Path) -> None:
+    """As a person at a terminal uses it, as a guest and then as an operator."""
+    recording, saved = tmp_path / "recitation.wav", tmp_path / "captions.json"
+    recording.write_bytes(sound(70, 550))  # in two parts
+    quranp = [sys.executable, "-m", "quranp_cli.main", "--server", together.backend.url]
+    surroundings = dict(os.environ) | {"XDG_CONFIG_HOME": str(tmp_path)}
+    surroundings.pop("QURANP_KEY", None)  # whoever runs these tests may be an operator
+
+    def run(*arguments: str, **more: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(  # noqa: S603  # our own program
+            [*quranp, *arguments],
+            env=surroundings | more,
+            capture_output=True,
+            text=True,
+            timeout=100,
+            check=False,
+        )
+
+    done = run("process", str(recording), "--mode", "cpu", "-o", str(saved))
+    assert done.returncode == 0, done.stderr
+    result = Result.model_validate_json(saved.read_text())
+    assert result.translations["made_up"].credit == "Made up by a test"
+    assert result.engine.build == heard(550)
+    file = next(word for word in done.stderr.split() if word.startswith("f_"))
+    with psycopg.connect(together.backend.database_url) as connection:
+        found = "SELECT file_hash FROM files.file WHERE id = %s"
+        arrived = connection.execute(found, [file]).fetchone()
+    # Each part of it, in its place: a wrong one may sound the same.
+    assert arrived == (hashlib.sha256(recording.read_bytes()).hexdigest(),)
+
+    recording.write_bytes(b"not a recording at all" * 100)
+    failed = run("process", str(recording), "--mode", "cpu")
+    assert (failed.returncode, "failed: not_audio" in failed.stderr) == (1, True), failed.stderr
+    everybodys = run("failed", "--reason", "not_audio", QURANP_KEY=OPERATOR_KEY)
+    request = next(word for word in failed.stderr.split() if word.startswith("r_"))
+    assert request in everybodys.stdout
 
 
 def test_what_is_wrong_with_a_file_is_said(guest: httpx.Client) -> None:

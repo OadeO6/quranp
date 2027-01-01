@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Literal
 from unittest import mock
 
+from recordings import heard_in
+
 from jobline_worker import Job, Progress
 from quran_engine.translate import SourceStatus
 from quranp_backend import main as backend
@@ -55,7 +57,7 @@ class MadeUpTexts(NoTexts):
 
 
 class MadeUpCaptions:
-    """Reads the working audio, takes its time, and always finds the same."""
+    """Reads the working audio, takes its time, and finds the same captions in every sound."""
 
     def __init__(self, storage: Storage, mode: Literal["cpu", "gpu"], steps: int) -> None:
         self._storage = storage
@@ -67,12 +69,16 @@ class MadeUpCaptions:
         wanted = ProcessInput.model_validate(job.input)
         place = f"{wanted.into}/{job.id}/{job.attempt}"
         with tempfile.TemporaryDirectory() as folder:
-            await self._storage.fetch(wanted.audio, Path(folder) / "sound.flac")
+            sound = Path(folder) / "sound.flac"
+            await self._storage.fetch(wanted.audio, sound)
             for step in range(1, self._steps + 1):
                 progress.mark("listening", step, self._steps)
                 await asyncio.sleep(0.2)
             found = Path(folder) / "found.json"
-            found.write_text(json.dumps(json.loads(EXAMPLE.read_text())))
+            made = json.loads(EXAMPLE.read_text())
+            # So that a test can tell whether captions were made from the recording they are for.
+            made["made_by"]["build"] = await asyncio.to_thread(heard_in, sound)
+            found.write_text(json.dumps(made))
             await self._storage.store(found, place, content_type="application/json")
         result = ProcessResult(place=place, build="made up", processing_version=0, mode=self._mode)
         return result.model_dump(mode="json")
