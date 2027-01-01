@@ -1,0 +1,40 @@
+# A reviewer's: each job breaks one promise and runs the tests across the parts, which should notice.
+name: broken-promises
+on:
+  push:
+    branches: [ci/a-together-review]
+permissions:
+  contents: read
+jobs:
+  try:
+    name: ${{ matrix.broken }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {broken: nothing, beside: ''}
+          - {broken: command-sends-the-wrong-bytes, beside: cli}
+          - {broken: another-recordings-sound, beside: backend/requests}
+          - {broken: repeats-are-not-recognised, beside: backend/requests}
+          - {broken: one-job-for-each-guest, beside: backend/requests}
+          - {broken: the-end-is-noted-in-a-transaction-of-its-own, beside: backend/requests}
+          - {broken: scratch-stays-after-a-kill, beside: libraries}
+          - {broken: the-relay-forgets-what-did-not-arrive, beside: jobline/python/jobline-testing jobline/python/jobline-client}
+          - {broken: a-span-loses-its-parent, beside: jobline/python/jobline-worker}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/prepare
+        with:
+          go-modules: jobline/server
+          images: 'true'
+      - run: tools/fetch.sh ffmpeg
+      - if: matrix.broken != 'nothing'
+        run: git apply --verbose 'broken/${{ matrix.broken }}.patch'
+      - run: cd jobline/server && go build -o "$RUNNER_TEMP/jobline" ./cmd/jobline
+      - name: The tests across the parts
+        run: JOBLINE_PROGRAM="$RUNNER_TEMP/jobline" uv run --locked --all-packages pytest -q -rA --tb=short --durations=12 --numprocesses 3 --dist loadfile tests
+      - name: The tests beside the code
+        if: always() && matrix.beside != ''
+        run: JOBLINE_PROGRAM="$RUNNER_TEMP/jobline" uv run --locked --all-packages pytest -q --tb=line --numprocesses 3 ${{ matrix.beside }}

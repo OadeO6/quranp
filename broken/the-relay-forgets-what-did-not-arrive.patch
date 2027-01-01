@@ -1,0 +1,14 @@
+diff --git a/jobline/python/jobline-client/src/jobline_client/relay.py b/jobline/python/jobline-client/src/jobline_client/relay.py
+index 2845a01..4a562fa 100644
+--- a/jobline/python/jobline-client/src/jobline_client/relay.py
++++ b/jobline/python/jobline-client/src/jobline_client/relay.py
+@@ -164,8 +164,7 @@ class Relay:
+                 await self._bring(row, traceparent, span)
+             except Exception as error:  # noqa: BLE001  # one row must not stop the others
+                 span.record_exception(error)
+-                await self._put_off(row, error)
+-                return False
++                _LOG.warning("row %s didn't arrive", row.id)
+         async with self._database() as connection:
+             await connection.execute("DELETE FROM job_outbox WHERE id = %s", (row.id,))
+             await connection.commit()

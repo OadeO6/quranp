@@ -1,0 +1,14 @@
+diff --git a/libraries/worker-kit/src/quranp_worker_kit/scratch.py b/libraries/worker-kit/src/quranp_worker_kit/scratch.py
+index 1048bc4..7640280 100644
+--- a/libraries/worker-kit/src/quranp_worker_kit/scratch.py
++++ b/libraries/worker-kit/src/quranp_worker_kit/scratch.py
+@@ -18,8 +18,7 @@ class Scratch:
+ 
+     def __init__(self, root: Path) -> None:
+         self._root = root
+-        for left in root.glob(f"{_PREFIX}*"):
+-            shutil.rmtree(left)
++        shutil.rmtree(root / "nothing", ignore_errors=True)
+ 
+     @contextmanager
+     def folder(self) -> Iterator[Path]:

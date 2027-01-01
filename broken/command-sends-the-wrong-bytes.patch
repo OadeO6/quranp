@@ -1,0 +1,13 @@
+diff --git a/cli/src/quranp_cli/uploading.py b/cli/src/quranp_cli/uploading.py
+index 2962d90..e1091a1 100644
+--- a/cli/src/quranp_cli/uploading.py
++++ b/cli/src/quranp_cli/uploading.py
+@@ -73,7 +73,7 @@ class Recording:
+     def read(self, first_byte: int, size: int) -> Iterator[bytes]:
+         """Give some bytes, block by block."""
+         with self.path.open("rb") as file:
+-            file.seek(first_byte)
++            file.seek(0)
+             while size > 0:
+                 block = file.read(min(_BLOCK, size))
+                 if not block:

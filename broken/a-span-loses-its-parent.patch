@@ -1,0 +1,14 @@
+diff --git a/jobline/python/jobline-worker/src/jobline_worker/worker.py b/jobline/python/jobline-worker/src/jobline_worker/worker.py
+index c3dd089..007ce86 100644
+--- a/jobline/python/jobline-worker/src/jobline_worker/worker.py
++++ b/jobline/python/jobline-worker/src/jobline_worker/worker.py
+@@ -265,6 +265,9 @@ class Worker:
+     async def _converse(self, attempt: _Attempt, traceparent: str | None) -> None:
+         """See one attempt through, from its start to the answer to its finish."""
+         job = attempt.job
++        if traceparent:
++            version, its_trace, _, flags = traceparent.split("-")
++            traceparent = f"{version}-{its_trace}-{'ab' * 8}-{flags}"
+         asked_in = _W3C.extract({"traceparent": traceparent}) if traceparent else None
+         try:
+             with _TRACER.start_as_current_span(

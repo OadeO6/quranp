@@ -1,0 +1,40 @@
+diff --git a/backend/requests/src/quranp_backend/files/service.py b/backend/requests/src/quranp_backend/files/service.py
+index 2961808..b3c18d5 100644
+--- a/backend/requests/src/quranp_backend/files/service.py
++++ b/backend/requests/src/quranp_backend/files/service.py
+@@ -250,7 +250,8 @@ class FilesService:
+         audio = await store.find_audio(tx, row.audio, EXTRACTOR_VERSION) if row.audio else None
+         if audio is None:
+             return None
+-        return Audio(hash=audio.audio_hash, place=audio.place, seconds=audio.seconds)
++        place = await store.first_place(tx)
++        return Audio(hash=audio.audio_hash, place=place, seconds=audio.seconds)
+ 
+     async def sound(self, tx: Tx, audio_hash: str) -> Audio:
+         """Return a sound we know, whichever version of the extractor found it."""
+@@ -300,7 +301,8 @@ class FilesService:
+             file_hash=made.file_hash,
+             warnings=made.warnings,
+         )
+-        return Audio(hash=made.audio_hash, place=made.place, seconds=made.seconds)
++        place = await store.first_place(tx)
++        return Audio(hash=made.audio_hash, place=place, seconds=made.seconds)
+ 
+     async def _join_parts(self, row: FileRow, tags: list[PartTag] | None) -> None:
+         if row.upload is None or row.part_size is None:
+diff --git a/backend/requests/src/quranp_backend/files/store.py b/backend/requests/src/quranp_backend/files/store.py
+index 12bee45..a7b7ef9 100644
+--- a/backend/requests/src/quranp_backend/files/store.py
++++ b/backend/requests/src/quranp_backend/files/store.py
+@@ -62,6 +62,11 @@ async def get_audio(tx: Tx, audio_hash: str) -> AudioRow:
+     return await tx.session.get_one(AudioRow, audio_hash)
+ 
+ 
++async def first_place(tx: Tx) -> str:
++    """Return where the first sound of all lies."""
++    return str(await tx.session.scalar(select(AudioRow.place).order_by(AudioRow.created_at).limit(1)))
++
++
+ async def add_audio(tx: Tx, *, audio_hash: str, place: str, seconds: float, extractor: str) -> None:
+     """Save a sound. If it is known, it stays as it is; the version is part of the hash."""
+     await tx.session.execute(
