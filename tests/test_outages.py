@@ -1,4 +1,7 @@
-"""What `/readyz` says while something is away. The milestone asks for two seconds."""
+"""What happens while something is away, or refuses us.
+
+What `/readyz` says: the milestone asks for two seconds. And what becomes of the work.
+"""
 
 import time
 from functools import partial
@@ -6,8 +9,10 @@ from functools import partial
 import httpx
 import psycopg
 import pytest
+from callers import ask, over, upload
 from conftest import Together
 from programs import eventually
+from recordings import sound
 
 
 @pytest.mark.parametrize("away", ["database", "storage", "jobline"])
@@ -50,6 +55,45 @@ def test_ready_names_what_is_away_and_recovers(together: Together, away: str) ->
         together.backend.wait_ready()
         assert time.monotonic() - back < 8
     together.backend.wait_ready()
+
+
+def test_an_extract_worker_that_storage_refuses_leaves_and_fails_no_job(
+    together: Together,
+) -> None:
+    """Or it would fail every recording that waits, as fast as it is given them."""
+    together.backend.wait_ready()
+    together.extract_worker.stop()
+    refused = together.extract_worker.but_with("refused", S3_SECRET_KEY="wrong")  # noqa: S106  # that is the point
+    try:
+        with httpx.Client(base_url=together.backend.url, timeout=20) as http:
+            token = http.post("/v1/guests").json()["token"]
+            http.headers["Authorization"] = f"Bearer {token}"
+            # One more than it does at once.
+            requests = [ask(http, upload(http, sound(2, 400 + 20 * n))) for n in range(3)]
+            refused.start()
+            eventually("it gives up", lambda: not refused.running)
+            assert refused.stop() == 1
+            assert "storage refuses us" in refused.log
+            assert extractions(together) == (["waiting"] * 3, ["handed_back"] * 2)
+
+            together.extract_worker.start()
+            assert [over(http, request)["state"] for request in requests] == ["done"] * 3
+    finally:
+        refused.kill()
+        if not together.extract_worker.running:
+            together.extract_worker.start()
+
+
+def extractions(together: Together) -> tuple[list[str], list[str]]:
+    """Return the state of each extraction that isn't over, and of each attempt at them."""
+    jobs = "SELECT state FROM job_active WHERE kind = 'extract'"
+    attempts = (
+        "SELECT state FROM job_attempt"
+        " WHERE job_id IN (SELECT id FROM job_active WHERE kind = 'extract')"
+    )
+    with psycopg.connect(together.jobline.database_url) as theirs:
+        found = [theirs.execute(query).fetchall() for query in (jobs, attempts)]
+    return [state for (state,) in found[0]], [state for (state,) in found[1]]
 
 
 def answers(url: str) -> bool:

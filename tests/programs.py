@@ -65,6 +65,11 @@ class Program:
         self._log = logs / f"{name}.log"
         self._process: subprocess.Popen[bytes] | None = None
 
+    def but_with(self, name: str, **env: str) -> "Program":
+        """Return another one like it, with other settings."""
+        beside = self._log.parent
+        return Program(name, *self._command[2:], env=self._env | env, logs=beside)
+
     def start(self) -> None:
         """Start it, without waiting for it."""
         with self._log.open("ab") as log:

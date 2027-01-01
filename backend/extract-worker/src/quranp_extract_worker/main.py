@@ -5,7 +5,7 @@ import contextlib
 from quran_engine.audio import EXTRACTOR_VERSION
 from quranp_extract_worker.handler import Extract
 from quranp_extract_worker.shutting_in import check
-from quranp_worker_kit import Scratch, Storage, StorageSettings, WorkerSettings, run
+from quranp_worker_kit import GivingUp, Scratch, Storage, StorageSettings, WorkerSettings, run
 
 POOL = f"extract-{EXTRACTOR_VERSION}"
 """Each version of the extractor has a queue of its own. So during an update nobody is given a job
@@ -22,12 +22,14 @@ def main() -> None:
     settings = WorkerSettings()
     scratch = Scratch(settings.scratch)
     storage = Storage(StorageSettings(), at_once=settings.slots, patience=PATIENCE)
+    giving_up = GivingUp()
     with contextlib.closing(storage):
         run(
             "quranp-extract-worker",
-            Extract(storage, scratch, longest=LONGEST),
+            Extract(storage, scratch, giving_up, longest=LONGEST),
             settings,
             pools=[POOL],
+            giving_up=giving_up,
         )
 
 

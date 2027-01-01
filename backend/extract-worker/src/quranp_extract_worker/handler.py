@@ -10,7 +10,14 @@ from quran_engine.audio import EXTRACTOR_VERSION
 from quranp_contracts.extract_input import ExtractInput
 from quranp_contracts.extract_result import ExtractResult
 from quranp_extract_worker.make import RefusedError, make
-from quranp_worker_kit import AwayError, ChangedError, MissingError, Scratch, Storage
+from quranp_worker_kit import (
+    AwayError,
+    ChangedError,
+    GivingUp,
+    MissingError,
+    Scratch,
+    Storage,
+)
 
 
 class Extract:
@@ -20,9 +27,12 @@ class Extract:
     so making it a second time writes the same bytes to the same place.
     """
 
-    def __init__(self, storage: Storage, scratch: Scratch, *, longest: float) -> None:
+    def __init__(
+        self, storage: Storage, scratch: Scratch, giving_up: GivingUp, *, longest: float
+    ) -> None:
         self._storage = storage
         self._scratch = scratch
+        self._giving_up = giving_up
         self._longest = longest
 
     async def __call__(self, job: Job, _: Progress) -> Mapping[str, object]:
@@ -44,6 +54,7 @@ class Extract:
                 place = f"{wanted.into}/{made.audio_hash}.flac"
                 left = enough - time.monotonic()
                 await self._storage.store(sound, place, content_type="audio/flac", within=left)
+                self._giving_up.stored()
             except AwayError as error:
                 raise JobFailedError("storage_unavailable", str(error)) from error
             except MissingError as error:
