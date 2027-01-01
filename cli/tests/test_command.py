@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -851,3 +852,292 @@ def test_what_isnt_a_requests_id_is_refused_at_once(
     for command in ("cancel", "result", "rerun"):
         assert run(command, request_id) == 2
     assert backend.calls == []
+
+
+# --- when nobody hears us, and nothing is as it should be
+
+
+class Real:
+    """A real server on this machine. Each request it is asked about is done after some looks."""
+
+    def __init__(self, looks: int) -> None:
+        self.calls: list[tuple[str, str | None]] = []
+        self.looked = threading.Event()
+        real = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                path = self.path.partition("?")[0]
+                real.calls.append((path, self.headers["Authorization"]))
+                seen = [called for called, _ in real.calls].count(f"/v1/requests/{REQUEST}")
+                if path.endswith("/result"):
+                    return self.reply(RESULT)
+                if path.endswith(REQUEST):
+                    real.looked.set()
+                over = seen >= looks
+                state = {"state": "done"} if over else {"state": f"s{seen}", "poll_after": 0.2}
+                return self.reply({"id": REQUEST, "reused": False} | state)
+
+            def do_POST(self) -> None:
+                self.rfile.read(int(self.headers["Content-Length"] or 0))
+                real.calls.append((self.path, self.headers["Authorization"]))
+                state = {"state": "cancelled"} if self.path.endswith("/cancel") else {"state": "s"}
+                self.reply(
+                    {"id": REQUEST, "reused": False, "token": "qg_x", "poll_after": 0} | state
+                )
+
+            def reply(self, message: dict[str, Any]) -> None:
+                body = json.dumps(message).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_: object) -> None:
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.address = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+
+@contextlib.contextmanager
+def a_real_server(looks: int = 1) -> Iterator[Real]:
+    real = Real(looks)
+    thread = threading.Thread(target=real.server.serve_forever)
+    thread.start()
+    try:
+        yield real
+    finally:
+        real.server.shutdown()
+        thread.join()
+        real.server.server_close()
+
+
+def surroundings_of(tmp_path: Path, **more: str) -> dict[str, str]:
+    kept = {k: v for k, v in os.environ.items() if "proxy" not in k.lower() and "QURANP" not in k}
+    return kept | {"XDG_CONFIG_HOME": str(tmp_path)} | more
+
+
+QURANP = f"{sys.executable} -m quranp_cli.main"
+
+
+def test_an_interrupt_stops_the_request_also_when_it_ended_our_reader(tmp_path: Path) -> None:
+    """`quranp … 2>&1 | tee log`: Ctrl-C reaches both, and nobody reads what we say then."""
+    with a_real_server(looks=10**6) as real:
+        line = f"{QURANP} --server {real.address} process {FILE} --mode cpu 2>&1 | head -1"
+        shell = subprocess.Popen(  # noqa: S603  # our own
+            ["/bin/bash", "-c", line],
+            env=surroundings_of(tmp_path),
+            stdout=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        assert real.looked.wait(100)
+        os.killpg(shell.pid, signal.SIGINT)  # as a terminal does
+        until = time.monotonic() + 100
+        while (cancel := f"/v1/requests/{REQUEST}/cancel") not in dict(real.calls):
+            assert time.monotonic() < until, real.calls
+            time.sleep(0.05)
+        shell.wait(100)
+    assert cancel in dict(real.calls)
+
+
+def test_a_result_is_saved_also_when_nobody_reads_how_it_goes(tmp_path: Path) -> None:
+    saved = tmp_path / "out.json"
+    with a_real_server(looks=4) as real:
+        line = (
+            f"{QURANP} --server {real.address} process {FILE} --mode cpu -o {saved} 2>&1 | head -1"
+        )
+        done = subprocess.run(  # noqa: S603  # our own
+            ["/bin/bash", "-c", f"set -o pipefail; {line}"],
+            env=surroundings_of(tmp_path),
+            capture_output=True,
+            check=False,
+            timeout=200,
+        )
+    assert json.loads(saved.read_text()) == RESULT
+    assert done.returncode == 0
+
+
+def test_no_proxy_hears_what_is_said_on_this_machine(tmp_path: Path) -> None:
+    with a_real_server() as proxy, a_real_server() as real:
+        done = subprocess.run(  # noqa: S603  # our own
+            [*QURANP.split(), "--server", real.address, "cancel", REQUEST],
+            env=surroundings_of(tmp_path, HTTP_PROXY=proxy.address, http_proxy=proxy.address),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=200,
+        )
+    assert proxy.calls == []
+    assert done.returncode == 0, done.stderr
+    assert (f"/v1/requests/{REQUEST}/cancel", "Bearer qg_x") in real.calls
+
+
+def test_nor_does_a_proxy_hear_a_recording_for_a_storage_on_this_machine(
+    run: Run, video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each connection of the tool is made so, the one to storage too."""
+    connect, made = httpx.Client, []
+
+    def note(**options: Any) -> httpx.Client:  # noqa: ANN401  # passed on
+        made.append(options.get("mounts"))
+        return connect(**options)
+
+    monkeypatch.setattr(httpx, "Client", note)
+    assert run("process", str(video), "--mode", "cpu") == 0
+    assert made == [{"http://": None}] * 2
+
+
+def test_a_pipe_gets_the_result_and_stays_a_pipe(run: Run, tmp_path: Path) -> None:
+    pipe = tmp_path / "pipe"
+    os.mkfifo(pipe)
+    heard: list[str] = []
+    reader = threading.Thread(target=lambda: heard.append(pipe.read_text()), daemon=True)
+    reader.start()
+    assert run("result", REQUEST, "-o", str(pipe)) == 0
+    assert pipe.is_fifo()
+    reader.join(100)
+    assert json.loads(heard[0]) == RESULT
+
+
+def test_a_link_stays_one_and_what_it_names_gets_the_result(run: Run, tmp_path: Path) -> None:
+    real, link = tmp_path / "real.json", tmp_path / "link.json"
+    link.symlink_to(real)
+    assert run("result", REQUEST, "-o", str(link)) == 0
+    assert link.is_symlink()
+    assert json.loads(real.read_text()) == RESULT
+
+
+@pytest.mark.parametrize(
+    "server", ["https://ada:hidden@a.test:port", "ada:hidden@a.test", "https://ada:hidden/x@a.test"]
+)
+def test_a_password_isnt_repeated_either_if_the_address_is_wrong_otherwise(
+    run: Run, server: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run("--server", server, "sources") == 2
+    said = capsys.readouterr()
+    assert "no password" in said.err
+    assert "hidden" not in said.err + said.out
+
+
+@pytest.mark.parametrize(
+    ("asked", "slept"), [("2", [2.0]), ("0", [0.001]), ("Fri, 01 Jan 2027 00:00:00 GMT", [0.001])]
+)
+def test_a_backend_that_asks_for_time_gets_it(
+    monkeypatch: pytest.MonkeyPatch, asked: str, slept: list[float]
+) -> None:
+    waited: list[float] = []
+    clock = SimpleNamespace(monotonic=time.monotonic, sleep=waited.append)
+    monkeypatch.setattr(api, "time", clock)
+    monkeypatch.setattr(api, "_FIRST_WAIT", 0.001)
+    answers = [httpx.Response(503, headers={"Retry-After": asked}), httpx.Response(200, json={})]
+    with httpx.Client(
+        base_url="https://a.test", transport=httpx.MockTransport(lambda _: answers.pop(0))
+    ) as http:
+        api.Api(http).get("/v1/sources")
+    assert waited == slept
+
+
+def test_a_backend_that_asks_for_more_time_than_we_have_isnt_asked_again() -> None:
+    answers = [httpx.Response(503, headers={"Retry-After": "3600"})]
+    with (
+        httpx.Client(
+            base_url="https://a.test", transport=httpx.MockTransport(lambda _: answers.pop(0))
+        ) as http,
+        pytest.raises(api.AwayError),
+    ):
+        api.Api(http).get("/v1/sources")
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        {"state": "queued", "poll_after": "soon"},
+        {"state": "processing", "progress": "x", "seconds_left": 1, "poll_after": 0},
+    ],
+)
+def test_an_answer_of_another_kind_is_said_to_be(
+    run: Run, backend: FakeBackend, state: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    backend.states = [state]
+    assert run("result", REQUEST) == 1
+    assert "isn't quranp's backend" in capsys.readouterr().err
+
+
+def test_captions_of_another_kind_are_said_to_be(
+    run: Run, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setitem(RESULT, "captions", 5)
+    assert run("result", REQUEST) == 1
+    assert "isn't quranp's backend" in capsys.readouterr().err
+
+
+def test_progress_that_isnt_known_yet_is_no_trouble(run: Run, backend: FakeBackend) -> None:
+    unknown = {"progress": None, "seconds_left": None, "poll_after": 0}
+    backend.states = [{"state": "processing"} | unknown, {"state": "done"}]
+    assert run("result", REQUEST) == 0
+
+
+@pytest.mark.parametrize(
+    ("link", "said"),
+    [
+        ({"url": "https://a:b", "headers": {}}, "isn't one"),
+        ({"url": "nowhere", "headers": {}}, "isn't one"),
+        (
+            {"parts": [{"number": 1, "first_byte": 0, "size": 5000,
+                        "url": "https://storage.test/1", "headers": {"Content-Length": "5000"}}]},
+            "than there is",
+        ),
+    ],
+)  # fmt: skip
+def test_links_that_wont_do_end_the_upload(  # noqa: PLR0917  # two of them vary
+    run: Run,
+    backend: FakeBackend,
+    video: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    link: dict[str, Any],
+    said: str,
+) -> None:
+    client = httpx.Client
+
+    def strict(**options: Any) -> httpx.Client:  # noqa: ANN401  # passed on
+        made = client(**options)
+        put = made.put
+
+        def sent(url: str, **more: Any) -> httpx.Response:  # noqa: ANN401  # passed on
+            if "://" not in url:  # as a real connection says, which the one in memory doesn't
+                problem = "no protocol"
+                raise httpx.UnsupportedProtocol(problem)
+            return put(url, **more)
+
+        monkeypatch.setattr(made, "put", sent)
+        return made
+
+    monkeypatch.setattr(httpx, "Client", strict)
+    monkeypatch.setattr(backend, "_links", lambda _: link)
+    assert run("process", str(video), "--mode", "cpu") == 1
+    assert said in capsys.readouterr().err
+
+
+def test_a_kept_token_that_was_damaged_is_said_to_be_and_not_shown(
+    run: Run, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    kept = tmp_path / "config/quranp/guests.json"
+    kept.parent.mkdir(parents=True)
+    kept.write_text(json.dumps({"http://127.0.0.1:18200": "qg_hiddené"}))
+    assert run("cancel", REQUEST) == 1
+    said = capsys.readouterr().err
+    assert "can't be sent" in said
+    assert "hidden" not in said
+
+
+def test_a_recording_in_a_folder_that_is_shut_is_said_to_be(
+    run: Run, video: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def shut(_: Path) -> bool:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(Path, "is_file", shut)
+    assert run("process", str(video), "--mode", "cpu") == 2
+    assert "Permission denied" in capsys.readouterr().err

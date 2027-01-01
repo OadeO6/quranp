@@ -5,6 +5,7 @@ sent again until it is answered: the backend does it once.
 """
 
 import itertools
+import re
 import secrets
 import time
 from collections.abc import Callable, Iterator, Mapping
@@ -39,8 +40,24 @@ class StrangeError(CliError):
     """What answers isn't the backend, or is another one than we know."""
 
 
+_KINDS = {
+    "captions": list, "headers": dict, "parts": list, "poll_after": int | float,
+    "progress": int | float, "requests": list, "sources": list, "url": str,
+}  # fmt: skip
+"""What we do more with than show it. Each of these means the same wherever it is said."""
+
+
 class _Said(dict[str, Any]):
     """What the backend said, or a part of it. It is an error if it lacks something."""
+
+    def __init__(self, said: dict[str, Any]) -> None:
+        super().__init__(said)
+        for name, kind in _KINDS.items():
+            if said.get(name) is not None and not isinstance(said[name], kind):
+                problem = (
+                    f"what answers isn't quranp's backend, or a newer one: its {name!r} is odd"
+                )
+                raise StrangeError(problem)
 
     def __missing__(self, name: str) -> Any:  # noqa: ANN401  # JSON
         problem = f"what answers isn't quranp's backend, or a newer one: it doesn't say {name!r}"
@@ -127,11 +144,12 @@ class Api:
             headers["Idempotency-Key"] = key
         again = waits(self.patience)
         while True:
+            at_least = 0.0
             try:
                 answer = self._http.request(
                     method, path, headers=headers, params=query, json=message
                 )
-            except (httpx.LocalProtocolError, httpx.UnsupportedProtocol) as error:
+            except (httpx.LocalProtocolError, httpx.UnsupportedProtocol, UnicodeError) as error:
                 # Trying again can't help. What it says could hold our token, so it isn't shown.
                 problem = f"the call to {self._http.base_url} can't be sent as it is"
                 raise CliError(problem) from error
@@ -146,12 +164,19 @@ class Api:
                 if answer.status_code < HTTPStatus.INTERNAL_SERVER_ERROR:
                     raise _refusal(answer)
                 trouble = str(_refusal(answer))
+                at_least = _asked_to_wait(answer)
             wait = next(again, None)
-            if wait is None:
+            if wait is None or at_least > self.patience:
                 problem = f"{self._http.base_url} doesn't answer: {trouble}"
                 raise AwayError(problem)
             self.troubled("the backend doesn't answer, trying again")
-            time.sleep(wait)
+            time.sleep(max(wait, at_least))
+
+
+def _asked_to_wait(answer: httpx.Response) -> float:
+    """Return for how many seconds we shall leave them alone. A date, as proxies send, is none."""
+    asked = answer.headers.get("Retry-After", "")
+    return float(asked) if re.fullmatch("[0-9]{1,9}", asked) else 0.0
 
 
 def _read(answer: httpx.Response) -> dict[str, Any]:
