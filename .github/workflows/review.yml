@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: workers, what: 'libraries backend/extract-worker' }
+          - { name: workers, what: 'libraries backend/extract-worker', types: 'libraries/worker-kit backend/extract-worker tests/test_outages.py' }
           - { name: processor, what: 'processor' }
           - { name: outages, what: 'tests/test_outages.py' }
           - { name: killing, what: 'tests/test_killing_processing.py' }
@@ -28,6 +28,8 @@ jobs:
           go-modules: jobline/server
           images: 'true'
       - run: tools/fetch.sh ffmpeg
+      - if: matrix.types
+        run: uv run --locked mypy ${{ matrix.types }}
       - run: |
           (cd jobline/server && go build -o "$RUNNER_TEMP/jobline" ./cmd/jobline)
           JOBLINE_PROGRAM="$RUNNER_TEMP/jobline" uv run --locked --all-packages pytest -v -rA --timeout=900 ${{ matrix.what }}
