@@ -24,6 +24,7 @@ GUESTS = 3
 SOUNDS = 8
 """Fewer than there are requests, so that guests ask for the same ones."""
 EACH_IS_KILLED = 3
+MOST_KILLS = 10
 
 
 class Guest(threading.Thread):
@@ -77,18 +78,27 @@ class Guest(threading.Thread):
             time.sleep(0.1)
 
 
-def break_things(together: Together) -> dict[str, int]:
-    """Kill every program some times, the workers while they have a job; return how often."""
+def break_things(together: Together, guests: list[Guest]) -> dict[str, int]:
+    """Kill every program some times, the workers while they have a job; return how often.
+
+    It goes by what happens and not by the clock, or on a quick machine all would be over before
+    much was asked for: each kill waits for new requests, the backend stays away until somebody has
+    noticed, and workers are killed until both have lost an attempt.
+    """
     victims: dict[str, tuple[Program | JoblineServer, str]] = {
         "backend": (together.backend, "%"),
         "jobline": (together.jobline, "%"),
         "extract-worker": (together.extract_worker, "extract"),
         "process-worker": (together.process_worker, "process"),
     }
+    kills = dict.fromkeys(victims, 0)
     order = [name for name in victims for _ in range(EACH_IS_KILLED)]
     random.shuffle(order)
-    for name in order:
+    while order:
+        name = order.pop()
         victim, kind = victims[name]
+        asked = asked_by(guests)
+        eventually("somebody asks", lambda asked=asked: asked_by(guests) > asked)  # type: ignore[misc]
 
         def at_work(kind: str = kind) -> bool:
             query = "SELECT count(*) FROM job_active WHERE state = 'running' AND kind LIKE %s"
@@ -96,9 +106,37 @@ def break_things(together: Together) -> dict[str, int]:
                 return count(connection, query, kind) > 0
 
         eventually(f"{name} has work", at_work)
+        repeated = sum(guest.repeated for guest in guests)
         victim.kill()
+        kills[name] += 1
+        if name == "backend":
+            eventually(
+                "somebody notices",
+                lambda before=repeated: sum(guest.repeated for guest in guests) > before,  # type: ignore[misc]
+            )
         victim.start()
-    return dict.fromkeys(victims, EACH_IS_KILLED)
+        if not order and max(kills.values()) < MOST_KILLS:
+            # A job may have been done in the moment before its worker was killed.
+            order = [
+                name
+                for name, (_, kind) in victims.items()
+                if kind != "%" and not lost(together, kind)
+            ]
+    eventually("there were enough", lambda: asked_by(guests) >= 2 * SOUNDS)
+    return kills
+
+
+def asked_by(guests: list[Guest]) -> int:
+    return sum(len(guest.requests) for guest in guests)
+
+
+def lost(together: Together, kind: str) -> bool:
+    """Whether an attempt at a job of this kind was lost. That takes a moment to be noticed."""
+    query = "SELECT count(*) FROM job_attempt WHERE state = 'lost'"
+    query += " AND job_id IN (SELECT id FROM job_active WHERE kind = %s)"
+    over = "SELECT count(*) FROM job_history WHERE attempt > 1 AND kind = %s"
+    with psycopg.connect(together.jobline.database_url) as connection:
+        return count(connection, query, kind) + count(connection, over, kind) > 0
 
 
 def count(connection: psycopg.Connection, query: str, *values: str) -> int:
@@ -114,7 +152,7 @@ def test_no_request_is_lost_and_no_sound_is_processed_twice(together: Together) 
     for guest in guests:
         guest.start()
     try:
-        kills = break_things(together)
+        kills = break_things(together, guests)
     finally:
         enough.set()
     for guest in guests:
