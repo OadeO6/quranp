@@ -24,13 +24,13 @@
 | time limit of one Modal call | job | 5 min plus about a third of the recording's length | as the engine does today | [queues](../queues.md#time-limits) |
 | tries | processing job | 2; a lost machine doesn't count the first time | proposed | [queues](../queues.md#tries) |
 | tries, and the waits between them | `extract` job | 3; 10 s, then 1 min | proposed | [queues](../queues.md#tries) |
-| time limit | `extract` job | 2 min plus 1 s per minute of recording | proposed; 0.4 s per minute measured (F31), the rest is fetching | [queues](../queues.md#time-limits) |
+| time limit | `extract` job | 3 min: 2 min plus 1 s per minute of the longest recording accepted | proposed; 0.4 s per minute measured (F31), the rest is fetching. One value for all, because Jobline's limits belong to a kind | [queues](../queues.md#time-limits) |
 | jobs at a time | background worker | 4 | proposed | [queues](../queues.md#kinds-of-job) |
 | longest recording accepted | system | 60 min | proposed; 58 min is the longest measured (F11) | [requests](../requests.md#extraction-and-identity) |
 | minimum accepted processing version | system | 0 | proposed | [engine](../engine.md#versions) |
 | current engine build | system | – | set at each release | [processor](../processor.md#releasing-a-new-engine-build) |
 | translation source without a choice | system | `yusuf_ali` | the engine's default | [requests](../requests.md#what-a-caller-says) |
-| largest file accepted | file | 2 GB (100 MB until multipart uploads are built) | proposed; a 60 min phone video can be large (F30 is for compressed ones) | [requests](../requests.md#uploads) |
+| largest file accepted | file | 2 GB | proposed; a 60 min phone video can be large (F30 is for compressed ones) | [requests](../requests.md#uploads) |
 | one upload link up to; above it, multipart | file | 100 MB | proposed | [requests](../requests.md#uploads) |
 | size of one part of a multipart upload | file | 16 MB | proposed | [requests](../requests.md#uploads) |
 | upload through the API up to | file | 100 MB | proposed | [requests](../requests.md#uploads) |

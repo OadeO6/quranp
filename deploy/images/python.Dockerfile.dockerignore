@@ -2,7 +2,10 @@
 !pyproject.toml
 !uv.lock
 !jobline/python
-!backend/requests
+!contracts/python
+!libraries
+!engine
+!backend
 **/tests
 **/__pycache__
 **/.*

@@ -6,8 +6,10 @@ on:
     branches: [main, 'milestone-*', 'ci/**']
     paths: &paths
       - backend/**
+      - engine/**
+      - libraries/**
       - config/backend.yaml
-      - contracts/api/**
+      - contracts/**
       - deploy/images/python.Dockerfile*
       - dev/seaweedfs/**
       - jobline/python/**
@@ -37,7 +39,15 @@ jobs:
       - uses: ./.github/actions/prepare
         with:
           images: 'true'
-      - run: uv run --locked just check-backend
+      - run: tools/fetch.sh ffmpeg
+      - run: uv run --locked just check-contracts check-backend
+
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: tools/check_images.sh
 
   api-compatible:
     if: github.event_name == 'pull_request'

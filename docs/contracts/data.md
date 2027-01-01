@@ -11,8 +11,8 @@ The layout itself is code: the migrations in `backend/requests/migrations/`. Tab
 | guests | `guest` | app install | our ID (the turn key), token hash, created; later the limits used today |
 | | `operator_key` | operator | name, key hash, withdrawn or not |
 | files | `video` | video | our ID, guest (empty for an operator's own) |
-| | `file` | stored file | our ID, video, kind, place, declared size and type, state (`registered`, `uploaded`), the tag storage gave its content when it was confirmed; later multipart upload ID, file hash, audio |
-| | `audio` (later) | distinct sound | audio hash, length, place of the working audio, extractor version |
+| | `file` | stored file | our ID, video, kind, place, declared size and type, state (`registered`, `uploaded`), the tag storage gave its content when it was confirmed; for an upload in parts, storage's ID of it and the size of a part; once it was read, its file hash, its audio and what is wrong with it |
+| | `audio` | distinct sound | audio hash, length, place of the working audio, extractor version |
 | diagnostics | `echo` | echo asked for | what to say, who asked, its job's state, attempts, what came back |
 | platform | `kept_answer` | call made with an `Idempotency-Key`, for 24 hours | the caller, hash of the key, the call, hash of the body, status, the answer encrypted ([asking twice](api.md#asking-twice)) |
 | | `received_event` | event of Jobline that has had its effect, for 30 days | its ID, when; written with what the event caused, so a repeat changes nothing |

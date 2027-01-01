@@ -13,7 +13,7 @@ from fakes import FakeStorage
 from pydantic import SecretStr
 from silencer import Silencer
 from sqlalchemy.engine import make_url
-from support import OPERATOR_KEY, client_of, settings_for
+from support import OPERATOR_KEY, client_of, settings_for, until_the_operator_is_known
 
 from quranp_backend.app import make_public_app
 from quranp_backend.platform import database as database_module
@@ -44,6 +44,7 @@ async def http(
     async with open_backend(settings, storage=storage) as backend:
         await backend.guests.add_operator("ada", OPERATOR_KEY)
         async with client_of(make_public_app(backend)) as http:
+            await until_the_operator_is_known(http)
             yield http
 
 

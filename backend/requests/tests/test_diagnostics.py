@@ -8,7 +8,7 @@ import httpx
 import psycopg
 import pytest
 from fakes import MovableClock
-from support import EVENTS_SECRET, Caller, refused
+from support import EVENTS_SECRET, Caller, patiently, refused
 
 from jobline_client import JobChanged, JobChangedEvent, JobState
 from jobline_client.events import EventVerifier
@@ -35,11 +35,12 @@ def event(echo: str, sequence: int, to: JobState, **more: object) -> JobChangedE
     )
 
 
-async def send(inside: httpx.AsyncClient, sent: JobChangedEvent) -> httpx.Response:
+async def send(
+    inside: httpx.AsyncClient, sent: JobChangedEvent, *, patience: float = 60
+) -> httpx.Response:
     body = sent.model_dump_json(by_alias=True, exclude_none=True).encode()
-    return await inside.post(
-        EVENTS, content=body, headers=EventVerifier(EVENTS_SECRET).sign(sent.id, body)
-    )
+    headers = EventVerifier(EVENTS_SECRET).sign(sent.id, body)
+    return await patiently(lambda: inside.post(EVENTS, content=body, headers=headers), patience)
 
 
 async def start(operator: Caller) -> str:
@@ -130,7 +131,9 @@ async def test_an_event_nobody_waits_for_changes_nothing(inside: httpx.AsyncClie
 async def test_an_event_for_a_newer_copy_is_left_to_it(inside: httpx.AsyncClient) -> None:
     """During an update two versions run. Jobline repeats the event until the right one has it."""
     assert refused(
-        await send(inside, event("x", 1, JobState.DONE, kind="brand_new")), 503, "unavailable"
+        await send(inside, event("x", 1, JobState.DONE, kind="brand_new"), patience=0),
+        503,
+        "unavailable",
     )
 
 
@@ -185,7 +188,7 @@ async def test_a_busy_outbox_is_no_fault_of_ours(
 ) -> None:
     with rows.transaction():
         rows.execute("LOCK TABLE job_outbox")
-        answer = await operator.post("/v1/ops/echo", {"say": "x"})
+        answer = await operator.impatient().post("/v1/ops/echo", {"say": "x"})
     assert refused(answer, 503, "unavailable")
     assert rows.execute("SELECT * FROM diagnostics.echo").fetchall() == []
 

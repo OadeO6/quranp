@@ -1,0 +1,296 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Result",
+  "description": "The captions of a recording with their translations: what callers get. Fields may be added; removing one, or changing what it means, needs format 2.",
+  "type": "object",
+  "required": [
+    "format",
+    "result",
+    "duration",
+    "recitation_found",
+    "check_advised",
+    "warnings",
+    "surahs",
+    "engine",
+    "captions",
+    "translations"
+  ],
+  "properties": {
+    "format": {
+      "type": "integer",
+      "const": 1
+    },
+    "result": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The ID of the processing behind it; the same for everyone whose recording has this sound."
+    },
+    "duration": {
+      "type": "number",
+      "minimum": 0,
+      "description": "How long the recording is."
+    },
+    "recitation_found": {
+      "type": "boolean",
+      "description": "Whether there is any caption. None is a normal result."
+    },
+    "check_advised": {
+      "type": "boolean",
+      "description": "A person should look at this."
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Codes, such as `words_missing`. New ones may be added."
+    },
+    "surahs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/RecitedSurah"
+      }
+    },
+    "engine": {
+      "$ref": "#/$defs/Engine"
+    },
+    "captions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Caption"
+      }
+    },
+    "translations": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Translation"
+      },
+      "description": "By source."
+    }
+  },
+  "$defs": {
+    "PartOfVerse": {
+      "type": "object",
+      "required": [
+        "surah",
+        "ayah",
+        "first_word",
+        "last_word"
+      ],
+      "description": "Words of one verse, counted from 1; the last is included.",
+      "properties": {
+        "surah": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 114
+        },
+        "ayah": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 286
+        },
+        "first_word": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "last_word": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "Verse": {
+      "type": "object",
+      "required": [
+        "surah",
+        "ayah"
+      ],
+      "properties": {
+        "surah": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 114
+        },
+        "ayah": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 286
+        }
+      }
+    },
+    "RecitedSurah": {
+      "type": "object",
+      "required": [
+        "surah",
+        "first_ayah",
+        "last_ayah",
+        "seconds"
+      ],
+      "description": "What was recited of one surah.",
+      "properties": {
+        "surah": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 114
+        },
+        "first_ayah": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 286
+        },
+        "last_ayah": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 286
+        },
+        "seconds": {
+          "type": "number",
+          "minimum": 0,
+          "description": "How long its captions show."
+        }
+      }
+    },
+    "Translation": {
+      "type": "object",
+      "required": [
+        "language",
+        "edition",
+        "translator",
+        "credit",
+        "text"
+      ],
+      "properties": {
+        "language": {
+          "type": "string",
+          "minLength": 1,
+          "description": "ISO 639-1."
+        },
+        "edition": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The published work."
+        },
+        "translator": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Who made it."
+        },
+        "credit": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The line to show with the text."
+        },
+        "text": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "One for each caption, in the same order. It is `…` where the translator put these words into the caption beside it."
+        }
+      }
+    },
+    "Engine": {
+      "type": "object",
+      "required": [
+        "version",
+        "build"
+      ],
+      "properties": {
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stays 0 until the launch."
+        },
+        "build": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The exact code and models."
+        }
+      }
+    },
+    "Caption": {
+      "type": "object",
+      "required": [
+        "kind",
+        "start",
+        "end",
+        "parts",
+        "arabic",
+        "word_times",
+        "ends_verse",
+        "repeat",
+        "quoted",
+        "same_text_as",
+        "unsure"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "verse",
+            "basmala",
+            "istiadha"
+          ],
+          "description": "A part of the text, or one of the opening formulas, which are no numbered verses."
+        },
+        "start": {
+          "type": "number",
+          "minimum": 0,
+          "description": "When it appears, in seconds from the start of the file."
+        },
+        "end": {
+          "type": "number",
+          "minimum": 0,
+          "description": "When it goes."
+        },
+        "parts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PartOfVerse"
+          },
+          "description": "Which words it shows. More than one part when it runs from one verse into the next; none for a formula."
+        },
+        "arabic": {
+          "type": "string",
+          "description": "The words."
+        },
+        "word_times": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": 0
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "description": "Start and end of each word."
+        },
+        "ends_verse": {
+          "type": "boolean",
+          "description": "It finishes a verse."
+        },
+        "repeat": {
+          "type": "boolean",
+          "description": "The reciter went back: its first word was already shown."
+        },
+        "quoted": {
+          "type": "boolean",
+          "description": "Quran quoted inside a talk or a prayer, not a recitation."
+        },
+        "same_text_as": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Verse"
+          },
+          "description": "Other verses that sound the same. This one was chosen from what is recited around it."
+        },
+        "unsure": {
+          "type": "boolean",
+          "description": "The engine doubts this caption."
+        }
+      }
+    }
+  }
+}

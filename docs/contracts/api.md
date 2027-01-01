@@ -73,14 +73,22 @@ The answer, for a file up to 100 MB:
 
 The upload must carry exactly these `headers`; storage refuses another size or type.
 
-For a larger file (not built yet: such a file is refused with `file_too_large`), `upload` holds an upload ID and one signed link per part, each with its byte range. The client uploads the parts (in parallel or not, again one by one if one fails), then confirms with the tag storage returned for each part:
+For a larger file `upload` holds one signed link per part, with the bytes that belong to it:
+
+```json
+"upload": { "method": "PUT", "expires_at": "…", "parts": [
+    { "number": 1, "first_byte": 0, "size": 16000000, "url": "https://…signed…",
+      "headers": { "Content-Length": "16000000" } }, … ] }
+```
+
+The client uploads the parts, in parallel or not. **A part that fails is sent again with the same link**, on its own. Storage answers each with an `ETag` header, and the client confirms the file with all of them:
 
 ```json
 POST /v1/files/f_93ax/complete
 { "parts": [ { "number": 1, "etag": "…" }, { "number": 2, "etag": "…" } ] }
 ```
 
-For a single upload, `complete` has no body. Either way, *files* checks the object and answers with the file in state `uploaded`. Confirming twice is harmless.
+Each part is named exactly once. If storage has no part with one of these tags, the answer is `409 parts_differ` and the upload stays open: send what is missing and confirm again. For a single upload, `complete` has no body. Either way, *files* checks the object and answers with the file in state `uploaded`. Confirming twice is harmless.
 
 A video has at most one confirmed file of each kind ([0086](../decisions.md#the-three-systems)). The video groups the files of one recording for the app; processing always works on one file ([0088](../decisions.md#the-three-systems)).
 
@@ -97,6 +105,7 @@ Every error is an [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem: `{
 | 404 | `not_found` | there is no such thing, or it is somebody else's; the answer doesn't say which |
 | 409 | `file_not_uploaded` | the file isn't in storage |
 | 409 | `file_differs` | storage has another size or type than was announced |
+| 409 | `parts_differ` | storage doesn't have the parts that were named; the upload can go on |
 | 409 | `video_has_this_kind` | the video already has a confirmed file of this kind |
 | 413 | `file_too_large`, `too_large` | over the largest file; or a message over 1 MiB |
 | 422 | `invalid` | the message isn't as it should be; `fields` names what is wrong |

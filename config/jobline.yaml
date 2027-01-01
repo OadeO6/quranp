@@ -4,8 +4,19 @@
 
 pools:
   echo: { dispatch: direct }
+  # One for each version of the extractor in use, so that during an update no worker is given a job
+  # of the other version (docs/operations.md, "Updating").
+  extract-1: { dispatch: direct }
 
 kinds:
+  # Makes the working audio of a file and finds out which sound it is.
+  extract:
+    pools: [extract-1]
+    tries: 3
+    waits: [10s, 1m]
+    # 2 minutes, and a second for each minute of the longest recording accepted.
+    limits: { run: 3m }
+
   # Gives its input back. It shows that the whole way from the backend to a worker
   # and back works: the smoke test after every deployment.
   echo:

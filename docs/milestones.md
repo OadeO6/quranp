@@ -106,4 +106,4 @@ Agreed with the owner on 2026-12-28, after milestone 1 was reviewed and found do
 6. The kill tests now also kill the CPU agent and its engine processes in the middle of a job, and the extract worker: nothing accepted is lost, nothing is done twice, one result counts.
 7. A multipart upload resumes after a failed part.
 8. One request is one trace across the backend, the extract job, the processing job and the translation.
-9. Every part passed its whole suites on GitHub's CI and was reviewed once by a fresh, isolated reviewer, and its findings are fixed, each with a test of its own ([how a part is finished](../AGENTS.md#finishing-a-part-and-a-session)); the docs and the code agree, with a decision line for every justified change.
+9. Every part passed its whole suites on GitHub's CI and was reviewed once by a fresh, isolated reviewer, and its findings are fixed, each with a test of its own ("Finishing a part" in `AGENTS.md`); the docs and the code agree, with a decision line for every justified change.
