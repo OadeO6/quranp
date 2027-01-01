@@ -800,3 +800,40 @@ async def test_a_worker_told_to_stop_before_it_is_greeted_just_leaves() -> None:
     async with working(jobline, nothing):
         await asyncio.sleep(0.1)
     assert jobline.byes == []
+
+
+async def test_a_worker_that_prepares_itself_is_there_but_asks_for_nothing() -> None:
+    """Otherwise its pool would count as dead while it loads, and its jobs would fail."""
+    jobline, loaded = ScriptedJobline(report_every=0.01), asyncio.Event()
+    jobline.give("j")
+    worker = Worker(jobline, nothing, pools=["p"], slots=1, grace=0.1, prepare=loaded.wait)
+    running = asyncio.create_task(worker.run())
+    await soon(lambda: len(jobline.reports) > 2)
+    assert jobline.asks == []
+    loaded.set()
+    await jobline.finish_of("j")
+    worker.stop()
+    await asyncio.wait_for(running, IN_THE_END)
+
+
+async def test_a_worker_told_to_stop_while_it_prepares_just_leaves() -> None:
+    jobline = ScriptedJobline(report_every=0.01)
+    never = asyncio.Event()
+    worker = Worker(jobline, nothing, pools=["p"], slots=1, grace=0.1, prepare=never.wait)
+    running = asyncio.create_task(worker.run())
+    await soon(lambda: bool(jobline.reports))
+    worker.stop()
+    await asyncio.wait_for(running, IN_THE_END)
+    assert (jobline.asks, len(jobline.byes)) == ([], 1)
+
+
+async def test_a_worker_that_cant_prepare_itself_leaves_and_says_why() -> None:
+    async def fail() -> None:
+        message = "no model"
+        raise LookupError(message)
+
+    jobline = ScriptedJobline()
+    worker = Worker(jobline, nothing, pools=["p"], slots=1, prepare=fail)
+    with pytest.raises(LookupError, match="no model"):
+        await asyncio.wait_for(worker.run(), IN_THE_END)
+    assert (jobline.asks, len(jobline.byes)) == ([], 1)

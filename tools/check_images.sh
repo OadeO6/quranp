@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Builds the images of our programs, and shows that the one that reads strangers' files works in the
-# narrow surroundings it is given: nothing to write to but its scratch folder.
+# narrow surroundings it is given: nothing to write to but its scratch folder; and that the CPU
+# agent's has all that an engine loads, but for its models.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-for target in backend extract-worker; do
+for target in backend extract-worker cpu-agent; do
   docker build --quiet --file deploy/images/python.Dockerfile --target "$target" \
     --tag "quranp-check/$target" .
 done
@@ -28,4 +29,13 @@ with wave.open(str(source), "wb") as sound:
 made = asyncio.run(make(source, Path("/scratch/out.flac"), longest=60))
 assert made.warnings == ("stereo_out_of_phase",), made
 print("the extract worker works in its image")
+'
+
+docker run --rm --entrypoint sh quranp-check/cpu-agent -c 'set -e
+g++ --version >/dev/null
+python -c "
+import ctranslate2, faster_whisper, numba, onnxruntime, torch, transformers
+import quranp_cpu_agent.main
+"
+echo "the CPU agent has its libraries"
 '

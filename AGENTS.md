@@ -10,7 +10,7 @@ For people and coding agents. The design is in [docs/](docs/README.md), the main
 | `just dev`, `just dev-down`, `just dev-reset` | start, stop, and stop and delete the local data |
 | `just dev-observed` | start with Grafana: logs, metrics and traces on port 18205 |
 | `just check` | everything CI runs; it must pass before a commit |
-| `just check-repository`, `check-contracts`, `check-engine`, `check-jobline`, `check-backend`, `check-cli`, `check-images`, `check-together` | one part of it |
+| `just check-repository`, `check-contracts`, `check-engine`, `check-jobline`, `check-backend`, `check-processor`, `check-cli`, `check-images`, `check-together` | one part of it |
 | `just check-engine-whole` | what needs the engine's models: name their folder in `QURAN_ENGINE_BUNDLE` |
 | `just codegen` | after changing a contract (Jobline's or ours in `contracts/`), Jobline's SQL or the public API |
 | `just fmt` | format, and fix what the linters can |

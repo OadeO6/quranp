@@ -1,8 +1,41 @@
 # Added by `just dev` when QURAN_ENGINE_BUNDLE names the folder of the engine's bundle, which isn't
 # in the repository (docs/engine.md). Without it everything starts, but no request can be made,
-# because each needs a translation.
+# because each needs a translation, and nobody would process it.
 services:
   backend:
     environment:
       QURANP_BUNDLE: /bundle
     volumes: ["${QURAN_ENGINE_BUNDLE:?}:/bundle:ro"]
+
+  # Finds the recitation. With one engine here, which takes 4 GB and up to 7 for a while; a node has
+  # two. Its first start compiles a model, which takes some minutes.
+  cpu-agent:
+    image: quranp-dev/cpu-agent
+    build:
+      context: ..
+      dockerfile: deploy/images/python.Dockerfile
+      target: cpu-agent
+      args: { BUILD: "${BUILD:-dev}" }
+    restart: unless-stopped
+    # As long as a job has to end, then to stop, and some more.
+    stop_grace_period: 75s
+    depends_on:
+      storage: { condition: service_healthy }
+      jobline: { condition: service_healthy }
+    environment:
+      QURANP_JOBLINE_URL: http://jobline:8080
+      QURANP_WORKER_KEY: jl_dev_cpu_agent
+      QURANP_SLOTS: "1"
+      QURANP_BUNDLE: /bundle
+      S3_ENDPOINT: http://storage.localhost:18202
+      S3_REGION: us-east-1
+      S3_ACCESS_KEY: dev-cpu-agent
+      S3_SECRET_KEY: dev-cpu-agent-secret
+      S3_BUCKET: quranp-local
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    init: true
+    volumes: ["${QURAN_ENGINE_BUNDLE:?}:/bundle:ro", "agent-scratch:/scratch"]
+
+volumes:
+  agent-scratch:

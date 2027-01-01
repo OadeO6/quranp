@@ -14,6 +14,7 @@ COPY contracts/python contracts/python
 COPY libraries libraries
 COPY engine engine
 COPY backend backend
+COPY processor processor
 COPY cli cli
 
 FROM build AS build-backend
@@ -59,6 +60,24 @@ ARG BUILD=unknown
 ENV PATH=/app/bin:$PATH QURANP_BUILD=$BUILD QURANP_SCRATCH=/scratch
 USER app
 ENTRYPOINT ["quranp-extract-worker"]
+
+FROM build-extract-worker AS build-cpu-agent
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --locked --no-dev --no-editable --package quranp-cpu-agent --extra engine
+
+# Without the models: their folder is mounted, and QURANP_BUNDLE names it.
+FROM ubuntu AS cpu-agent
+# At its first start an engine compiles its main model, which is faster from then on. What it made
+# stays in the scratch folder.
+RUN apt-get update \
+  && apt-get install --yes --no-install-recommends g++ \
+  && rm -rf /var/lib/apt/lists/* \
+  && install --directory --owner app /scratch
+COPY --from=build-cpu-agent /app /app
+ARG BUILD=unknown
+ENV PATH=/app/bin:$PATH QURANP_BUILD=$BUILD QURANP_SCRATCH=/scratch QURANP_SLOTS=2
+USER app
+ENTRYPOINT ["quranp-cpu-agent"]
 
 # Only for local work and tests.
 FROM base AS pretend-worker

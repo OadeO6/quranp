@@ -5,8 +5,9 @@ import json
 import logging
 import os
 import signal
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 
 from opentelemetry import trace
@@ -63,31 +64,34 @@ def run(
     pools: Sequence[str],
     max_size: float | None = None,
     build: str | None = None,
+    prepare: Callable[[], Awaitable[object]] | None = None,
 ) -> None:
     """Work until the program is told to stop, by SIGTERM or SIGINT.
 
     It then takes no new jobs and gives those that run time to end; a job that needs longer is
-    handed back. `build` is given for pools whose jobs go only to one build.
+    handed back. `build` is given for pools whose jobs go only to one build, and `prepare` does what
+    must be done before the first job and takes long.
     """
-    _configure_logs(settings.log_level)
+    configure_logs(settings.log_level)
     provider = _start_tracing(name, settings.build)
     try:
-        asyncio.run(_work(handle, settings, list(pools), max_size, build))
+        worker = partial(
+            Worker,
+            handle=handle,
+            pools=list(pools),
+            slots=settings.slots,
+            max_size=max_size,
+            build=build,
+            prepare=prepare,
+        )
+        asyncio.run(_work(settings, worker))
     finally:
         provider.shutdown()
 
 
-async def _work(
-    handle: Handler,
-    settings: WorkerSettings,
-    pools: list[str],
-    max_size: float | None,
-    build: str | None,
-) -> None:
+async def _work(settings: WorkerSettings, make_worker: Callable[[Protocol], Worker]) -> None:
     protocol = Protocol(settings.jobline_url, settings.worker_key.get_secret_value())
-    worker = Worker(
-        protocol, handle, pools=pools, slots=settings.slots, max_size=max_size, build=build
-    )
+    worker = make_worker(protocol)
     loop = asyncio.get_running_loop()
     for number in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(number, worker.stop)
@@ -97,7 +101,8 @@ async def _work(
         await protocol.close()
 
 
-def _configure_logs(level: str) -> None:
+def configure_logs(level: str) -> None:
+    """Write logs as all our programs do. `run` does it; for a program that has work before that."""
     lines = logging.StreamHandler()
     lines.setFormatter(_JsonLines())
     logging.basicConfig(level=level.upper(), handlers=[lines])

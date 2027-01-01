@@ -9,5 +9,6 @@ The real programs, each as a process of its own: the backend, Jobline, the extra
 | `test_outages.py` | `/readyz` names what is away, and everything recovers |
 | `test_killing.py` | the backend, Jobline and the workers for `echo` jobs are killed at random, and still everything that was accepted is done, once |
 | `test_killing_requests.py` | the same for requests, with the extract worker and the one that stands in for the CPU agent killed in the middle of a job: no request is lost, each sound is processed once, and no recording stays behind |
+| `test_killing_processing.py` | the real CPU agent, with engines that only pretend (`pretend_agent.py`): agents and engines are killed in the middle of jobs, and still every job has one result; and an agent whose engine can't be started leaves without failing a job |
 
 Run them with `just check-together`. They need Docker and Go.

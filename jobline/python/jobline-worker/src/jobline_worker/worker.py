@@ -82,6 +82,11 @@ class Worker:
     `handle` runs one job; a worker that serves several kinds looks at `job.kind`. It shares the
     event loop with the signs of life, so it must not block it: work that computes belongs in a
     thread or a process of its own.
+
+    `prepare` is for a worker that needs long before its first job, such as to load a model. It runs
+    once the worker has said hello, so that Jobline knows that somebody is there, and no job is
+    asked for before it is done. It is cancelled when the worker is told to stop, and called again
+    if the session ends before it is done; what it raises ends the worker.
     """
 
     def __init__(
@@ -94,6 +99,7 @@ class Worker:
         max_size: float | None = None,
         build: str | None = None,
         grace: float = 30.0,
+        prepare: Callable[[], Awaitable[object]] | None = None,
     ) -> None:
         self._protocol = protocol
         self._handle = handle
@@ -102,6 +108,7 @@ class Worker:
         self._max_size = max_size
         self._build = build
         self._grace = grace
+        self._prepare = prepare
         self._stop = asyncio.Event()
         self._session = ""
         self._welcome = Welcome(report_every_s=10, ask_wait_s=25)
@@ -230,6 +237,9 @@ class Worker:
             _LOG.error("%d handlers ignore that they were cancelled", len(self._strays))
 
     async def _ask_always(self) -> None:
+        if self._prepare:
+            await self._prepare()
+            self._prepare = None
         while True:
             free = self._slots - len(self._attempts) - len(self._strays)
             if free <= 0:

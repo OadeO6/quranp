@@ -196,7 +196,7 @@ The backend uses the **repository pattern** (each module's `store.py`) with a **
 
 ```
 processor/
-├─ cpu-agent/        on jobline-worker; two engine processes; the temporary adapter to today's engine lives in one marked file
+├─ cpu-agent/        on jobline-worker and worker-kit: the agent, and the engine's process with what the two say to each other. Its tests have an engine that only pretends
 ├─ gpu-worker/       the Modal runner, configured for our function and accounts
 └─ modal-app/        our Modal function: image, GPU, snapshot, one job per container; calls quran_engine
 ```
@@ -223,7 +223,7 @@ dev/
 
 deploy/
 ├─ compose.server.yml    the always-on server
-├─ images/               one Dockerfile for our Python programs, with a target for each: backend, extract-worker, later cpu-agent, gpu-worker (Jobline's is in its own folder, because it leaves with it)
+├─ images/               one Dockerfile for our Python programs, with a target for each: backend, extract-worker, cpu-agent, later gpu-worker (Jobline's is in its own folder, because it leaves with it)
 ├─ cpu-node/             setting up a CPU node: the agent as a service, the model bundle
 └─ observability/        dashboards, alert rules, collector config
 

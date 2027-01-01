@@ -62,6 +62,11 @@ class AwayError(Exception):
     """Storage can't be reached or can't answer, and hasn't for as long as we were told to wait."""
 
 
+class DeniedError(Exception):
+    """Storage refuses what we ask: our key, our bucket or another setting of ours is wrong. It says
+    nothing about the file."""
+
+
 class _NotNowError(Exception):
     """One call got no answer."""
 
@@ -222,11 +227,10 @@ def _trouble(place: str) -> Iterator[None]:
         yield
     except ClientError as error:
         status = error.response["ResponseMetadata"]["HTTPStatusCode"]
-        # A missing bucket is a 404 too, but that is our own mistake.
         if error.response["Error"].get("Code") == "NoSuchKey":
             raise MissingError(place) from error
         if status >= HTTPStatus.INTERNAL_SERVER_ERROR or status == HTTPStatus.TOO_MANY_REQUESTS:
             raise _NotNowError(str(error)) from error
-        raise
+        raise DeniedError(f"{place}: {error}") from error  # a missing bucket too, which is a 404
     except (BotoCoreError, ConnectionError, TimeoutError) as error:
         raise _NotNowError(f"{type(error).__name__}: {error}") from error

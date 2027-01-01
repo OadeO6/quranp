@@ -1,0 +1,30 @@
+[project]
+name = "quranp-cpu-agent"
+version = "0.1.0"
+description = "Runs `process` jobs on a CPU server: the engine over a recording from our storage"
+requires-python = "==3.12.*"
+dependencies = [
+  "jobline-worker",
+  "quran-engine",
+  "quranp-contracts",
+  "quranp-worker-kit",
+]
+
+[project.optional-dependencies]
+# The speech libraries, 1.6 GB, which a node needs and the tests don't: their engine only pretends.
+engine = ["quran-engine[process-cpu]"]
+
+[project.scripts]
+quranp-cpu-agent = "quranp_cpu_agent.main:main"
+
+[build-system]
+requires = ["uv_build>=0.13.6,<0.14"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+addopts = ["--import-mode=importlib", "--strict-markers", "--strict-config"]
+filterwarnings = ["error"]
+xfail_strict = true
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+timeout = 300  # against a test that hangs; a busy machine takes its time

@@ -109,6 +109,7 @@ services:
       BACKEND_KEY: jl_dev_backend
       WORKER_KEY: jl_dev_worker
       EXTRACT_WORKER_KEY: jl_dev_extract_worker
+      CPU_AGENT_KEY: jl_dev_cpu_agent
     entrypoint: ["/bin/sh", "-euc"]
     command:
       - |
@@ -116,6 +117,7 @@ services:
         jobline keys add -from-env BACKEND_KEY client backend
         jobline keys add -from-env WORKER_KEY worker pretend
         jobline keys add -from-env EXTRACT_WORKER_KEY worker extract
+        jobline keys add -from-env CPU_AGENT_KEY worker cpu-agent
 
   jobline:
     <<: *jobline

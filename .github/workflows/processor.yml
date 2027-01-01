@@ -1,0 +1,37 @@
+# The CPU agent, with an engine that only pretends. With the real one it runs where the models are.
+name: processor
+
+on:
+  push:
+    # Also the branches on which work goes on, and those that only exist to be tested.
+    branches: [main, 'milestone-*', 'ci/**']
+    paths: &paths
+      - processor/**
+      - engine/**
+      - libraries/**
+      - contracts/**
+      - jobline/python/**
+      - justfile
+      - pyproject.toml
+      - uv.lock
+      - .github/actions/**
+      - .github/workflows/processor.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/prepare
+      - run: uv run --locked just check-processor

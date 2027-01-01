@@ -10,10 +10,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-from botocore.exceptions import ClientError
 from pydantic import SecretStr
 
-from quranp_worker_kit import AwayError, ChangedError, MissingError, Storage, StorageSettings
+from quranp_worker_kit import (
+    AwayError,
+    ChangedError,
+    DeniedError,
+    MissingError,
+    Storage,
+    StorageSettings,
+)
 
 
 class Script:
@@ -154,7 +160,7 @@ async def test_what_isnt_there_is_said_at_once(
     assert script.calls == 1
     # A bucket that isn't there is our own mistake, and says nothing about the file.
     script.troubles = ["NoSuchBucket"]
-    with pytest.raises(ClientError):
+    with pytest.raises(DeniedError):
         await storage.fetch("nothing", tmp_path / "a")
 
 

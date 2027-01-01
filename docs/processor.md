@@ -20,11 +20,28 @@ A node is one of our own servers. It runs a small **agent** and two engine proce
 
 * **Places:** 2 jobs at a time on a 4 vCPU / 16 GB server, the best value measured (F1). It is a setting per server, so a bigger machine can have more.
 * **Each engine process is a place and asks only when it is free.** A slow or busy server therefore takes less by itself, and one that dies simply stops asking.
+* **An engine runs in a process of its own**, started by the agent, and is told what to do over a pipe. It can run out of memory, crash or hang without taking the agent or the other job along, and when the agent dies it ends too. It gets none of the agent's keys.
+* **A stop** is passed on to the engine, which ends at its next mark and keeps its models. One that hasn't stopped after 15 s is ended, and the log says where it hung: Jobline gives the job to somebody else 30 s after it asked, and the agent can hear of that 10 s late. When a process ends with its job, a new one is started at once; one that ends while it has nothing to do is replaced with the next job. A job goes to an engine that is ready, if there is one, and otherwise waits.
+* **An agent whose engine can't be started, three times in a row, ends itself** and hands its jobs back, because it would fail one waiting job after the other. So does one that storage refuses: at once if it has stored nothing yet, because then its key is wrong, and otherwise with the third job in a row.
+* **It says hello before its engines are loaded,** so that Jobline knows that somebody is there, and asks for its first job when all are ready. Otherwise a slow start would fail the waiting requests with `cpu_unavailable`.
 * **Connections go outwards only.** A node needs no open port, and we hold no login to it.
 * **What it tells us:** its engine build, CPU type, free places and free memory, and the CPU time taken away by the cloud host. It gets only jobs it can run.
 * **Adding one:** install the engine package and the model bundle, give it a key, start the agent. It registers itself.
 * **Removing one:** tell it to stop taking work, let it finish, switch it off.
 * **The fleet is changed by hand** when the timing records say so. Growing and shrinking automatically is not designed.
+
+**Its settings,** beside those that every worker has: `QURANP_BUNDLE`, the folder of the models; `QURANP_SLOTS`, how many engines and so how many jobs at once; and for each engine `QURANP_ENGINE_THREADS`, `QURANP_ENGINE_MEMORY` and `QURANP_ENGINE_PRECOMPILE` ([what they mean](engine.md#settings)). With two engines on 16 GB, 10 GB for each is a good limit: one that takes more ends itself with a word about it, before Linux ends whichever it likes.
+
+**One job,** in the order of its [marks](contracts/events.md): `fetching` the working audio, and waiting for the engine if it has just been started again; `listening`, `repairing` and `placing_captions` in the engine; `storing`. The agent adds `made_by` to what the engine found, checks it against the contract, stores it at a place that only this attempt uses, and then reports it. While storage is away it keeps a result for 10 minutes, because that cost up to half an hour of work; working audio it can't fetch for 100 s fails the try.
+
+| it fails with | when | another try? |
+|---|---|---|
+| `storage_unavailable` | storage didn't answer for so long | yes |
+| `storage_refused` | storage refuses the agent, which has stored results before. A result is offered again for a minute first | yes |
+| `working_audio_missing` | the working audio is gone. It has to be made again from the file | no |
+| `unusable_audio` | it isn't working audio | no |
+| `out_of_memory` | no room for the recording or for one of the models | yes |
+| `internal_error` | the engine failed, or its process died | yes |
 
 **To watch:**
 

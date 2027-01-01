@@ -15,6 +15,7 @@ members = [
     "quranp-backend",
     "quranp-cli",
     "quranp-contracts",
+    "quranp-cpu-agent",
     "quranp-extract-worker",
     "quranp-worker-kit",
     "quranp-workspace",
@@ -1774,6 +1775,32 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [{ name = "pydantic", specifier = ">=2.14,<3" }]
+
+[[package]]
+name = "quranp-cpu-agent"
+version = "0.1.0"
+source = { editable = "processor/cpu-agent" }
+dependencies = [
+    { name = "jobline-worker" },
+    { name = "quran-engine" },
+    { name = "quranp-contracts" },
+    { name = "quranp-worker-kit" },
+]
+
+[package.optional-dependencies]
+engine = [
+    { name = "quran-engine", extra = ["process-cpu"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "jobline-worker", editable = "jobline/python/jobline-worker" },
+    { name = "quran-engine", editable = "engine" },
+    { name = "quran-engine", extras = ["process-cpu"], marker = "extra == 'engine'", editable = "engine" },
+    { name = "quranp-contracts", editable = "contracts/python/quranp-contracts" },
+    { name = "quranp-worker-kit", editable = "libraries/worker-kit" },
+]
+provides-extras = ["engine"]
 
 [[package]]
 name = "quranp-extract-worker"

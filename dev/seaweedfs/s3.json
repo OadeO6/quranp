@@ -16,6 +16,11 @@
         { "accessKey": "dev-extract-worker", "secretKey": "dev-extract-worker-secret" }
       ],
       "actions": ["Read:quranp-local/videos/*", "Write:quranp-local/working-audio/*"]
+    },
+    {
+      "name": "cpu-agent",
+      "credentials": [{ "accessKey": "dev-cpu-agent", "secretKey": "dev-cpu-agent-secret" }],
+      "actions": ["Read:quranp-local/working-audio/*", "Write:quranp-local/processed/*"]
     }
   ]
 }

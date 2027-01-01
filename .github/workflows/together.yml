@@ -9,6 +9,7 @@ on:
       - backend/**
       - engine/**
       - libraries/**
+      - processor/**
       - jobline/**
       - config/**
       - tests/**

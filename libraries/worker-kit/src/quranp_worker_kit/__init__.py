@@ -4,11 +4,12 @@ A worker is a function that does one job. This library gives it storage, and mak
 that logs, traces and stops as all of ours do. It knows nothing of what the jobs are about.
 """
 
-from quranp_worker_kit.program import WorkerSettings, run
+from quranp_worker_kit.program import WorkerSettings, configure_logs, run
 from quranp_worker_kit.scratch import Scratch
 from quranp_worker_kit.storage import (
     AwayError,
     ChangedError,
+    DeniedError,
     Fetched,
     MissingError,
     Storage,
@@ -18,11 +19,13 @@ from quranp_worker_kit.storage import (
 __all__ = [
     "AwayError",
     "ChangedError",
+    "DeniedError",
     "Fetched",
     "MissingError",
     "Scratch",
     "Storage",
     "StorageSettings",
     "WorkerSettings",
+    "configure_logs",
     "run",
 ]

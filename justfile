@@ -55,7 +55,7 @@ dev-reset:
     {{ observed }} down --volumes
 
 # Everything CI runs. One part after another: each uses the whole machine already
-check: check-repository check-contracts check-engine check-jobline check-backend check-cli check-images check-together
+check: check-repository check-contracts check-engine check-jobline check-backend check-processor check-cli check-images check-together
 
 # Tools, scripts, workflows, borders and docs
 [parallel]
@@ -91,6 +91,11 @@ _jobline-quick: _lint-python _jobline-lint _jobline-alone _jobline-types
 # The backend: its borders, its tests and its public API
 [parallel]
 check-backend: _lint-python _backend-borders _backend-types _backend-tests _backend-api _workers
+
+# The processor: the CPU agent, with an engine that only pretends
+check-processor: _lint-python
+    uv run mypy processor/cpu-agent
+    uv run pytest -q --numprocesses 3 processor
 
 # The `quranp` command
 check-cli: _lint-python
