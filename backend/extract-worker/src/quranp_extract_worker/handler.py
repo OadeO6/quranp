@@ -59,7 +59,7 @@ class Extract:
             except AwayError as error:
                 raise JobFailedError("storage_unavailable", str(error)) from error
             except DeniedError as error:
-                await self._giving_up.denied(error)
+                await self._giving_up.denied(job, error)
             except MissingError as error:
                 raise JobFailedError("file_not_found", str(error), retry=False) from error
             except ChangedError as error:

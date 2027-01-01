@@ -35,7 +35,9 @@ def test_an_extract_worker_that_storage_refuses_leaves_and_fails_no_job(
             eventually("it gives up", lambda: not refused.running)
             assert refused.stop() == 1
             assert "storage refuses us" in refused.log
-            assert extractions(together) == (["waiting"] * 3, ["handed_back"] * 2)
+            jobs, attempts = extractions(together)
+            assert jobs == ["waiting"] * 3
+            assert set(attempts) == {"handed_back"}
 
             together.extract_worker.start()
             assert [over(http, request)["state"] for request in requests] == ["done"] * 3

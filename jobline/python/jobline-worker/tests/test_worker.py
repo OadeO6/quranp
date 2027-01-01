@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from scripted import ScriptedJobline, working
 
 from jobline_worker import (
+    HandBackError,
     Job,
     JobFailedError,
     Progress,
@@ -193,6 +194,19 @@ async def test_whatever_a_handler_does_its_attempt_is_ended(
     assert end.outcome is Outcome.FAILED
     assert end.failure is not None
     assert end.failure.reason == reason
+
+
+async def test_a_handler_can_hand_its_job_back() -> None:
+    """Which doesn't count as a try, so it isn't a failure."""
+
+    async def handle(_: Job, __: Progress) -> None:
+        raise HandBackError("this worker can't work")
+
+    jobline = ScriptedJobline()
+    async with working(jobline, handle):
+        jobline.give("a")
+        end = await jobline.finish_of("a")
+    assert (end.outcome, end.failure, end.retry) == (Outcome.STOPPED, None, None)
 
 
 async def test_a_result_is_measured_as_it_is_sent() -> None:

@@ -9,4 +9,4 @@
 * The active copy keeps its lock while the database is only slow: it gives up after 10 s without an answer, not after 2.
 * What a connection that died without a word had locked is free again after 10 s, also if Postgres was sending an answer. The server needs Postgres to run on a system that knows `tcp_user_timeout`, such as Linux; elsewhere that setting is ignored.
 * Letting go of a job by its kind, key and holder (`POST /v1/release`), and through the outbox, in the project's own transaction. The outbox table has two more columns (`OUTBOX_CHANGES`).
-* The Python libraries: asking for a job inside one's own transaction, the relay, checking events, a worker that is one function and may prepare itself before its first job, and a pretend worker for tests.
+* The Python libraries: asking for a job inside one's own transaction, the relay, checking events, a worker that is one function, may prepare itself before its first job and can hand a job back when it can't work (`HandBackError`), and a pretend worker for tests.

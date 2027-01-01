@@ -11,7 +11,7 @@ import pytest
 import soundfile
 import yaml
 
-from jobline_worker import Job, JobFailedError, Progress
+from jobline_worker import HandBackError, Job, JobFailedError, Progress
 from quran_engine.audio import EXTRACTOR_VERSION
 from quranp_contracts.extract_result import ExtractResult
 from quranp_extract_worker.handler import Extract
@@ -161,32 +161,23 @@ async def test_storage_that_refuses_us_ends_the_worker_and_not_its_jobs(
     async def refuse(*_: object, **__: object) -> None:
         raise DeniedError("this key is wrong")
 
-    works, told = getattr(storage, call), asyncio.Event()
-    giving_up = GivingUp(told.set)
-
-    async def is_handed_back() -> bool:
-        job = asyncio.create_task(extract_or_give_up(storage, tmp_path, giving_up))
-        async with asyncio.timeout(60):
-            await told.wait()
-        waits = not (await asyncio.wait({job}, timeout=0.3))[0]
-        job.cancel()  # as the worker does when it leaves
-        await asyncio.wait({job})
-        return waits and job.cancelled()
+    works = getattr(storage, call)
+    told: list[None] = []
+    giving_up = GivingUp(lambda: told.append(None))
 
     monkeypatch.setattr(storage, call, refuse)
-    assert await is_handed_back()
+    with pytest.raises(HandBackError):
+        await extract_or_give_up(storage, tmp_path, giving_up)
+    assert len(told) == 1
 
     # It is different if this key has just worked: then it may be about the file.
-    told.clear()
     monkeypatch.setattr(storage, call, works)
     await extract_or_give_up(storage, tmp_path, giving_up)
     monkeypatch.setattr(storage, call, refuse)
-    for _ in range(2):
-        with pytest.raises(JobFailedError) as failure:
-            await extract_or_give_up(storage, tmp_path, giving_up)
-        assert (failure.value.reason, failure.value.retry) == ("storage_refused", True)
-    assert not told.is_set()
-    assert await is_handed_back()
+    with pytest.raises(JobFailedError) as failure:
+        await extract_or_give_up(storage, tmp_path, giving_up)
+    assert (failure.value.reason, failure.value.retry) == ("storage_refused", True)
+    assert len(told) == 1
 
 
 async def test_a_file_that_is_no_sound_is_refused(storage: Folder, tmp_path: Path) -> None:

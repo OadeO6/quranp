@@ -7,12 +7,15 @@ import signal
 from collections.abc import Callable
 from typing import NoReturn
 
-from jobline_worker import JobFailedError
+from jobline_worker import HandBackError, Job, JobFailedError
 from quranp_worker_kit.storage import DeniedError
 
 _LOG = logging.getLogger(__name__)
 _DENIALS = 3
 """How many jobs in a row storage may refuse before we believe that it isn't about the jobs."""
+_LEAVING = 1.0
+"""Seconds until the worker has surely stopped asking. A job that is handed back before could be
+given to it once more."""
 
 
 def _stop_the_program() -> None:
@@ -28,8 +31,8 @@ class GivingUp:
 
     def __init__(self, stop: Callable[[], None] = _stop_the_program) -> None:
         self._stop = stop
-        self._denials = 0
-        """Since something was stored."""
+        self._denied: set[str] = set()
+        """The jobs that storage refused since it took something."""
         self._has_stored = False
         self.done = False
 
@@ -40,19 +43,20 @@ class GivingUp:
         self._stop()
 
     async def hand_back(self, why: str) -> NoReturn:
-        """Give up in the middle of a job, which isn't to blame: the worker hands it back when it
-        leaves, which cancels us."""
+        """Give up in the middle of a job, which isn't to blame. It goes back at once: until the
+        worker leaves it could run into a time limit, and that would count as a try."""
         self.now(why)
-        await asyncio.Future()
-        raise AssertionError  # nobody ever answers
+        await asyncio.sleep(_LEAVING)
+        raise HandBackError(why)
 
     def stored(self) -> None:
         """Say that storage took something, so our key is right."""
-        self._denials, self._has_stored = 0, True
+        self._denied.clear()
+        self._has_stored = True
 
-    async def denied(self, error: DeniedError) -> NoReturn:
+    async def denied(self, job: Job, error: DeniedError) -> NoReturn:
         """Fail a job that storage refuses, or give up if it isn't about the job."""
-        self._denials += 1
-        if self._has_stored and self._denials < _DENIALS:
+        self._denied.add(job.id)
+        if self._has_stored and len(self._denied) < _DENIALS:
             raise JobFailedError("storage_refused", str(error)) from error
         await self.hand_back(f"storage refuses us: {error}")

@@ -73,14 +73,14 @@ class Process:
         try:
             with self._scratch.folder() as folder:
                 audio, found = folder / "audio.flac", folder / "found.json"
-                await self._fetch(wanted.audio, audio)
+                await self._fetch(job, wanted.audio, audio)
                 progress.mark("fetching", 1, 2)
                 listen = partial(engine.process, audio, found, waqf=wanted.options.waqf)
                 work = _Work(engine, listen, progress, began)
                 timings = await self._see_through(work)
                 progress.mark("storing", 0, 1, seconds=timings.get("placing_captions"))
                 self._complete(found, timings)
-                await self._store(found, place, progress)
+                await self._store(job, found, place, progress)
         finally:
             self._free.append(engine)
         return ProcessResult(
@@ -90,7 +90,7 @@ class Process:
             mode=self._made_by.mode,
         ).model_dump(mode="json")
 
-    async def _fetch(self, place: str, into: Path) -> None:
+    async def _fetch(self, job: Job, place: str, into: Path) -> None:
         try:
             await self._storage.fetch(place, into)
         except AwayError as error:
@@ -99,7 +99,7 @@ class Process:
             # Another try would find nothing either. It has to be made again from the file.
             raise JobFailedError("working_audio_missing", str(error), retry=False) from error
         except DeniedError as error:
-            await self._giving_up.denied(error)
+            await self._giving_up.denied(job, error)
 
     async def _see_through(self, work: "_Work") -> Mapping[str, float]:
         """Wait for the engine, and for its end too when the job is stopped."""
@@ -129,7 +129,7 @@ class Process:
         rest = {"format": 1, "made_by": self._made_by, "timings": timings}
         found.write_text(Processed.model_validate(recitation | rest).model_dump_json())
 
-    async def _store(self, found: Path, place: str, progress: Progress) -> None:
+    async def _store(self, job: Job, found: Path, place: str, progress: Progress) -> None:
         for left in reversed(range(_STORE_TRIES)):
             try:
                 await self._storage.store(found, place, content_type="application/json")
@@ -138,7 +138,7 @@ class Process:
                     raise JobFailedError("storage_unavailable", str(error)) from error
             except DeniedError as error:
                 if not left:
-                    await self._giving_up.denied(error)
+                    await self._giving_up.denied(job, error)
                 await asyncio.sleep(_PAUSE)
             else:
                 self._giving_up.stored()

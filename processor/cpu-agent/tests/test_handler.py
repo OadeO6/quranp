@@ -11,7 +11,7 @@ from typing import Any, cast
 
 import pytest
 
-from jobline_worker import Job, JobFailedError, Progress
+from jobline_worker import HandBackError, Job, JobFailedError, Progress
 from quran_engine.process import Part
 from quranp_contracts.process_result import ProcessResult
 from quranp_contracts.processed import MadeBy, Processed
@@ -88,20 +88,22 @@ class Agent:
         jobs = [self._process(self._job(attempt), Progress(lambda: None)) for attempt in (1, 2)]
         return [ProcessResult.model_validate(said) for said in await asyncio.gather(*jobs)]
 
-    async def do(self, what: str, *, attempt: int = 1, **changed: object) -> ProcessResult:
+    async def do(
+        self, what: str, *, name: str = "j_1", attempt: int = 1, **changed: object
+    ) -> ProcessResult:
         (self.storage.root / "audio.flac").write_text(what)
-        job = self._job(attempt, **changed)
+        job = self._job(attempt, name, **changed)
         self.progress = Progress(lambda: None)
         try:
             return ProcessResult.model_validate(await self._process(job, self.progress))
         finally:
             assert list(self.scratch.iterdir()) == []  # nothing of anybody's stays behind
 
-    def _job(self, attempt: int, **changed: object) -> Job:
+    def _job(self, attempt: int, name: str = "j_1", **changed: object) -> Job:
         wanted = {
             "audio": "audio.flac", "seconds": 3, "options": {"waqf": False}, "into": "processed",
         }  # fmt: skip
-        return Job("j_1", attempt, "process", "cpu", wanted | changed, None)
+        return Job(name, attempt, "process", "cpu", wanted | changed, None)
 
     def found(self, place: str) -> Processed:
         return Processed.model_validate_json((self.storage.root / place).read_bytes())
@@ -256,12 +258,9 @@ async def test_a_job_whose_engine_cannot_start_goes_back_and_the_worker_ends(
     engine = EngineProcess([*PRETEND, "badly"], "engine-1")
     try:
         agent = Agent(tmp_path, engine)
-        job = asyncio.create_task(agent.do("work"))
-        await until(lambda: agent.gave_up)
-        assert not (await asyncio.wait({job}, timeout=0.3))[0]  # it waits to be handed back
-        job.cancel()
-        await asyncio.wait({job})
-        assert job.cancelled()
+        with pytest.raises(HandBackError):
+            await agent.do("work")
+        assert agent.gave_up == 1
     finally:
         engine.close()
 
@@ -310,26 +309,23 @@ async def test_a_job_goes_to_an_engine_that_is_ready(two: Agent) -> None:
 
 async def test_a_wrong_key_ends_the_worker_before_it_fails_a_single_job(agent: Agent) -> None:
     agent.storage.denies = 1
-    job = asyncio.create_task(agent.do("work"))
-    await until(lambda: agent.gave_up)
-    assert not (await asyncio.wait({job}, timeout=0.3))[0]  # it waits to be handed back
-    job.cancel()
-    await asyncio.wait({job})
-    assert job.cancelled()
+    with pytest.raises(HandBackError):
+        await agent.do("work")
+    assert agent.gave_up == 1
 
 
 async def test_a_key_that_is_withdrawn_fails_two_jobs_at_most(agent: Agent) -> None:
     await agent.do("work")
-    for _ in range(2):
+    for name in ("j_2", "j_3"):
         agent.storage.denies = 1
         with pytest.raises(JobFailedError) as failed:
-            await agent.do("work")
+            await agent.do("work", name=name)
         assert (failed.value.reason, failed.value.retry) == ("storage_refused", True)
+    assert agent.gave_up == 0
     agent.storage.denies = 1
-    job = asyncio.create_task(agent.do("work"))
-    await until(lambda: agent.gave_up)
-    job.cancel()
-    await asyncio.wait({job})
+    with pytest.raises(HandBackError):
+        await agent.do("work", name="j_4")
+    assert agent.gave_up == 1
 
 
 async def test_a_result_that_is_refused_is_offered_again(
