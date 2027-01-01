@@ -23,6 +23,7 @@ func TestWhatADeadConnectionHeldIsSoonFree(t *testing.T) {
 	const soon = 17 * time.Second
 	for name, last := range map[string]string{
 		"it waits for the next statement": "SELECT 1",
+		"it is at work":                   "SELECT pg_sleep(3)",
 		// More than fits into all the buffers on the way: so it goes on sending.
 		"it sends an answer": "SELECT repeat('x', 1000000) FROM generate_series(1, 100)",
 	} {
@@ -77,8 +78,8 @@ func TestWhatADeadConnectionHeldIsSoonFree(t *testing.T) {
 	}
 }
 
-// mortal stands between a program and Postgres. After die it passes no answer on, and
-// doesn't say that the program has gone: so does a machine that vanished.
+// mortal stands between a program and Postgres. After die it passes no answer on, takes no
+// new connection, and doesn't say that the program has gone: so does a machine that vanished.
 func mortal(t *testing.T, address string) (between string, die func()) {
 	t.Helper()
 	database, err := url.Parse(address)
@@ -114,6 +115,11 @@ func mortal(t *testing.T, address string) (between string, die func()) {
 			from, err := listener.Accept()
 			if err != nil {
 				return
+			}
+			if dead.Load() {
+				// Nor does anything new come through, such as the wish to cancel a statement.
+				context.AfterFunc(t.Context(), func() { _ = from.Close() })
+				continue
 			}
 			to, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", postgres)
 			if err != nil {
