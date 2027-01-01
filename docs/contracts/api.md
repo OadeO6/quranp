@@ -17,18 +17,18 @@
 | `PUT /v1/files/{id}/content` | user | upload through the API instead, up to 100 MB, streamed to storage |
 | ● `POST /v1/files/{id}/complete` | user | confirm a direct upload (with the parts' tags for a multipart upload) |
 | ● `GET /v1/files/{id}` | user | the file's state: `registered` or `uploaded` |
-| `POST /v1/requests` | user | ask for processing |
-| `GET /v1/requests/{id}` | user | state, progress, times, and when to ask next |
-| `GET /v1/requests/{id}/result` | user | the result |
-| `POST /v1/requests/{id}/sources` | user | add a translation source; no new processing |
-| `POST /v1/requests/{id}/cancel` | user | stop it |
-| `GET /v1/requests` | user | their own requests, by state (for example `failed`), mode, file or date |
-| `POST /v1/requests/{id}/rerun` | user | run their own failed request again, in its own mode unless the call names another (`{"mode": "cpu"}`) |
-| `GET /v1/sources` | user | translation sources, with language, status and credit line |
+| ● `POST /v1/requests` | user | ask for processing |
+| ● `GET /v1/requests/{id}` | user | state, progress, times, and when to ask next |
+| ● `GET /v1/requests/{id}/result` | user | the result |
+| ● `POST /v1/requests/{id}/sources` | user | add a translation source; no new processing |
+| ● `POST /v1/requests/{id}/cancel` | user | stop it |
+| ● `GET /v1/requests` | user | their own requests, newest first, by state (for example `failed`), mode or file; in pages ([below](#lists)) |
+| ● `POST /v1/requests/{id}/rerun` | user | run their own failed request again, in its own mode unless the call names another (`{"mode": "cpu"}`) |
+| ● `GET /v1/sources` | user | translation sources, with language, status and credit line |
 | `GET /v1/capacity` | user | expected wait now, for CPU and GPU, and whether the GPU is closed for the day by the spending limit, until when |
-| `GET /v1/ops/requests`, `GET /v1/ops/requests/{id}/events` | operator | anyone's requests, and everything that happened to one |
-| `GET /v1/ops/failed` | operator | all failed requests: reason, mode and time; filter by reason, mode and date |
-| `POST /v1/ops/failed/rerun` | operator | rerun all failed requests, or those matching a filter (for example every `gpu_unavailable` since last night), each in its own mode unless the call names one for all |
+| ● `GET /v1/ops/requests`, `GET /v1/ops/requests/{id}/events` | operator | anyone's requests, by guest, state, mode and date, and everything that happened to one |
+| ● `GET /v1/ops/failed` | operator | the failed requests that weren't rerun, the latest failure first; filter by reason, mode, guest and date |
+| ● `POST /v1/ops/failed/rerun` | operator | rerun all failed requests, or those matching a filter (for example every `gpu_unavailable` since last night), each in its own mode unless the call names one for all |
 | ● `POST /v1/ops/echo`, `GET /v1/ops/echo/{id}` | operator | send an echo through the whole job system and look what came back: the smoke test after every deployment |
 | `POST /v1/ops/files` | operator | register a file already in our storage, by its place |
 | ● `/healthz`, `/readyz` | anyone | alive (`/healthz`), and able to work (`/readyz`: 200 or 503); an operator also learns what each check found |
@@ -73,14 +73,22 @@ The answer, for a file up to 100 MB:
 
 The upload must carry exactly these `headers`; storage refuses another size or type.
 
-For a larger file (not built yet: such a file is refused with `file_too_large`), `upload` holds an upload ID and one signed link per part, each with its byte range. The client uploads the parts (in parallel or not, again one by one if one fails), then confirms with the tag storage returned for each part:
+For a larger file `upload` holds one signed link per part, with the bytes that belong to it:
+
+```json
+"upload": { "method": "PUT", "expires_at": "…", "parts": [
+    { "number": 1, "first_byte": 0, "size": 16000000, "url": "https://…signed…",
+      "headers": { "Content-Length": "16000000" } }, … ] }
+```
+
+The client uploads the parts, in parallel or not. **A part that fails is sent again with the same link**, on its own. Storage answers each with an `ETag` header, and the client confirms the file with all of them:
 
 ```json
 POST /v1/files/f_93ax/complete
 { "parts": [ { "number": 1, "etag": "…" }, { "number": 2, "etag": "…" } ] }
 ```
 
-For a single upload, `complete` has no body. Either way, *files* checks the object and answers with the file in state `uploaded`. Confirming twice is harmless.
+Each part is named exactly once. If storage has no part with one of these tags, the answer is `409 parts_differ` and the upload stays open: send what is missing and confirm again. For a single upload, `complete` has no body. Either way, *files* checks the object and answers with the file in state `uploaded`. Confirming twice is harmless.
 
 A video has at most one confirmed file of each kind ([0086](../decisions.md#the-three-systems)). The video groups the files of one recording for the app; processing always works on one file ([0088](../decisions.md#the-three-systems)).
 
@@ -92,11 +100,20 @@ Every error is an [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem: `{
 |---|---|---|
 | 400 | `invalid` | what was asked for makes no sense, for example an audio file with a video's type |
 | 400 | `idempotency_key_invalid` | [asking twice](#asking-twice) |
+| 400 | `file_has_no_sound` | a `silent_video` can't be processed |
+| 400 | `source_unknown` | there is no such translation source |
+| 400 | `source_not_allowed` | a source marked "unavailable" without `allow_unverified` |
 | 401 | `unauthorized` | no token, or one we don't know |
 | 403 | `forbidden` | a guest on a call for operators |
 | 404 | `not_found` | there is no such thing, or it is somebody else's; the answer doesn't say which |
 | 409 | `file_not_uploaded` | the file isn't in storage |
 | 409 | `file_differs` | storage has another size or type than was announced |
+| 409 | `parts_differ` | storage doesn't have the parts that were named; the upload can go on |
+| 409 | `no_result` | the request isn't `done` |
+| 409 | `result_lost` | the result is gone from storage; a new request makes it again |
+| 409 | `not_failed`, `already_rerun` | only a failed request can be rerun, and only once: then the new one counts |
+| 409 | `request_ended` | a source can't be added to a request that failed or was cancelled |
+| 409 | `conflict` | something changed at the same moment; try again |
 | 409 | `video_has_this_kind` | the video already has a confirmed file of this kind |
 | 413 | `file_too_large`, `too_large` | over the largest file; or a message over 1 MiB |
 | 422 | `invalid` | the message isn't as it should be; `fields` names what is wrong |
@@ -125,28 +142,40 @@ Every error is an [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem: `{
 
 ```json
 {
-  "id": "r_5521", "state": "processing",
+  "id": "r_5521", "state": "processing", "file": "f_93ax",
+  "mode_asked": "cpu", "sources": ["yusuf_ali"], "options": { "waqf": false },
   "progress": 0.4, "doing": "listening", "seconds_left": 50, "poll_after": 2,
-  "mode_asked": "cpu", "mode_used": "gpu", "moved": true,
-  "times": { "identify": 0.8, "queue": 38.0, "start": 7.3 }
+  "reused": false, "created_at": "2026-12-28T10:02:11Z"
 }
 ```
 
-`doing` is only there to be shown. `poll_after` says in how many seconds to ask again. States are in [events](events.md).
+* States are in [events](events.md). `progress`, `doing` and `seconds_left` are there only while the state is `processing`, and are missing while we can't tell; show the last ones you had. `doing` is only there to be shown.
+* `poll_after` says in how many seconds to ask again; without it the request is over.
+* `mode_used` says where the result was made, once there is one. It can differ from `mode_asked`: another caller's result counts whichever mode made it.
+* `reused` is true if the result was there before the request.
+* A failed request has a `reason`. `rerun_as` names the request that took its place, and that one names it in `rerun_of`.
+* An operator also sees `guest`, and for a failure a `message`, in the calls under `/v1/ops/`.
+
+## Lists
+
+A list is given in pages, of 100 or as many as `limit` says (500 at most). `next` in the answer is the `cursor` of the next page; it is absent on the last one. A page goes on where the one before ended, even if requests came in between.
+
+`POST /v1/ops/failed/rerun` reruns 50 with each call, the oldest failure first, and gives `next` while there are more. **Send the same `until` with every page.** It is the moment of the call if left out, and a rerun that fails at once would then match the next page and be rerun again.
 
 ## Why a request fails
 
 | reason | means |
 |---|---|
 | `file_not_found` | the file isn't in storage any more |
+| `file_changed` | the file's content isn't the one that was confirmed: something was uploaded with the same link afterwards. Upload it again as a new file, without naming the video: that already has its confirmed file of this kind |
 | `not_audio` | the file can't be read as audio |
 | `too_long` | over the longest recording accepted |
-| `source_not_allowed` | a source marked "unavailable" without `allow_unverified` |
 | `gpu_unavailable`, `cpu_unavailable` | no worker of that mode could work for longer than the grace period. Rerun later, or in the other mode |
-| `gpu_daily_limit` | the day's GPU spending limit is used up. Rerun after midnight UTC, or in CPU mode |
+| `gpu_daily_limit` | (later) the day's GPU spending limit is used up. Rerun after midnight UTC, or in CPU mode |
+| `storage_unavailable` | our storage couldn't be reached for several minutes. Rerun later |
 | `out_of_memory` | it failed on a machine with more memory too |
 | `stuck` | it hung twice |
-| `internal_error` | the engine failed twice |
+| `internal_error` | a fault of ours: the engine failed twice, its result can't be used, or a text couldn't be made |
 
 New reasons may be added; a client treats an unknown one as a failure. Refusals at the door (bad token, `file_not_uploaded`, over a limit) are ordinary HTTP errors, not failed requests.
 
@@ -154,21 +183,24 @@ New reasons may be added; a client treats an unknown one as a failure. Refusals 
 
 ```json
 {
-  "format": 1, "result": "p_40c1",
-  "recitation_found": true, "check_advised": false,
+  "format": 1, "result": "p_40c1", "duration": 34.2,
+  "recitation_found": true, "check_advised": false, "warnings": [],
+  "surahs": [ { "surah": 1, "first_ayah": 1, "last_ayah": 7, "seconds": 30.5 } ],
   "engine": { "version": "0", "build": "…" },
   "captions": [
     { "kind": "verse", "start": 1.2, "end": 5.8,
       "parts": [ { "surah": 1, "ayah": 2, "first_word": 1, "last_word": 4 } ],
-      "arabic": "…", "word_times": [[1.2, 1.9]], "ends_verse": true, "unsure": false }
+      "arabic": "…", "word_times": [[1.2, 1.9]], "ends_verse": true, "repeat": false,
+      "quoted": false, "same_text_as": [], "unsure": false }
   ],
   "translations": {
-    "yusuf_ali": { "language": "en", "credit": "…", "text": ["…"] }
+    "yusuf_ali": { "language": "en", "edition": "…", "translator": "…", "credit": "…",
+                   "text": ["…"] }
   }
 }
 ```
 
-* Every field is explained in [result](result.md).
+* Every field is explained in [result](result.md); the exact form is [`contracts/result/result.v1.schema.json`](../../contracts/result/result.v1.schema.json).
 * `text` has one entry per caption, in the same order.
 * Times count from the start of the file that was processed.
 * Fields may be added within `format` 1. Removing one or changing its meaning needs `format` 2.

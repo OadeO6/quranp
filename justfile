@@ -9,7 +9,9 @@ export UV_LOCKED := "1"
 # Images say which commit they were built from.
 export BUILD := `git rev-parse --short HEAD`
 
-compose := "docker compose -f dev/compose.yml"
+# With the engine's bundle, if QURAN_ENGINE_BUNDLE names its folder.
+bundle := if env("QURAN_ENGINE_BUNDLE", "") == "" { "" } else { " -f dev/bundle.yml" }
+compose := "docker compose -f dev/compose.yml" + bundle
 observed := compose + " -f dev/observability.yml"
 golangci := "go tool -modfile=tools/go.mod golangci-lint"
 
@@ -53,11 +55,17 @@ dev-reset:
     {{ observed }} down --volumes
 
 # Everything CI runs. One part after another: each uses the whole machine already
-check: check-repository check-engine check-jobline check-backend check-together
+check: check-repository check-contracts check-engine check-jobline check-backend check-cli check-images check-together
 
 # Tools, scripts, workflows, borders and docs
 [parallel]
 check-repository: _lint-python _types-tools _test-tools _lint-scripts _borders _docs _compose
+
+# What our systems tell each other: the examples, and the code made from the schemas
+check-contracts: _lint-python
+    contracts/check.sh
+    uv run mypy contracts
+    uv run pytest -q contracts
 
 # The engine's light parts and the manifest of its bundle; no models needed
 check-engine: _lint-python
@@ -82,12 +90,21 @@ _jobline-quick: _lint-python _jobline-lint _jobline-alone _jobline-types
 
 # The backend: its borders, its tests and its public API
 [parallel]
-check-backend: _lint-python _backend-borders _backend-types _backend-tests _backend-api
+check-backend: _lint-python _backend-borders _backend-types _backend-tests _backend-api _workers
+
+# The `quranp` command
+check-cli: _lint-python
+    uv run mypy cli
+    uv run pytest -q cli
 
 # All systems together: the whole path, outages, and killing every program at random
 check-together: _lint-python
     uv run mypy tests
     {{ with_jobline }} uv run pytest -q --numprocesses 3 --dist loadfile tests
+
+# Build the images of our programs, and try the extract worker in its own
+check-images:
+    tools/check_images.sh
 
 # Fail if the public API lost something its clients use, compared with another commit
 check-api-compatible base="origin/main":
@@ -101,6 +118,7 @@ check-real-storage:
 # Generate code and descriptions again after changing a contract or the public API
 codegen:
     uv run jobline/codegen.sh
+    uv run contracts/codegen.sh
     uv run quranp-backend openapi > contracts/api/openapi.json
 
 # Format the code and fix what the linters can fix
@@ -120,7 +138,7 @@ _test-tools:
     uv run pytest -q tools
 
 _lint-scripts:
-    uv run shellcheck tools/*.sh jobline/*.sh
+    uv run shellcheck tools/*.sh jobline/*.sh contracts/*.sh
     "$(go -C tools tool -n actionlint)" -shellcheck "$(uv run which shellcheck)"
 
 _borders:
@@ -156,6 +174,10 @@ _backend-types:
 
 _backend-tests:
     uv run pytest -q --numprocesses 3 backend/requests
+
+_workers:
+    uv run mypy libraries/worker-kit backend/extract-worker
+    uv run pytest -q libraries backend/extract-worker
 
 _backend-api:
     uv run quranp-backend openapi | diff - contracts/api/openapi.json \

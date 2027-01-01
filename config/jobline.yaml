@@ -4,8 +4,41 @@
 
 pools:
   echo: { dispatch: direct }
+  # One for each version of the extractor in use, so that during an update no worker is given a job
+  # of the other version (docs/operations.md, "Updating").
+  extract-1: { dispatch: direct }
+  # The two modes. Without a usable worker for this long, whoever asked for the mode is told
+  # so, and only they (decision 0089).
+  cpu: { dispatch: placed, unavailable_after: 2m }
+  gpu: { dispatch: placed, unavailable_after: 2m }
 
 kinds:
+  # Finds the recitation in a recording. Its key is the sound, its options and the oldest
+  # version we accept, so nothing is processed twice.
+  process:
+    pools: [cpu, gpu]
+    # A GPU request takes along a job that still waits for a CPU, if a GPU worker is there.
+    moves: [{ from: cpu, to: gpu }]
+    tries: 2
+    lost_free: 1
+    limits:
+      start: 30s
+      # The worker makes a mark as soon as it begins to fetch the audio.
+      first_mark: 30s
+      # The longest piece of work takes about 15 s.
+      mark: 2m
+      stop: 30s
+      # Only against a job that makes marks for ever. An hour of audio takes half an hour.
+      run: 4h
+
+  # Makes the working audio of a file and finds out which sound it is.
+  extract:
+    pools: [extract-1]
+    tries: 3
+    waits: [10s, 1m]
+    # 2 minutes, and a second for each minute of the longest recording accepted.
+    limits: { run: 3m }
+
   # Gives its input back. It shows that the whole way from the backend to a worker
   # and back works: the smoke test after every deployment.
   echo:

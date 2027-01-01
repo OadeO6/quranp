@@ -10,8 +10,9 @@ For people and coding agents. The design is in [docs/](docs/README.md), the main
 | `just dev`, `just dev-down`, `just dev-reset` | start, stop, and stop and delete the local data |
 | `just dev-observed` | start with Grafana: logs, metrics and traces on port 18205 |
 | `just check` | everything CI runs; it must pass before a commit |
-| `just check-repository`, `check-jobline`, `check-backend`, `check-together` | one part of it |
-| `just codegen` | after changing a contract, Jobline's SQL or the public API |
+| `just check-repository`, `check-contracts`, `check-engine`, `check-jobline`, `check-backend`, `check-cli`, `check-images`, `check-together` | one part of it |
+| `just check-engine-whole` | what needs the engine's models: name their folder in `QURAN_ENGINE_BUNDLE` |
+| `just codegen` | after changing a contract (Jobline's or ours in `contracts/`), Jobline's SQL or the public API |
 | `just fmt` | format, and fix what the linters can |
 
 On a slow machine, start one Postgres 18 yourself and set `TEST_POSTGRES=postgresql://user:password@127.0.0.1:port`: the backend's and Jobline's tests then use it instead of starting their own each time. Start it with `fsync=off` and `max_connections=300`. Each test drops its database, and each run those of runs that were killed.
@@ -20,6 +21,7 @@ On a slow machine, start one Postgres 18 yourself and set `TEST_POSTGRES=postgre
 
 * **`jobline/` knows nothing outside itself.** No import, no path, not even the host project's name (`tools/check_borders.py`). It will move to a repository of its own unchanged.
 * **In the backend, a module is reached only through its `service.py`**, `platform/` knows no module, and HTTP stays in `api/` (import-linter, in `backend/requests/pyproject.toml`). A new module is added to the lists there.
+* **`quran_engine.core` is used only inside `quran_engine`**, and is changed only under the caption gate ([docs/engine.md](docs/engine.md)).
 * **A service owns its transaction; a store never commits; no network call inside a transaction.**
 * **A folder or module appears with its first real code**, never ahead of it.
 

@@ -7,9 +7,13 @@ on:
     branches: [main, 'milestone-*', 'ci/**']
     paths: &paths
       - backend/**
+      - engine/**
+      - libraries/**
       - jobline/**
       - config/**
       - tests/**
+      - contracts/**
+      - cli/**
       - dev/seaweedfs/**
       - justfile
       - pyproject.toml
@@ -38,4 +42,5 @@ jobs:
         with:
           go-modules: jobline/server
           images: 'true'
-      - run: uv run --locked just check-together
+      - run: tools/fetch.sh ffmpeg
+      - run: uv run --locked just check-cli check-together

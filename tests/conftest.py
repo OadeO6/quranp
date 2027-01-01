@@ -4,8 +4,10 @@ import secrets
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
+from pathlib import Path
 
 import boto3
+import docker.client  # type: ignore[import-untyped]  # it has no types
 import psycopg
 import pytest
 import yaml
@@ -20,6 +22,9 @@ from testcontainers.core.wait_strategies import HttpWaitStrategy
 
 from jobline_testing.kit import CLIENT_KEY, EVENTS_SECRET, WORKER_KEY, JoblineServer
 
+# On a busy machine Docker takes minutes to answer, and testcontainers has no setting for it.
+docker.client.DEFAULT_TIMEOUT_SECONDS = 600
+
 
 def quick_config() -> str:
     """Return quranp's own configuration, but quicker, and more patient with a job.
@@ -29,7 +34,15 @@ def quick_config() -> str:
     """
     config = yaml.safe_load((REPOSITORY / "config/jobline.yaml").read_text())
     config["workers"] = {"report_every": "300ms", "lost_after": "2s", "ask_wait": "3s"}
-    config["kinds"]["echo"] |= {"tries": 20, "waits": ["1s"]}
+    for kind in ("echo", "extract", "process"):
+        config["kinds"][kind] |= {"tries": 20, "waits": ["1s"]}
+    return str(yaml.safe_dump(config))
+
+
+def small_parts() -> str:
+    """Return the backend's own configuration, but with uploads in parts from 6 MB on."""
+    config = yaml.safe_load((REPOSITORY / "config/backend.yaml").read_text())
+    config["uploads"] |= {"one_link_up_to": "6MB", "part_size": "5.3MB"}
     return str(yaml.safe_dump(config))
 
 
@@ -42,7 +55,16 @@ class Together:
     workers: list[Program]
     postgres: PostgresContainer
     storage: DockerContainer
+    extract_worker: Program
+    process_worker: Program
     traces: Collector
+    scratch: Path
+    """Where the extract worker has its files while it works on them."""
+
+    @property
+    def everything(self) -> list[Program]:
+        """All programs but Jobline."""
+        return [self.backend, *self.workers, self.extract_worker, self.process_worker]
 
 
 @pytest.fixture(scope="session")
@@ -82,6 +104,17 @@ def storage() -> Iterator[DockerContainer]:
 
 def endpoint_of(storage: DockerContainer) -> str:
     return f"http://127.0.0.1:{storage.get_exposed_port(8333)}"
+
+
+def keys_of(name: str, storage: DockerContainer) -> dict[str, str]:
+    """Return the settings with which one of our programs reaches storage, with its own rights."""
+    return {
+        "S3_ENDPOINT": endpoint_of(storage),
+        "S3_REGION": "us-east-1",
+        "S3_ACCESS_KEY": f"dev-{name}",
+        "S3_SECRET_KEY": f"dev-{name}-secret",
+        "S3_BUCKET": "quranp-local",
+    }
 
 
 def make_bucket(endpoint: str) -> None:
@@ -126,6 +159,8 @@ def together(
     tmp_path = tmp_path_factory.mktemp("together")
     config = tmp_path / "jobline.yaml"
     config.write_text(quick_config())
+    backend_config = tmp_path / "backend.yaml"
+    backend_config.write_text(small_parts())
     port, internal_port = free_port(), free_port()
     tracing = {"OTEL_EXPORTER_OTLP_ENDPOINT": traces.url, "OTEL_BSP_SCHEDULE_DELAY": "200"}
 
@@ -137,17 +172,14 @@ def together(
         logs=tmp_path,
         env=tracing
         | {
-            "QURANP_CONFIG": str(REPOSITORY / "config/backend.yaml"),
+            "QURANP_CONFIG": str(backend_config),
+            "QURANP_BUNDLE": "none",  # the stand-in has texts of its own
             "QURANP_DATABASE_URL": new_database(postgres),
             "QURANP_JOBLINE_URL": jobline.url,
             "QURANP_JOBLINE_KEY": CLIENT_KEY,
             "QURANP_JOBLINE_EVENTS_SECRET": EVENTS_SECRET,
-            "S3_ENDPOINT": endpoint_of(storage),
-            "S3_REGION": "us-east-1",
-            "S3_ACCESS_KEY": "dev-backend",
-            "S3_SECRET_KEY": "dev-backend-secret",
-            "S3_BUCKET": "quranp-local",
-        },
+        }
+        | keys_of("backend", storage),
     )
     workers = [
         Program(
@@ -162,15 +194,42 @@ def together(
         )
         for number in range(2)
     ]
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    ours = tracing | {"QURANP_JOBLINE_URL": jobline.url, "QURANP_WORKER_KEY": WORKER_KEY}
+    ours |= {"QURANP_SLOTS": "2", "QURANP_SCRATCH": str(scratch)}
+    extract_worker = Program(
+        "extract-worker",
+        "quranp_extract_worker.main",
+        env=ours | keys_of("extract-worker", storage),
+        logs=tmp_path,
+    )
+    process_worker = Program(
+        "process-worker",
+        "stand_ins",
+        "process",
+        env=ours | keys_of("backend", storage),
+        logs=tmp_path,
+    )
     jobline.prepare()
     backend.prepare()
     try:
         jobline.start()
-        for program in (backend, *workers):
+        for program in (backend, *workers, extract_worker, process_worker):
             program.start()
         backend.wait_ready()
-        yield Together(backend, jobline, workers, postgres, storage, traces)
+        yield Together(
+            backend,
+            jobline,
+            workers,
+            postgres,
+            storage,
+            extract_worker,
+            process_worker,
+            traces,
+            scratch,
+        )
     finally:
-        for program in (backend, *workers):
+        for program in (backend, *workers, extract_worker, process_worker):
             program.kill()
         jobline.kill()

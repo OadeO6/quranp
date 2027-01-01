@@ -9,6 +9,13 @@
       "name": "backend",
       "credentials": [{ "accessKey": "dev-backend", "secretKey": "dev-backend-secret" }],
       "actions": ["Read:quranp-local", "Write:quranp-local", "List:quranp-local"]
+    },
+    {
+      "name": "extract-worker",
+      "credentials": [
+        { "accessKey": "dev-extract-worker", "secretKey": "dev-extract-worker-secret" }
+      ],
+      "actions": ["Read:quranp-local/videos/*", "Write:quranp-local/working-audio/*"]
     }
   ]
 }

@@ -8,7 +8,7 @@ from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.trace import Span
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from quranp_backend.api import files, guests, health, internal, ops
+from quranp_backend.api import files, guests, health, internal, ops, requests, sources
 from quranp_backend.api.errors import Problem, answer_errors
 from quranp_backend.api.middleware import LimitBody, Observe
 from quranp_backend.wiring import Backend
@@ -46,7 +46,7 @@ def describe_public_app(*, docs_page: bool = False) -> FastAPI:
         openapi_url="/v1/openapi.json",
         redirect_slashes=False,
     )
-    for part in (guests, files, ops, health):
+    for part in (guests, files, requests, sources, ops, health):
         app.include_router(part.router)
     return app
 

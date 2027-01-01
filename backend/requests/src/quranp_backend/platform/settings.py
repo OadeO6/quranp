@@ -28,6 +28,8 @@ from sqlalchemy.exc import ArgumentError
 
 _DURATION = re.compile(r"(\d+)(s|m|h|d)")
 _LONGEST_LINK = timedelta(days=7)
+_SMALLEST_PART = 5 * 1024 * 1024  # S3's own limit, except for the last part
+_MOST_PARTS = 1000  # each has a link, and all links are one answer
 _UNITS = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}
 
 
@@ -50,7 +52,35 @@ class Uploads(_Section):
     """How files get into storage."""
 
     largest_file: Annotated[ByteSize, Field(gt=0)]
+    one_link_up_to: Annotated[ByteSize, Field(gt=0)]
+    """A larger file is uploaded in parts, each with a link of its own."""
+    part_size: Annotated[ByteSize, Field(ge=_SMALLEST_PART)]
     link_works_for: Duration
+
+    @model_validator(mode="after")
+    def _parts_are_few(self) -> Self:
+        if self.largest_file > _MOST_PARTS * self.part_size:
+            message = f"part_size: the largest file would need more than {_MOST_PARTS} parts"
+            raise ValueError(message)
+        return self
+
+
+class Processing(_Section):
+    """What becomes of a request."""
+
+    longest_recording: Duration
+    minimum_version: Annotated[int, Field(ge=0)]
+    """Results of older versions of the engine's processing don't count any more."""
+    patience: Duration
+    """How long nothing may happen to a request before we ask Jobline about its job."""
+
+
+class Polling(_Section):
+    """When a client should ask again, by what its request is doing."""
+
+    processing: Duration
+    queued: Duration
+    otherwise: Duration
 
 
 class Repeats(_Section):
@@ -70,13 +100,16 @@ class Config(_Section):
     """What `config/backend.yaml` says."""
 
     uploads: Uploads
+    processing: Processing
+    polling: Polling
     repeats: Repeats
     outbox: Outbox
 
     @model_validator(mode="after")
     def _lifetimes_fit(self) -> Self:
-        if self.uploads.link_works_for > _LONGEST_LINK:
-            message = "uploads.link_works_for: S3 signs links for 7 days at most"
+        # Not quite that long, because a link is made to last a little longer than we say.
+        if self.uploads.link_works_for >= _LONGEST_LINK:
+            message = "uploads.link_works_for: S3 signs links for less than 7 days"
             raise ValueError(message)
         if self.repeats.kept_for > self.uploads.link_works_for:
             message = "repeats.kept_for: a repeated answer would hold a link that is dead already"
@@ -101,12 +134,19 @@ class StorageSettings(BaseSettings):
     bucket: str
 
 
+def _or_none(given: object) -> object:
+    return None if given == "none" else given
+
+
 class Environment(BaseSettings):
     """Addresses and secrets."""
 
     model_config = SettingsConfigDict(env_prefix="QURANP_", frozen=True, hide_input_in_errors=True)
 
     config: Path
+    bundle: Annotated[Path | None, BeforeValidator(_or_none)]
+    """The folder of the engine's bundle, with the texts of the translations. It has to be said when
+    there is none, with the word `none`: then no request can be made, because each needs a text."""
     database_url: SecretStr
     """Such as postgresql://user:password@host/quranp."""
     jobline_url: str

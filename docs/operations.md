@@ -46,6 +46,14 @@ This is about programs, not people. Accounts and sign-in belong to the business 
 * **Workers learn nothing about people.** They get a job number, the options and the places of the audio and the result.
 * **Limits against abuse and mistakes:** per guest and per network address, on requests per minute, jobs waiting at once and bytes uploaded a day; new guest identities per address. Generous enough that normal use never reaches them. They protect the system; they are not business limits.
 
+## Updating
+
+* **A new extractor version** (another ffmpeg, or a change in `quran_engine.audio` that alters samples). Each version has a queue of its own, `extract-1`, `extract-2` and so on, so no worker is given a job of the other version ([0100](decisions.md#the-three-systems)):
+    1. Add the new queue to `config/jobline.yaml`, beside the old one, and restart Jobline.
+    2. Start the new extract worker beside the old one.
+    3. Update the backend. From then on it asks for the new version.
+    4. When no job of the old queue is left (waiting, with a worker, or between two tries), stop the old worker and take its queue out of the configuration. A job left in a queue that isn't configured any more waits for ever, and nobody is told.
+
 ## Monitoring
 
 Progress is about one job ([requests](requests.md#while-it-runs)). Monitoring is about all of them: is the system healthy, where does time go, and what needs a person?
@@ -71,6 +79,7 @@ Progress is about one job ([requests](requests.md#while-it-runs)). Monitoring is
 | the day's GPU spending limit is used up, or 80 % of it before noon UTC | GPU closed for the day, or about to be |
 | a job got stuck twice, failed with an internal error, or a background job used its last try | something worth looking at |
 | failures well above normal | something has just broken |
+| a request that nothing has happened to for an hour, though its job is over | its result can't be fetched or its texts can't be made. While something is away we try without end, so this never fails by itself |
 | the queue database shows strain (dead rows, an old open transaction, slow claims) | the job system is falling behind |
 | one of our programs isn't running | nothing else on this list can be trusted |
 
@@ -95,7 +104,7 @@ The last one can't be checked from inside: a simple outside service calls a heal
 | a job's event never reaches *requests* | the catching-up loop asks Jobline about requests waiting longer than expected ([requests](requests.md#catching-up)) |
 | an upload is never confirmed | the file stays `registered`; its link expires; it is listed for a person to look at |
 | a translation can't be made | tried again by itself; the processing result is safe |
-| object storage is down | jobs wait and try again; they are not marked failed |
+| object storage is down | workers wait it out for some minutes, and each job is tried again. After about seven minutes an extraction gives up and its request fails with `storage_unavailable`; rerun those when storage is back. Uploads fail meanwhile anyway |
 | a worker is slow, not dead, and its job runs twice | the first result counts; the other is ignored. Processing changes nothing but its own result |
 
 ## Testing

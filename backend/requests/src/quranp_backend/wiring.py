@@ -26,7 +26,7 @@ from jobline_client import (
     outbox_state,
 )
 from quranp_backend.diagnostics.service import DiagnosticsService
-from quranp_backend.files.service import FilesService
+from quranp_backend.files.service import FileRules, FilesService
 from quranp_backend.guests.service import GuestsService
 from quranp_backend.platform.clock import Clock, SystemClock
 from quranp_backend.platform.database import (
@@ -38,16 +38,21 @@ from quranp_backend.platform.database import (
     ping,
 )
 from quranp_backend.platform.health import Readiness
+from quranp_backend.platform.jobs import JoblineJobs, Jobs
 from quranp_backend.platform.repeats import Repeats
-from quranp_backend.platform.settings import Config, Settings
+from quranp_backend.platform.settings import Config, Polling, Settings
 from quranp_backend.platform.storage import S3Storage, Storage
 from quranp_backend.platform.telemetry import Metrics
+from quranp_backend.platform.texts import EngineTexts, NoTexts, Texts
+from quranp_backend.requests.service import Asking, Following, RequestsService
+from quranp_backend.translations.service import TranslationsService
 
 _LOG = structlog.stdlib.get_logger(__name__)
 
 _REMEMBER_EVENTS = timedelta(days=30)
 """Jobline repeats an event until it is received, which is long over by then."""
 _TIDY_SECONDS = 600
+_CATCH_UP_SECONDS = 60
 _LOOK_SECONDS = 5
 _READ_SECONDS = 5
 
@@ -60,6 +65,8 @@ class Backend:
 
     guests: GuestsService
     files: FilesService
+    requests: RequestsService
+    translations: TranslationsService
     diagnostics: DiagnosticsService
     repeats: Repeats
     readiness: Readiness
@@ -67,12 +74,20 @@ class Backend:
     events: EventVerifier
     job_changed: Mapping[str, JobChanged]
     """By kind of job, the service that asked for it."""
+    following: Following
+    """What leads requests to their end; the loops below keep it going."""
+    polling: Polling
     build: str
 
 
 @asynccontextmanager
 async def open_backend(
-    settings: Settings, *, storage: Storage | None = None, clock: Clock | None = None
+    settings: Settings,
+    *,
+    storage: Storage | None = None,
+    texts: Texts | None = None,
+    jobs: Jobs | None = None,
+    clock: Clock | None = None,
 ) -> AsyncIterator[Backend]:
     """Build everything and set the background loops going, until the block is left.
 
@@ -88,6 +103,7 @@ async def open_backend(
     async with (
         _closing(engine),
         _storage(settings, storage) as storage,  # noqa: PLR1704  # the one given, or a real one
+        _texts(settings, texts) as texts,  # noqa: PLR1704  # the same
         # The relay is a library of its own and works with psycopg directly.
         AsyncConnectionPool(
             database_url,
@@ -104,14 +120,40 @@ async def open_backend(
             environment.jobline_url, environment.jobline_key.get_secret_value()
         ) as jobline,
     ):
+        files = FilesService(
+            uow,
+            storage,
+            FileRules(
+                longest_recording=config.processing.longest_recording, **dict(config.uploads)
+            ),
+        )
+        translations = TranslationsService(texts)
+        jobs = jobs or JoblineJobs(jobline)
+        asking = Asking(
+            files,
+            minimum_version=config.processing.minimum_version,
+            patience=config.processing.patience,
+        )
+        following = Following(
+            uow,
+            files=files,
+            translations=translations,
+            storage=storage,
+            jobs=jobs,
+            asking=asking,
+        )
         backend = Backend(
             guests=GuestsService(uow),
-            files=FilesService(
+            files=files,
+            requests=RequestsService(
                 uow,
-                storage,
-                largest_file=config.uploads.largest_file,
-                link_works_for=config.uploads.link_works_for,
+                files=files,
+                translations=translations,
+                storage=storage,
+                jobs=jobs,
+                asking=asking,
             ),
+            translations=translations,
             diagnostics=diagnostics,
             repeats=repeats,
             readiness=Readiness(
@@ -124,12 +166,19 @@ async def open_backend(
             ),
             metrics=metrics,
             events=EventVerifier(environment.jobline_events_secret.get_secret_value()),
-            job_changed={diagnostics.kind: diagnostics.job_changed},
+            job_changed={
+                diagnostics.kind: diagnostics.job_changed,
+                **dict.fromkeys(following.kinds, following.job_changed),
+            },
+            following=following,
+            polling=config.polling,
             build=environment.build,
         )
         loops = [
             asyncio.create_task(Relay(outbox, jobline).run()),
             asyncio.create_task(_every(_LOOK_SECONDS, partial(_measure_outbox, outbox, metrics))),
+            asyncio.create_task(following.finish_always()),
+            asyncio.create_task(_every(_CATCH_UP_SECONDS, following.look_after)),
             asyncio.create_task(_every(_TIDY_SECONDS, repeats.forget_old)),
             asyncio.create_task(_every(_TIDY_SECONDS, partial(forget_events, uow))),
         ]
@@ -148,6 +197,19 @@ async def _storage(settings: Settings, given: Storage | None) -> AsyncIterator[S
         return
     with contextlib.closing(S3Storage(settings.storage)) as storage:
         yield storage
+
+
+@asynccontextmanager
+async def _texts(settings: Settings, given: Texts | None) -> AsyncIterator[Texts]:
+    if given:
+        yield given
+        return
+    bundle = settings.environment.bundle
+    if bundle is None:
+        yield NoTexts()
+        return
+    with contextlib.closing(EngineTexts(bundle)) as texts:
+        yield texts
 
 
 @asynccontextmanager

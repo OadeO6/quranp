@@ -2,10 +2,26 @@
 # docs/contracts/settings.md. Addresses and secrets come from the environment.
 
 uploads:
-  # One signed link takes a file of this size. Larger ones need multipart uploads,
-  # which aren't built yet.
-  largest_file: 100MB
+  largest_file: 2GB
+  # One signed link takes a file up to this size. A larger one is uploaded in parts,
+  # each with a link of its own.
+  one_link_up_to: 100MB
+  part_size: 16MB
   link_works_for: 24h
+
+processing:
+  # A longer recording is refused before it costs anything.
+  longest_recording: 60m
+  # Raising it makes older results not count any more: that audio is processed again when
+  # it is next asked for.
+  minimum_version: 0
+  patience: 10m
+
+# What we tell a client in poll_after.
+polling:
+  processing: 2s
+  queued: 10s
+  otherwise: 1s
 
 repeats:
   # As long as an upload link works, so that a repeated answer never holds a dead one.

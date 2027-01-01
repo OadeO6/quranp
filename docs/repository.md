@@ -17,6 +17,7 @@ quranp/
 ├─ contracts/           what quranp's systems exchange, written once, language-neutral
 ├─ engine/              the engine package (Python), used by the processor and, in its light sizes, by the backend
 ├─ jobline/             the job system (Go server, Python libraries); its own versions; leaves for its own repository later
+├─ libraries/           what several of our programs share and that isn't Jobline's: worker-kit
 ├─ backend/             the main backend: the requests service and the extract worker
 ├─ processor/           runs the engine: the CPU agent, the GPU worker, our Modal function
 ├─ cli/                 the `quranp` command
@@ -29,7 +30,7 @@ quranp/
 
 **The tree is where we are heading, not a scaffold to create on day one.** A folder or module is made when its first real code lands, and not before ([0073](decisions.md#the-three-systems)).
 
-**Why these folders.** Each of the three systems is one folder (`backend/`, `jobline/`, `processor/`). The engine sits at the top level because two systems use it: the processor runs it whole, and the backend uses its light `audio` and `translate` parts. `contracts/` is the only thing the systems share besides libraries. `config/` is the code-side home of [contracts/settings](contracts/settings.md).
+**Why these folders.** Each of the three systems is one folder (`backend/`, `jobline/`, `processor/`). The engine sits at the top level because two systems use it: the processor runs it whole, and the backend uses its light `audio` and `translate` parts. `contracts/` is the only thing the systems share besides libraries: Jobline's own, and `libraries/worker-kit` for whatever runs jobs ([0093](decisions.md#the-three-systems)). `config/` is the code-side home of [contracts/settings](contracts/settings.md).
 
 ## Inside each folder
 
@@ -37,11 +38,12 @@ quranp/
 
 ```
 contracts/
+├─ codegen.sh  check.sh          generates the models below from the schemas; fails if they aren't those
 ├─ api/openapi.json              the public API, exported from the backend and committed
 ├─ jobs/                         what quranp puts through Jobline
-│   ├─ process.input.schema.json     place of the working audio, options, place for the result
-│   ├─ process.result.schema.json    the engine's result (contracts/result)
-│   └─ extract.input / extract.result.schema.json
+│   ├─ extract.input / extract.result.schema.json
+│   ├─ process.input / process.result.schema.json   places in storage, options, build
+│   └─ processed.schema.json     what the engine found, as it lies in storage (contracts/result)
 ├─ result/result.v1.schema.json  result format 1, as callers see it
 ├─ examples/                     example messages; both sides' tests use the same ones
 └─ python/quranp-contracts/      Pydantic models generated from the schemas, committed
@@ -116,18 +118,18 @@ backend/
 │   │   ├─ api/                  HTTP only: routes, authentication, request and response models, errors, safe repeats
 │   │   ├─ wiring.py             builds the adapters and the services from the settings; knows every module
 │   │   ├─ guests/               module: guest identities, tokens, operator keys; later limits
-│   │   ├─ requests/             (later) module: request states, failed list, reruns, time records, catching up
-│   │   ├─ files/                module: registration, upload links, confirmation; later audio identities
+│   │   ├─ requests/             module: request states, following their jobs, failed list, reruns, time records, catching up
+│   │   ├─ files/                module: registration, upload links, confirmation, audio identities
 │   │   │   ├─ service.py        its operations, one function each; the only file other code imports
 │   │   │   ├─ rules.py          its rules as plain functions: states, what may change; no database, no I/O
 │   │   │   ├─ store.py          reading and writing its tables inside the transaction it is given; never commits
 │   │   │   └─ tables.py         its tables (SQLAlchemy), in its own Postgres schema
 │   │   ├─ diagnostics/          module: the echo, which goes the whole way of a job; the smoke test after a deployment
-│   │   ├─ translations/         (later) module: sources, translating, stored translations
+│   │   ├─ translations/         module: sources, translating, stored translations
 │   │   └─ platform/             plumbing shared by the modules, knowing none: the unit of work, the storage adapter, the clock, IDs, errors, the caller, kept answers, settings, health, telemetry
 │   ├─ migrations/               Alembic, one history; each module's tables in its own Postgres schema
 │   └─ tests/
-└─ extract-worker/               (later) runs `extract` jobs (owned by the files module); on jobline-worker and quran_engine.audio
+└─ extract-worker/               runs `extract` jobs (owned by the files module); on jobline-worker, worker-kit and quran_engine.audio
 ```
 
 * **Every module has the same four parts** (shown for *files*). Others import only its `service.py`, never its tables or internals; import-linter enforces it.
@@ -212,7 +214,7 @@ checks/                  caption replay, scoring and blind reading, moved from t
 tests/                   across systems: the whole path through the real programs with the pretend worker; outages and kill tests across programs; later the real-run checks after a deployment. The upload checks stand beside the storage adapter and also run against the R2 bucket `quranp-dev`, by hand and rarely (`just check-real-storage`). Unit tests stay beside each package, and Jobline keeps its own tests inside jobline/
 
 dev/
-├─ compose.yml           Postgres, SeaweedFS (authentication on), Jobline, backend, pretend worker; later the extract worker
+├─ compose.yml           Postgres, SeaweedFS (authentication on), Jobline, backend, extract worker, pretend worker
 ├─ observability.yml     laid over it by `just dev-observed`: Grafana's all-in-one container, and our programs sending it their logs, metrics and traces
 ├─ observability/        what the collector does with them, and the dashboard
 ├─ seaweedfs/            the S3 identities file with development keys
@@ -220,7 +222,7 @@ dev/
 
 deploy/
 ├─ compose.server.yml    the always-on server
-├─ images/               one Dockerfile for our Python programs, with a target for each: backend, later extract-worker, cpu-agent, gpu-worker (Jobline's is in its own folder, because it leaves with it)
+├─ images/               one Dockerfile for our Python programs, with a target for each: backend, extract-worker, later cpu-agent, gpu-worker (Jobline's is in its own folder, because it leaves with it)
 ├─ cpu-node/             setting up a CPU node: the agent as a service, the model bundle
 └─ observability/        dashboards, alert rules, collector config
 

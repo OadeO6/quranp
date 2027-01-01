@@ -1,0 +1,21 @@
+[project]
+name = "quranp-cli"
+version = "0.1.0"
+description = "The `quranp` command: the whole path from a terminal, for testing and for operators"
+requires-python = "==3.12.*"
+dependencies = ["httpx>=0.28,<1"]
+
+[project.scripts]
+quranp = "quranp_cli.main:main"
+
+[build-system]
+requires = ["uv_build>=0.13.6,<0.14"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+addopts = ["--import-mode=importlib", "--strict-markers", "--strict-config"]
+pythonpath = ["tests"]
+filterwarnings = ["error"]
+xfail_strict = true
+asyncio_default_fixture_loop_scope = "function"
+timeout = 300  # against a test that hangs; a busy machine takes its time

@@ -36,7 +36,7 @@ The job system sends each holder's project a CloudEvents 1.0 webhook, signed as 
 | kind | key | input | pool and fairness |
 |---|---|---|---|
 | `process` | audio hash + options + minimum accepted version ([data](data.md#the-key-that-prevents-double-work)) | place of the working audio, length, options, place to write the result | `cpu` or `gpu`; fairness key = the caller's guest identity; size = seconds of audio |
-| `extract` | file ID + the content's tag + extractor version ([data](data.md#the-key-that-prevents-double-work)) | place of the file, the content's tag, the length limit | its own pool; no fairness key |
+| `extract` | file ID + the content's tag + extractor version ([data](data.md#the-key-that-prevents-double-work)) | place of the file, the content's tag, the length limit, the folder that takes the working audio, the extractor version | a pool for each extractor version, `extract-1`; no fairness key |
 
 The job system never opens the audio or the result. It hands their places to a worker.
 

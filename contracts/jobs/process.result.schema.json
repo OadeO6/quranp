@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ProcessResult",
+  "description": "What a `process` job answers with. The result itself is large and lies in storage.",
+  "type": "object",
+  "required": [
+    "place",
+    "build",
+    "processing_version",
+    "mode"
+  ],
+  "properties": {
+    "place": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Where the result is: JSON as `processed.schema.json` describes it."
+    },
+    "build": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The exact code and models that made it."
+    },
+    "processing_version": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "mode": {
+      "type": "string",
+      "enum": [
+        "cpu",
+        "gpu"
+      ],
+      "description": "Where it ran."
+    }
+  }
+}

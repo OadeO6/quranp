@@ -6,7 +6,11 @@ from collections.abc import AsyncIterator, Iterator
 import httpx
 import psycopg
 import pytest
-from fakes import FakeStorage, MovableClock
+from fakes import FakeJobs, FakeStorage, FakeTexts, MovableClock
+from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from support import OPERATOR_KEY, Caller, client_of, new_guest, settings_for
 from testcontainers.community.postgres import PostgresContainer
 
@@ -70,10 +74,37 @@ def storage() -> FakeStorage:
 
 
 @pytest.fixture
+def texts() -> FakeTexts:
+    return FakeTexts()
+
+
+@pytest.fixture
+def jobs() -> FakeJobs:
+    return FakeJobs()
+
+
+@pytest.fixture
+def spans() -> Iterator[InMemorySpanExporter]:
+    """The traces of the database calls. To be named before whatever opens the backend."""
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    SQLAlchemyInstrumentor().instrument(tracer_provider=provider)
+    yield exporter
+    SQLAlchemyInstrumentor().uninstrument()
+
+
+@pytest.fixture
 async def backend(
-    settings: Settings, storage: FakeStorage, clock: MovableClock
+    settings: Settings,
+    storage: FakeStorage,
+    clock: MovableClock,
+    texts: FakeTexts,
+    jobs: FakeJobs,
 ) -> AsyncIterator[Backend]:
-    async with open_backend(settings, storage=storage, clock=clock) as opened:
+    async with open_backend(
+        settings, storage=storage, clock=clock, texts=texts, jobs=jobs
+    ) as opened:
         await opened.guests.add_operator("ada", OPERATOR_KEY)
         yield opened
 

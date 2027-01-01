@@ -12,6 +12,7 @@ dev = [
   "datamodel-code-generator==0.116.0",
   "boto3-stubs[s3]==1.45.8",
   "import-linter==2.18",
+  "jsonschema==4.26.0",
   "mypy==2.5.0",
   "pre-commit==4.7.0",
   "pytest==9.2.0",
@@ -19,6 +20,7 @@ dev = [
   "rust-just==1.60.0",
   "shellcheck-py==0.12.0.1",
   "testcontainers[postgres]==4.16.0",
+  "types-jsonschema==4.26.0.20261224",
   "types-pyyaml==6.0.12.20261223",
   "pytest-asyncio==1.5.0",
   "pytest-timeout==2.4.0",
@@ -30,21 +32,25 @@ package = false
 required-version = ">=0.13.6,<0.14"
 
 [tool.uv.workspace]
-members = ["jobline/python/*", "backend/requests", "engine"]
+members = ["jobline/python/*", "contracts/python/*", "libraries/*", "backend/*", "engine", "cli"]
 
 # Where the packages find each other here. It is said once, so that Jobline's
 # packages can leave as they are.
 [tool.uv.sources]
 jobline-client = { workspace = true }
+quran-engine = { workspace = true }
+quranp-contracts = { workspace = true }
+quranp-worker-kit = { workspace = true }
 jobline-worker = { workspace = true }
 
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-src = ["jobline/python/*/src", "backend/requests/src", "engine/src"]
+src = ["jobline/python/*/src", "contracts/python/*/src", "libraries/*/src", "backend/*/src", "engine/src", "cli/src"]
 extend-exclude = [
   "docs", "origin-docs",
   "api_models.py",  # generated
+  "contracts/python/*/src",  # generated too
   # The engine's core as it came from the old repository: formatting it would hide its history from
   # `git blame`, which says why each threshold is what it is (decision 0092).
   "engine/src/quran_engine/core", "engine/tests/core",
@@ -81,6 +87,7 @@ ignore = [
 "**/migrations/**" = [
   "INP001",   # Alembic runs these as scripts
 ]
+"cli/src/**" = ["T201"]  # what it prints is its answer
 "{tools,checks}/*.py" = [
   "INP001",   # scripts, not a package
   "T201",     # scripts talk to a person on the terminal
@@ -88,10 +95,10 @@ ignore = [
 
 [tool.mypy]
 strict = true
+exclude = ["engine/src/quran_engine/core/", "engine/tests/core/"]
 plugins = ["pydantic.mypy"]
 python_version = "3.12"
 warn_unreachable = true
-exclude = ["engine/src/quran_engine/core/", "engine/tests/core/"]
 enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool", "possibly-undefined"]
 
 [[tool.mypy.overrides]]

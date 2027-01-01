@@ -5,7 +5,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 
 from quranp_backend.files.rules import FileState
-from quranp_backend.files.tables import ONE_OF_EACH_KIND, FileRow, VideoRow
+from quranp_backend.files.tables import ONE_OF_EACH_KIND, AudioRow, FileRow, VideoRow
 from quranp_backend.platform.database import Tx
 
 
@@ -48,6 +48,43 @@ async def has_uploaded(tx: Tx, *, video: str, kind: str) -> bool:
                 )
             )
         )
+    )
+
+
+async def find_audio(tx: Tx, audio_hash: str, extractor: str) -> AudioRow | None:
+    """Return a sound, if this version of the extractor found it."""
+    found = await tx.session.get(AudioRow, audio_hash)
+    return found if found and found.extractor == extractor else None
+
+
+async def get_audio(tx: Tx, audio_hash: str) -> AudioRow:
+    """Return a sound that somebody relies on."""
+    return await tx.session.get_one(AudioRow, audio_hash)
+
+
+async def add_audio(tx: Tx, *, audio_hash: str, place: str, seconds: float, extractor: str) -> None:
+    """Save a sound. If it is known, it stays as it is; the version is part of the hash."""
+    await tx.session.execute(
+        insert(AudioRow)
+        .values(
+            audio_hash=audio_hash,
+            place=place,
+            seconds=seconds,
+            extractor=extractor,
+            created_at=tx.now,
+        )
+        .on_conflict_do_nothing()
+    )
+
+
+async def note_audio(
+    tx: Tx, file: str, *, audio_hash: str, file_hash: str, warnings: list[str]
+) -> None:
+    """Note which sound is in a file."""
+    await tx.session.execute(
+        update(FileRow)
+        .where(FileRow.id == file)
+        .values(audio=audio_hash, file_hash=file_hash, audio_warnings=warnings)
     )
 
 

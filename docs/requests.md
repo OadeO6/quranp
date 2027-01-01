@@ -33,7 +33,7 @@ The API faces the internet, so it needs to know who is calling before accounts e
 
 ## While it runs
 
-The front end **asks**: the state, the progress, the time spent so far, the expected time left. Each answer says when to ask next (`poll_after`: about 2 s while processing, longer while waiting in a queue), so a phone never asks more than it needs to. The answer comes from *requests*' own database and costs almost nothing.
+The front end **asks**: the state, the progress, the time spent so far, the expected time left. Each answer says when to ask next (`poll_after`: about 2 s while processing, longer while waiting in a queue), so a phone never asks more than it needs to. The answer comes from *requests*' own database and costs almost nothing; only the progress mark of a running job is asked of Jobline, once a second for each job at most, however many ask ([0097](decisions.md#the-three-systems)).
 
 * **A phone can't receive webhooks**, so asking is the way for the app.
 * **Later:** a push notification when a request is done, as a `push` background job, for when the app is closed; a live stream of progress if asking ever costs too much; webhooks for outside clients with a server, repeated until received ([not-now](not-now.md#later-for-the-backend)).
@@ -55,7 +55,7 @@ A request that ends without a result is **failed**, with a reason ([contracts/ap
 * Failed requests are kept in **one list**, with their reason, mode and time, and can be filtered by them.
 * **A user** sees their own failed requests and can rerun one.
 * **An operator** sees everyone's, and can rerun one, all, or those matching a filter, for example every `gpu_unavailable` from last night.
-* A rerun uses the request's own mode unless the call names another. It goes through the usual states from `received` on. It asks for its job again as a new holder ([0091](decisions.md#the-job-system)), so the tries start again, and who reran it and when is recorded.
+* **A rerun is a new request that names the failed one** ([0096](decisions.md#the-three-systems)), so the failed one keeps its reason and its record. It uses the same file, sources and options, and the same mode unless the call names another. As a new holder it asks for its job again ([0091](decisions.md#the-job-system)), so the tries start again. Who reran it and when is recorded, and a request can be rerun only once: after that, the new one counts.
 * There are **no automatic reruns** for now.
 
 ## The files module
@@ -85,7 +85,7 @@ A file reaches storage in one of two ways ([0068](decisions.md#the-three-systems
 
 * **The client never chooses where it writes.** A link is for one place, expires after 24 hours, and is signed with the declared size and type: storage refuses a bigger body or another type (checked on R2, [note](notes/2026-12-24-storage-compatibility.md)). The client sends exactly the `Content-Type` and `Content-Length` the answer names. The size is checked once more at confirmation.
 * **Asking for processing needs an `uploaded` file**; otherwise the call is refused at once, and no request is made.
-* **A file registered but never confirmed** stays `registered`. Its link expires. Like everything else it isn't deleted automatically; such files are listed for a person to look at.
+* **A file registered but never confirmed** stays `registered`. Its link expires. The parts of an upload that was never finished lie in storage without being a file; R2 deletes them after a week by its own rule, which we keep. Like everything else it isn't deleted automatically; such files are listed for a person to look at.
 * **Files already in our storage**, such as our own test sets, are registered by an operator by their place.
 * This follows "the file first, then the pointer" ([consistency](consistency.md)): the object is written before *files* records it as uploaded.
 
@@ -97,11 +97,11 @@ A file reaches storage in one of two ways ([0068](decisions.md#the-three-systems
 
 The first time a file is used, an `extract` background job ([queues](queues.md#kinds-of-job)):
 
-1. takes the separate audio file if the video has one, otherwise the raw video;
+1. fetches the file the request names, and checks by its tag that the content is still the one that was confirmed: the upload link works for a while longer, and something else may have been sent since (`file_changed`, [0086](decisions.md#the-three-systems));
 2. checks that it can be read and is within the length limit (60 min to start). A bad file is refused here, before it costs anything, with `not_audio` or `too_long`;
-3. extracts the audio in the engine's one form, 16 kHz mono, with the engine's own `engine.audio` code;
+3. extracts the audio in the engine's one form, 16 kHz mono, with the engine's own `quran_engine.audio` code, in a process of its own, shut in and with limits ([0094](decisions.md#the-three-systems));
 4. stores it as the working audio, under its audio hash. The original file stays where it is;
-5. records two identities:
+5. returns two identities, which *files* records:
 
 | identity | what it is | what it catches |
 |---|---|---|
@@ -128,7 +128,6 @@ Copying into `.m4a` is the right way, and the fastest. A bare `.aac` loses where
 videos/{video ID}/{file ID}
 working-audio/{audio hash}.flac
 processed/{job ID}/{attempt}
-translations/{job ID}/{source}/{translation version}
 ```
 
 The attempt is part of a result's place, so two machines working on the same job can never overwrite each other. The database says which one counts.
@@ -144,11 +143,13 @@ A processing job's **key** is the audio hash, the options that change processing
 * **Same audio, twice at once:** the second request joins the running job, as above.
 * **Another source** never needs the audio again.
 
+**A job whose result nobody can use** is put on a list: its answer makes no sense, its place holds nothing or something we can't read, or a worker that wasn't updated made it with a version we no longer accept. Its requests fail (one that was `done` already answers `409 result_lost`), and whoever asks next, or reruns, gets a new job with a key of its own ([0099](decisions.md#the-three-systems)). Otherwise the same key would bring back the same broken result for ever.
+
 A re-encoded or trimmed copy has another audio hash and is processed as new. That costs money but is always correct.
 
 ## The translations module
 
-It makes the text of a source for a processing result with the engine's light `engine.translate` package, which needs no speech models (F26). It runs inside the request, in milliseconds once a source is loaded, and is not a job. A translation is stored once per processing result and source, and can always be made again.
+It makes the text of a source for a processing result with the engine's light `engine.translate` package, which needs no speech models (F26). It runs inside the request, in milliseconds once a source is loaded, and is not a job. A translation is stored once per processing result, source and translation version, as a row in Postgres ([0095](decisions.md#the-three-systems)), and can always be made again.
 
 * It keeps the list of sources with their language, status and credit line.
 * A translation can't be made: it is tried again by itself; the processing result is safe.
@@ -159,14 +160,14 @@ It makes the text of a source for a processing result with the engine's light `e
 
 The caller gets our own result format with its own version, built from what the engine returns, so the engine can change without breaking an app in use ([contracts/result](contracts/result.md)). It holds the captions with times, Arabic, verse numbers and word times, the text of each source asked for, a mark where the engine is unsure, and whether a person should check it. **"No recitation found" is a normal result**, not a failure. Every result leads back to the exact engine build that made it.
 
-Each request stays on record with its choices, events, times, worker and result, for monitoring, comparing engine versions and answering "what happened to my video?".
+Each request stays on record with its choices, events, times and result, and Jobline's record of its job names the worker, for monitoring, comparing engine versions and answering "what happened to my video?".
 
 ## Catching up
 
 Events and repeated deliveries are the normal way *requests* hears of a job. A small loop checks behind them every minute, in case something was missed:
 
-* a request waiting on a job for much longer than expected asks Jobline for the job's state, and catches up if it changed;
-* files still `registered` a day after their link was made are listed for a person;
+* a request waiting on a job for much longer than expected asks Jobline for the job's state, and catches up if it changed. If Jobline doesn't know the job, or doesn't know that this request needs it, for example after it was restored from an older backup, it is asked for once more;
+* (later) files still `registered` a day after their link was made are listed for a person;
 * outbox rows that keep failing to deliver are counted and alerted on.
 
 It calls the same services as the API ([repository](repository.md#backend-the-main-backend)), so it can't take a path the API wouldn't.
@@ -193,7 +194,7 @@ It calls the same services as the API ([repository](repository.md#backend-the-ma
 ## Trying it without any app
 
 ```
-quranp process recitation.mp4 --mode gpu --source yusuf_ali
+quranp process recitation.mp4 --mode gpu --source yusuf_ali -o captions.json
 ```
 
-The command-line tool uses the same API, with a guest token or an operator key: it registers and uploads a file, shows the progress and saves the result. With it the whole path can be used and tested before the app exists.
+The command-line tool uses the same API, with a guest token or an operator key: it registers and uploads a file, shows the progress and saves the result. With it the whole path can be used and tested before the app exists. Interrupting `process` stops the request. `result` waits for one that was made before, `rerun` runs a failed one again, and `cancel`, `sources` and `failed` do what they say; `failed` lists your own, or everybody's for an operator, who also has `rerun-failed`.
