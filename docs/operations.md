@@ -79,6 +79,7 @@ Progress is about one job ([requests](requests.md#while-it-runs)). Monitoring is
 | the day's GPU spending limit is used up, or 80 % of it before noon UTC | GPU closed for the day, or about to be |
 | a job got stuck twice, failed with an internal error, or a background job used its last try | something worth looking at |
 | failures well above normal | something has just broken |
+| a request that nothing has happened to for an hour, though its job is over | its result can't be fetched or its texts can't be made. While something is away we try without end, so this never fails by itself |
 | the queue database shows strain (dead rows, an old open transaction, slow claims) | the job system is falling behind |
 | one of our programs isn't running | nothing else on this list can be trusted |
 
@@ -103,7 +104,7 @@ The last one can't be checked from inside: a simple outside service calls a heal
 | a job's event never reaches *requests* | the catching-up loop asks Jobline about requests waiting longer than expected ([requests](requests.md#catching-up)) |
 | an upload is never confirmed | the file stays `registered`; its link expires; it is listed for a person to look at |
 | a translation can't be made | tried again by itself; the processing result is safe |
-| object storage is down | jobs wait and try again; they are not marked failed |
+| object storage is down | workers wait it out for some minutes, and each job is tried again. After about seven minutes an extraction gives up and its request fails with `storage_unavailable`; rerun those when storage is back. Uploads fail meanwhile anyway |
 | a worker is slow, not dead, and its job runs twice | the first result counts; the other is ignored. Processing changes nothing but its own result |
 
 ## Testing

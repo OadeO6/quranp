@@ -8,10 +8,12 @@ from quranp_backend.files import tables as _files
 from quranp_backend.guests import tables as _guests
 from quranp_backend.platform import repeats as _repeats
 from quranp_backend.platform.database import Base
+from quranp_backend.requests import tables as _requests
+from quranp_backend.translations import tables as _translations
 
 # Importing a module's tables makes them known to the metadata.
-_ALL = (_diagnostics, _files, _guests, _repeats)
-SCHEMAS = {"platform", "guests", "files", "diagnostics"}
+_ALL = (_diagnostics, _files, _guests, _repeats, _requests, _translations)
+SCHEMAS = {"platform", "guests", "files", "diagnostics", "requests", "translations"}
 
 url = context.config.attributes["database_url"].replace("postgresql://", "postgresql+psycopg://", 1)
 engine = sa.create_engine(url, poolclass=sa.NullPool)

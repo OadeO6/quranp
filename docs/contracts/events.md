@@ -11,10 +11,10 @@
 | `processing` | a worker has it |
 | `translating` | adding the text of each source |
 | `done` | the result is ready |
-| `failed` | gave up, with a reason; no result. Kept in the list of failed requests until rerun; a rerun goes through `received` and on as usual |
+| `failed` | gave up, with a reason; no result. Kept in the list of failed requests until rerun; a rerun is a new request |
 | `cancelled` | stopped on request |
 
-A request for audio we already processed goes from `received` straight to `translating`.
+A request for audio we know already begins in `queued`. If that audio is processed too, the job system says so a moment later, and it goes on to `translating`; until something was heard of its job, `poll_after` is short.
 
 ## States of a file
 
@@ -26,7 +26,9 @@ A request for audio we already processed goes from `received` straight to `trans
 
 ## Events
 
-Every event has: job (and request, in *requests*' own list), attempt, number within the attempt, kind, the time we received it, and data. One that arrives twice is stored once.
+**In *requests*** each request has a list of its own: `received`, `job` (news of the job it waits for: which, to which state, by the job system's clock, attempt, reason), `sources_added`, `done`, `failed`, `cancelled` and `rerun`.
+
+**In the job system** every event has: job, attempt, number within the attempt, kind, the time we received it, and data. One that arrives twice is stored once.
 
 | kind | from | data |
 |---|---|---|
@@ -40,7 +42,7 @@ Every event has: job (and request, in *requests*' own list), attempt, number wit
 | `stuck` | job system | what it was doing, since when there was no mark, where the code was hanging |
 | `rerun` | job system | who asked, and when |
 
-What a worker can be doing: `fetching`, `listening`, `repairing`, `placing_captions`, `storing`. These are labels for progress and timing; a job can't be continued from one of them.
+What a worker can be doing: `fetching`, `listening`, `repairing`, `placing_captions`, `storing`. They come in this order, and within one the share done never goes down: callers are promised a progress that doesn't go back. These are labels for progress and timing; a job can't be continued from one of them.
 
 ## The time record
 
@@ -56,4 +58,4 @@ One per finished request, in *requests*:
 | `lost_s` | spent on attempts that failed |
 | `total_s` | received → done |
 
-With it: audio length, mode asked, mode used, whether moved, worker, attempts, build, and whether an earlier result was used. Never subtract one machine's clock from another's.
+With it: audio length, mode asked, mode used, attempts, build, and whether an earlier result was used; whether it was moved comes with the moves. The worker is in Jobline's record of the job. After news was missed and caught up on, the times are only as exact as what is known then. Never subtract one machine's clock from another's.

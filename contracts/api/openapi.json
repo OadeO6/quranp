@@ -258,6 +258,553 @@
         }
       }
     },
+    "/v1/requests": {
+      "post": {
+        "tags": [
+          "requests"
+        ],
+        "summary": "Create Request",
+        "description": "Ask for processing. Follow it with `GET /v1/requests/{id}`.",
+        "operationId": "create_request_v1_requests_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Makes the call safe to repeat for 24 hours: a random string for each thing you want done, 22 to 200 letters, digits, - or _.",
+              "title": "Idempotency-Key"
+            },
+            "description": "Makes the call safe to repeat for 24 hours: a random string for each thing you want done, 22 to 200 letters, digits, - or _."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestMessage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; `code` says why.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "requests"
+        ],
+        "summary": "List Requests",
+        "description": "List your own requests, newest first.",
+        "operationId": "list_requests_v1_requests_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 300
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The `next` of the page before.",
+              "title": "Cursor"
+            },
+            "description": "The `next` of the page before."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/RequestState"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "State"
+            }
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Mode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Mode"
+            }
+          },
+          {
+            "name": "file",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^f_[a-z2-7]{26}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "File"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestsMessage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; `code` says why.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/requests/{request}": {
+      "get": {
+        "tags": [
+          "requests"
+        ],
+        "summary": "Get Request",
+        "description": "Look at a request: its state, its progress, and when to ask again.",
+        "operationId": "get_request_v1_requests__request__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "request",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^r_[a-z2-7]{26}$",
+              "title": "Request"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestMessage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; `code` says why.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/requests/{request}/result": {
+      "get": {
+        "tags": [
+          "requests"
+        ],
+        "summary": "Get Result",
+        "description": "Get the captions and their translations, once the request is `done`.",
+        "operationId": "get_result_v1_requests__request__result_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "request",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^r_[a-z2-7]{26}$",
+              "title": "Request"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; `code` says why.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/requests/{request}/sources": {
+      "post": {
+        "tags": [
+          "requests"
+        ],
+        "summary": "Add Sources",
+        "description": "Add translations. The recording isn't processed again.",
+        "operationId": "add_sources_v1_requests__request__sources_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "request",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^r_[a-z2-7]{26}$",
+              "title": "Request"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Makes the call safe to repeat for 24 hours: a random string for each thing you want done, 22 to 200 letters, digits, - or _.",
+              "title": "Idempotency-Key"
+            },
+            "description": "Makes the call safe to repeat for 24 hours: a random string for each thing you want done, 22 to 200 letters, digits, - or _."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddSources"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestMessage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; `code` says why.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/requests/{request}/cancel": {
+      "post": {
+        "tags": [
+          "requests"
+        ],
+        "summary": "Cancel Request",
+        "description": "Stop a request. One that is over already stays as it is.",
+        "operationId": "cancel_request_v1_requests__request__cancel_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "request",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^r_[a-z2-7]{26}$",
+              "title": "Request"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Makes the call safe to repeat for 24 hours: a random string for each thing you want done, 22 to 200 letters, digits, - or _.",
+              "title": "Idempotency-Key"
+            },
+            "description": "Makes the call safe to repeat for 24 hours: a random string for each thing you want done, 22 to 200 letters, digits, - or _."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestMessage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; `code` says why.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/requests/{request}/rerun": {
+      "post": {
+        "tags": [
+          "requests"
+        ],
+        "summary": "Rerun Request",
+        "description": "Run a failed request again. The answer is a new request that takes its place.",
+        "operationId": "rerun_request_v1_requests__request__rerun_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "request",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^r_[a-z2-7]{26}$",
+              "title": "Request"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Makes the call safe to repeat for 24 hours: a random string for each thing you want done, 22 to 200 letters, digits, - or _.",
+              "title": "Idempotency-Key"
+            },
+            "description": "Makes the call safe to repeat for 24 hours: a random string for each thing you want done, 22 to 200 letters, digits, - or _."
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Rerun"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Message"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestMessage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; `code` says why.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sources": {
+      "get": {
+        "tags": [
+          "sources"
+        ],
+        "summary": "List Sources",
+        "description": "List the translation sources.",
+        "operationId": "list_sources_v1_sources_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourcesMessage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; `code` says why.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/v1/ops/echo": {
       "post": {
         "tags": [
@@ -374,6 +921,428 @@
         }
       }
     },
+    "/v1/ops/requests": {
+      "get": {
+        "tags": [
+          "operators"
+        ],
+        "summary": "List All Requests",
+        "description": "List anybody's requests, newest first.",
+        "operationId": "list_all_requests_v1_ops_requests_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/RequestState"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "State"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 300
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The `next` of the page before.",
+              "title": "Cursor"
+            },
+            "description": "The `next` of the page before."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "guest",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^g_[a-z2-7]{26}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Guest"
+            }
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Mode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Mode"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Since"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Until"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnyRequestsMessage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; `code` says why.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ops/requests/{request}/events": {
+      "get": {
+        "tags": [
+          "operators"
+        ],
+        "summary": "List Request Events",
+        "description": "List everything that happened to a request.",
+        "operationId": "list_request_events_v1_ops_requests__request__events_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "request",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^r_[a-z2-7]{26}$",
+              "title": "Request"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestEventsMessage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; `code` says why.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ops/failed": {
+      "get": {
+        "tags": [
+          "operators"
+        ],
+        "summary": "List Failed",
+        "description": "List the failed requests that weren't rerun, the latest failure first.",
+        "operationId": "list_failed_v1_ops_failed_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "reason",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Reason"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Reason"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 300
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The `next` of the page before.",
+              "title": "Cursor"
+            },
+            "description": "The `next` of the page before."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "guest",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^g_[a-z2-7]{26}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Guest"
+            }
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Mode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Mode"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Since"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Until"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnyRequestsMessage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; `code` says why.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ops/failed/rerun": {
+      "post": {
+        "tags": [
+          "operators"
+        ],
+        "summary": "Rerun Failed",
+        "description": "Rerun failed requests, the oldest failure first: some, and `next` while there are more.",
+        "operationId": "rerun_failed_v1_ops_failed_rerun_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Makes the call safe to repeat for 24 hours: a random string for each thing you want done, 22 to 200 letters, digits, - or _.",
+              "title": "Idempotency-Key"
+            },
+            "description": "Makes the call safe to repeat for 24 hours: a random string for each thing you want done, 22 to 200 letters, digits, - or _."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RerunFailed"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnyRequestsMessage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; `code` says why.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/healthz": {
       "get": {
         "tags": [
@@ -451,6 +1420,32 @@
   },
   "components": {
     "schemas": {
+      "AddSources": {
+        "properties": {
+          "sources": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9_]{1,100}$"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Sources"
+          },
+          "allow_unverified": {
+            "type": "boolean",
+            "title": "Allow Unverified",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sources"
+        ],
+        "title": "AddSources",
+        "description": "Translations to add."
+      },
       "Alive": {
         "properties": {
           "status": {
@@ -470,6 +1465,295 @@
         ],
         "title": "Alive",
         "description": "The program runs."
+      },
+      "AnyRequestMessage": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "state": {
+            "$ref": "#/components/schemas/RequestState"
+          },
+          "file": {
+            "type": "string",
+            "title": "File"
+          },
+          "mode_asked": {
+            "$ref": "#/components/schemas/Mode"
+          },
+          "mode_used": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Mode"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where the result was made."
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "options": {
+            "$ref": "#/components/schemas/OptionsMessage"
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress",
+            "description": "From 0 to 1, while it is being processed."
+          },
+          "doing": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Doing",
+            "description": "Only there to be shown."
+          },
+          "seconds_left": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seconds Left",
+            "description": "A guess."
+          },
+          "poll_after": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Poll After",
+            "description": "In how many seconds to ask again; absent when it is over."
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Reason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it failed. Treat one you don't know as a failure."
+          },
+          "reused": {
+            "type": "boolean",
+            "title": "Reused",
+            "description": "The result was there before the request."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "rerun_of": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rerun Of",
+            "description": "The failed request it replaces."
+          },
+          "rerun_as": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rerun As",
+            "description": "The request that took its place."
+          },
+          "guest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Guest",
+            "description": "Whose it is; absent for an operator's."
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message",
+            "description": "More about a failure."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "state",
+          "file",
+          "mode_asked",
+          "sources",
+          "options",
+          "reused",
+          "created_at"
+        ],
+        "title": "AnyRequestMessage",
+        "description": "A request, with what only operators see."
+      },
+      "AnyRequestsMessage": {
+        "properties": {
+          "requests": {
+            "items": {
+              "$ref": "#/components/schemas/AnyRequestMessage"
+            },
+            "type": "array",
+            "title": "Requests"
+          },
+          "next": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next",
+            "description": "Absent on the last page."
+          }
+        },
+        "type": "object",
+        "required": [
+          "requests"
+        ],
+        "title": "AnyRequestsMessage",
+        "description": "A page of anybody's requests."
+      },
+      "Caption": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "verse",
+              "basmala",
+              "istiadha"
+            ],
+            "title": "Kind"
+          },
+          "start": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Start"
+          },
+          "end": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "End"
+          },
+          "parts": {
+            "items": {
+              "$ref": "#/components/schemas/PartOfVerse"
+            },
+            "type": "array",
+            "title": "Parts"
+          },
+          "arabic": {
+            "type": "string",
+            "title": "Arabic"
+          },
+          "word_times": {
+            "items": {
+              "$ref": "#/components/schemas/WordTime"
+            },
+            "type": "array",
+            "title": "Word Times"
+          },
+          "ends_verse": {
+            "type": "boolean",
+            "title": "Ends Verse"
+          },
+          "repeat": {
+            "type": "boolean",
+            "title": "Repeat"
+          },
+          "quoted": {
+            "type": "boolean",
+            "title": "Quoted"
+          },
+          "same_text_as": {
+            "items": {
+              "$ref": "#/components/schemas/Verse"
+            },
+            "type": "array",
+            "title": "Same Text As"
+          },
+          "unsure": {
+            "type": "boolean",
+            "title": "Unsure"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "start",
+          "end",
+          "parts",
+          "arabic",
+          "word_times",
+          "ends_verse",
+          "repeat",
+          "quoted",
+          "same_text_as",
+          "unsure"
+        ],
+        "title": "Caption"
       },
       "CheckMessage": {
         "properties": {
@@ -524,6 +1808,57 @@
         "type": "object",
         "title": "CompleteUpload",
         "description": "What confirms an upload in parts."
+      },
+      "CreateRequest": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "pattern": "^f_[a-z2-7]{26}$",
+            "title": "File",
+            "description": "One uploaded file: a raw video or an audio file."
+          },
+          "mode": {
+            "$ref": "#/components/schemas/Mode",
+            "description": "Where it is processed. We never switch it."
+          },
+          "sources": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9_]{1,100}$"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Sources",
+            "description": "Translations to put under the captions; the default if none.",
+            "default": []
+          },
+          "options": {
+            "$ref": "#/components/schemas/OptionsMessage",
+            "default": {
+              "waqf": false
+            }
+          },
+          "allow_unverified": {
+            "type": "boolean",
+            "title": "Allow Unverified",
+            "description": "Needed for sources marked `unavailable`.",
+            "default": false
+          },
+          "force": {
+            "type": "boolean",
+            "title": "Force",
+            "description": "Process it again even if there is a result. For operators.",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "file",
+          "mode"
+        ],
+        "title": "CreateRequest",
+        "description": "A recording to be processed."
       },
       "EchoMessage": {
         "properties": {
@@ -601,6 +1936,26 @@
         "title": "EchoState",
         "description": "How far an echo is; the states of its job."
       },
+      "Engine": {
+        "properties": {
+          "version": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Version"
+          },
+          "build": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Build"
+          }
+        },
+        "type": "object",
+        "required": [
+          "version",
+          "build"
+        ],
+        "title": "Engine"
+      },
       "FieldProblem": {
         "properties": {
           "field": {
@@ -676,6 +2031,15 @@
         "title": "FileState",
         "description": "Whether we have it."
       },
+      "Mode": {
+        "type": "string",
+        "enum": [
+          "cpu",
+          "gpu"
+        ],
+        "title": "Mode",
+        "description": "Where a recording is processed. The caller chooses, and we never change it."
+      },
       "NewFileMessage": {
         "properties": {
           "file": {
@@ -748,6 +2112,20 @@
         "title": "NewGuestMessage",
         "description": "A new guest identity."
       },
+      "OptionsMessage": {
+        "properties": {
+          "waqf": {
+            "type": "boolean",
+            "title": "Waqf",
+            "description": "Whether captions break at the stop signs of the text.",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "OptionsMessage",
+        "description": "What changes the result."
+      },
       "PartMessage": {
         "properties": {
           "number": {
@@ -786,6 +2164,41 @@
         ],
         "title": "PartMessage",
         "description": "One part of a file, and the link that takes it."
+      },
+      "PartOfVerse": {
+        "properties": {
+          "surah": {
+            "type": "integer",
+            "maximum": 114.0,
+            "minimum": 1.0,
+            "title": "Surah"
+          },
+          "ayah": {
+            "type": "integer",
+            "maximum": 286.0,
+            "minimum": 1.0,
+            "title": "Ayah"
+          },
+          "first_word": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "First Word"
+          },
+          "last_word": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Last Word"
+          }
+        },
+        "type": "object",
+        "required": [
+          "surah",
+          "ayah",
+          "first_word",
+          "last_word"
+        ],
+        "title": "PartOfVerse",
+        "description": "Words of one verse, counted from 1; the last is included."
       },
       "Problem": {
         "properties": {
@@ -873,6 +2286,59 @@
         "title": "Ready",
         "description": "Whether the program can do its work."
       },
+      "Reason": {
+        "type": "string",
+        "enum": [
+          "file_not_found",
+          "file_changed",
+          "not_audio",
+          "too_long",
+          "cpu_unavailable",
+          "gpu_unavailable",
+          "storage_unavailable",
+          "out_of_memory",
+          "stuck",
+          "internal_error"
+        ],
+        "title": "Reason",
+        "description": "Why a request failed. Programs decide by it; new ones may be added."
+      },
+      "RecitedSurah": {
+        "properties": {
+          "surah": {
+            "type": "integer",
+            "maximum": 114.0,
+            "minimum": 1.0,
+            "title": "Surah"
+          },
+          "first_ayah": {
+            "type": "integer",
+            "maximum": 286.0,
+            "minimum": 1.0,
+            "title": "First Ayah"
+          },
+          "last_ayah": {
+            "type": "integer",
+            "maximum": 286.0,
+            "minimum": 1.0,
+            "title": "Last Ayah"
+          },
+          "seconds": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Seconds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "surah",
+          "first_ayah",
+          "last_ayah",
+          "seconds"
+        ],
+        "title": "RecitedSurah",
+        "description": "What was recited of one surah."
+      },
       "RegisterFile": {
         "properties": {
           "kind": {
@@ -918,6 +2384,495 @@
         "title": "RegisterFile",
         "description": "A file that is about to be uploaded."
       },
+      "RequestEventMessage": {
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "At"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "data": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Data"
+          }
+        },
+        "type": "object",
+        "required": [
+          "at",
+          "kind",
+          "data"
+        ],
+        "title": "RequestEventMessage",
+        "description": "Something that happened to a request."
+      },
+      "RequestEventsMessage": {
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/RequestEventMessage"
+            },
+            "type": "array",
+            "title": "Events"
+          }
+        },
+        "type": "object",
+        "required": [
+          "events"
+        ],
+        "title": "RequestEventsMessage",
+        "description": "Everything that happened to a request, oldest first."
+      },
+      "RequestMessage": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "state": {
+            "$ref": "#/components/schemas/RequestState"
+          },
+          "file": {
+            "type": "string",
+            "title": "File"
+          },
+          "mode_asked": {
+            "$ref": "#/components/schemas/Mode"
+          },
+          "mode_used": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Mode"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where the result was made."
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "options": {
+            "$ref": "#/components/schemas/OptionsMessage"
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress",
+            "description": "From 0 to 1, while it is being processed."
+          },
+          "doing": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Doing",
+            "description": "Only there to be shown."
+          },
+          "seconds_left": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seconds Left",
+            "description": "A guess."
+          },
+          "poll_after": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Poll After",
+            "description": "In how many seconds to ask again; absent when it is over."
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Reason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it failed. Treat one you don't know as a failure."
+          },
+          "reused": {
+            "type": "boolean",
+            "title": "Reused",
+            "description": "The result was there before the request."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "rerun_of": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rerun Of",
+            "description": "The failed request it replaces."
+          },
+          "rerun_as": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rerun As",
+            "description": "The request that took its place."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "state",
+          "file",
+          "mode_asked",
+          "sources",
+          "options",
+          "reused",
+          "created_at"
+        ],
+        "title": "RequestMessage",
+        "description": "How a request is doing."
+      },
+      "RequestState": {
+        "type": "string",
+        "enum": [
+          "received",
+          "queued",
+          "processing",
+          "translating",
+          "done",
+          "failed",
+          "cancelled"
+        ],
+        "title": "RequestState",
+        "description": "How far a request is."
+      },
+      "RequestsMessage": {
+        "properties": {
+          "requests": {
+            "items": {
+              "$ref": "#/components/schemas/RequestMessage"
+            },
+            "type": "array",
+            "title": "Requests"
+          },
+          "next": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next",
+            "description": "Absent on the last page."
+          }
+        },
+        "type": "object",
+        "required": [
+          "requests"
+        ],
+        "title": "RequestsMessage",
+        "description": "A page of requests."
+      },
+      "Rerun": {
+        "properties": {
+          "mode": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Mode"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "As before, if left out."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "Rerun",
+        "description": "How to run it again."
+      },
+      "RerunFailed": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Reason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Mode"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The mode they were asked for in."
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since",
+            "description": "They failed then or later."
+          },
+          "until": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Until",
+            "description": "They failed then or earlier; now, if left out. Give the same for all pages, so that a rerun that fails at once isn't rerun again and again."
+          },
+          "in_mode": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Mode"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Run them all in this mode; each in its own, if left out."
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cursor",
+            "description": "`next` of the answer."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "RerunFailed",
+        "description": "Which failed requests to run again. What is left out isn't asked about."
+      },
+      "Result": {
+        "properties": {
+          "format": {
+            "type": "integer",
+            "const": 1,
+            "title": "Format"
+          },
+          "result": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Result"
+          },
+          "duration": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Duration"
+          },
+          "recitation_found": {
+            "type": "boolean",
+            "title": "Recitation Found"
+          },
+          "check_advised": {
+            "type": "boolean",
+            "title": "Check Advised"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          },
+          "surahs": {
+            "items": {
+              "$ref": "#/components/schemas/RecitedSurah"
+            },
+            "type": "array",
+            "title": "Surahs"
+          },
+          "engine": {
+            "$ref": "#/components/schemas/Engine"
+          },
+          "captions": {
+            "items": {
+              "$ref": "#/components/schemas/Caption"
+            },
+            "type": "array",
+            "title": "Captions"
+          },
+          "translations": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Translation"
+            },
+            "type": "object",
+            "title": "Translations"
+          }
+        },
+        "type": "object",
+        "required": [
+          "format",
+          "result",
+          "duration",
+          "recitation_found",
+          "check_advised",
+          "warnings",
+          "surahs",
+          "engine",
+          "captions",
+          "translations"
+        ],
+        "title": "Result",
+        "description": "The captions of a recording with their translations: what callers get. Fields may be added; removing one, or changing what it means, needs format 2."
+      },
+      "SourceMessage": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "title": "Source",
+            "description": "Its name in our calls."
+          },
+          "language": {
+            "type": "string",
+            "title": "Language",
+            "description": "ISO 639-1."
+          },
+          "edition": {
+            "type": "string",
+            "title": "Edition"
+          },
+          "translator": {
+            "type": "string",
+            "title": "Translator"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SourceStatus",
+            "description": "`available` may be used freely. For `unclear` no terms were found; show its credit. `unavailable` needs its owner's permission, and is refused without allow_unverified."
+          },
+          "credit": {
+            "type": "string",
+            "title": "Credit",
+            "description": "The line to show with the text."
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "language",
+          "edition",
+          "translator",
+          "status",
+          "credit"
+        ],
+        "title": "SourceMessage",
+        "description": "A published translation."
+      },
+      "SourceStatus": {
+        "type": "string",
+        "enum": [
+          "available",
+          "unclear",
+          "unavailable"
+        ],
+        "title": "SourceStatus",
+        "description": "What we know about the right to use a source."
+      },
+      "SourcesMessage": {
+        "properties": {
+          "default": {
+            "type": "string",
+            "title": "Default",
+            "description": "The one a request gets that names none."
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/SourceMessage"
+            },
+            "type": "array",
+            "title": "Sources"
+          }
+        },
+        "type": "object",
+        "required": [
+          "default",
+          "sources"
+        ],
+        "title": "SourcesMessage",
+        "description": "All sources."
+      },
       "StartEcho": {
         "properties": {
           "say": {
@@ -943,6 +2898,46 @@
         ],
         "title": "StartEcho",
         "description": "An echo to send."
+      },
+      "Translation": {
+        "properties": {
+          "language": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Language"
+          },
+          "edition": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Edition"
+          },
+          "translator": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Translator"
+          },
+          "credit": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Credit"
+          },
+          "text": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "language",
+          "edition",
+          "translator",
+          "credit",
+          "text"
+        ],
+        "title": "Translation"
       },
       "UploadInPartsMessage": {
         "properties": {
@@ -1031,6 +3026,42 @@
         ],
         "title": "UploadedPart",
         "description": "What storage answered when a part arrived."
+      },
+      "Verse": {
+        "properties": {
+          "surah": {
+            "type": "integer",
+            "maximum": 114.0,
+            "minimum": 1.0,
+            "title": "Surah"
+          },
+          "ayah": {
+            "type": "integer",
+            "maximum": 286.0,
+            "minimum": 1.0,
+            "title": "Ayah"
+          }
+        },
+        "type": "object",
+        "required": [
+          "surah",
+          "ayah"
+        ],
+        "title": "Verse"
+      },
+      "WordTime": {
+        "items": {
+          "$ref": "#/components/schemas/WordTimeItem"
+        },
+        "type": "array",
+        "maxItems": 2,
+        "minItems": 2,
+        "title": "WordTime"
+      },
+      "WordTimeItem": {
+        "type": "number",
+        "minimum": 0.0,
+        "title": "WordTimeItem"
       }
     },
     "securitySchemes": {

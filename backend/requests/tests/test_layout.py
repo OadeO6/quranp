@@ -10,7 +10,7 @@ from jobline_testing.databases import Databases
 from quranp_backend.main import migrate
 from quranp_backend.platform.database import Base
 
-SCHEMAS = {"platform", "guests", "files", "diagnostics"}
+SCHEMAS = {"platform", "guests", "files", "diagnostics", "requests", "translations"}
 
 
 def test_the_migrations_make_what_the_code_expects(database: str) -> None:

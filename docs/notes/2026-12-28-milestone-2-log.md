@@ -10,6 +10,40 @@ Kept by the building session as it goes, one section per part: what was built, h
 
 The design session accepted Jobline (`14729b3`). The newest entry is on top; where it disagrees with an older one, it is right.
 
+**Stopped here for the design session's review, after the requests part.** Committed and pushed since Jobline: the merge of `main` with 0108 (`727cbf4`), files and the extract worker (`f364b19`), and the commit that holds this entry.
+
+**Next, after the review:**
+
+1. **The command-line tool.** It is written, and passed CI together with everything else (`ci/a-cli`, which is older than the fixes above). Put it on a branch again on top of `milestone-2`, let CI run, then one review (the brief is `~/quranp-m2-scratch/session7/review/cli.md`).
+2. **The tests across the parts**: only the command's own way through the system (`test_the_command_goes_the_whole_way`) is still uncommitted. One review asks whether these tests would notice a broken promise (`review/together.md`).
+3. The report, and stop again.
+
+**To settle with track B when it is merged:** `docs/engine.md` still says 10 to 15 recordings on this server; 0108 says three. Its worker gets `quranp-contracts` and `quranp-worker-kit` from `f364b19` on.
+
+**Uncommitted here:** `cli/`, what belongs to it in `README.md`, `AGENTS.md`, `docs/requests.md`, `justfile`, `pyproject.toml`, `uv.lock`, `.github/workflows/`, `deploy/images/` and `tests/test_whole_path.py`, and track B's four gate files, which stay out of every commit.
+
+**Places:** `~/quranp-m2-scratch/session7/`: `bring.py` moves `milestone-2` to a commit made in the worktree `build` without touching uncommitted work, `assemble-requests.sh` and `carry.sh` put files on a CI branch, `review/` has the briefs and reports, and the backups are `before-*.tgz`. Throwaway branches of this session on GitHub: `ci/a-files`, `ci/a-requests`, `ci/a-requests-2`, `ci/a-cli`, `ci/a-everything`, `ci/a-leak`, `ci/a-faults`, `ci/a-faults-2`, `ci/a-kill` and the reviewers' three. This machine is too slow for even single tests of the backend (26 s only to import it); CI answers in two to four minutes.
+
+**Translations, result format 1 and requests: committed together**, because they share a migration, the wiring and a test file; each had a fresh reviewer of its own, one round. Nothing found loses or leaks data, or processes anything twice.
+
+| found | now |
+|---|---|
+| a stored result that fits the schema but shows words that don't exist, holds a zero character, or is nested too deep came back with every rerun | it counts as unusable ([0099](../decisions.md#the-three-systems)), so the work is done anew. The translator itself says when words don't exist (`NoSuchWordsError`) |
+| a rerun didn't look again whether its sources may be used | it does; a rerun of many leaves such requests as they are ([api](../contracts/api.md#lists)) |
+| fields inside `parts` and `same_text_as` that the contract doesn't know reached callers | only known fields, at every depth |
+| no test said that a cut-off file advises a check | it has one |
+| a GPU request that Jobline had let go got the reason of the CPU job it had shared | it is asked for once more, and hears `gpu_unavailable` |
+| news that a job runs, heard twice, set the progress back | it doesn't. The same repeat also counted the attempt as lost in the time record; that I found while fixing it |
+| the catching-up loop did 20 requests a minute, healthy ones included | all that are due, and it stops after 3 troubles in a row, when Jobline is away |
+| the last page of a list could name a `next` | it is read one further, so it doesn't |
+| 0097 promised the expected time without Jobline; the code says none, on purpose | the decision says what the code does |
+
+* **Each fix has its test, and each test fails without its fix**: CI planted the 13 faults one by one (`ci/a-faults-2`).
+* **New across the parts:** `tests/test_modes.py`, from a reviewer's own test, with the real Jobline: a GPU request without a GPU fails alone; with one it takes the waiting CPU job along, and both get the result; the work stops when the last who wants it cancels.
+* **The kill test for requests showed little on a quick machine.** On CI all its kills were over after 6 requests, and once its own guard said so. It now goes by what happens: the backend stays away until a guest has noticed, each kill waits for new requests, and workers are killed until both kinds of job have lost an attempt. Six runs on CI passed, with 18 to 29 requests, 48 to 112 repeated calls and 12 to 17 kills each; the extract worker is killed in the middle of a job in all of them.
+* **With the real texts**, which CI doesn't have, the translator's tests ran here: all passed that ran, the new ones among them. Of the 15 sources, the test that translating opens no speech models reached 6 before I ended it after 33 minutes.
+* Left as they are, from the reviewers' ideas: `recitation_found` isn't compared with the captions; the list of sources waits behind a translation in progress; a bulk rerun can't be limited to one guest.
+
 **Files, multipart uploads and the extract worker: committed**, with all of `contracts/` and `libraries/worker-kit`, which the CPU agent needs too. The review (one round, a fresh subagent) found nothing wrong with uploading, confirming and resuming, and five other things:
 
 | found | now | its test, which fails without the fix |

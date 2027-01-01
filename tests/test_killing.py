@@ -27,7 +27,8 @@ class Asker(threading.Thread):
     """Asks for echoes until told to stop, and repeats each call until it is answered."""
 
     def __init__(self, url: str, enough: threading.Event) -> None:
-        super().__init__()
+        # If the test fails, there is no backend left to answer, and nobody waits for this.
+        super().__init__(daemon=True)
         self.url = url
         self.enough = enough
         self.echoes: dict[str, str] = {}
@@ -71,7 +72,7 @@ class Chaos:
         names = list(self.victims)
         for name in names + random.choices(names, k=KILLS - len(names)):  # noqa: S311
             if random.random() < 0.8:  # noqa: S311  # or else while the last one still starts
-                eventually("all are at work again", self._busy, within=40)
+                eventually("all are at work again", self._busy)
             time.sleep(random.uniform(0, 0.3))  # noqa: S311
             self.victims[name].kill()
             self.kills[name].append(datetime.now(UTC))
@@ -117,7 +118,7 @@ def test_nothing_accepted_is_lost_and_nothing_is_done_twice(together: Together) 
 
         # A relay that was killed between a delivery and its note of it leaves a job in the outbox,
         # which is delivered again half a minute later, and must change nothing.
-        eventually("every echo is done and the outbox empty", done, within=90)
+        eventually("every echo is done and the outbox empty", done)
         time.sleep(3)  # for whatever might still come too late
         attempts = check_both_sides(asked, ours, theirs)
     check_what_really_ran(together, chaos)

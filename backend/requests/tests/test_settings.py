@@ -12,6 +12,7 @@ from quranp_backend.platform.settings import Config, Settings, Uploads
 
 ENVIRONMENT = {
     "QURANP_CONFIG": str(REPOSITORY / "config/backend.yaml"),
+    "QURANP_BUNDLE": "none",
     "QURANP_DATABASE_URL": "postgresql://u:hidden@h/d",
     "QURANP_JOBLINE_URL": "http://jobline",
     "QURANP_JOBLINE_KEY": "hidden",
@@ -28,6 +29,8 @@ def test_the_file_of_the_repository_is_good() -> None:
     config = Config.load(REPOSITORY / "config/backend.yaml")
     assert config.uploads.largest_file == 2_000_000_000
     assert config.uploads.one_link_up_to == 100_000_000
+    # The next question about a request must not come before anything can have changed.
+    assert config.polling.queued > config.polling.processing > timedelta()
     # A repeated answer must not hold a link that has died meanwhile.
     assert config.repeats.kept_for <= config.uploads.link_works_for == timedelta(hours=24)
 
@@ -62,6 +65,14 @@ def test_everything_comes_from_the_environment_and_secrets_dont_show(
     assert settings.storage.bucket == "b"
     assert settings.environment.port == 8000
     assert "hidden" not in repr(settings)
+    assert settings.environment.bundle is None
+    monkeypatch.setenv("QURANP_BUNDLE", "/bundle")
+    assert Settings.load().environment.bundle == Path("/bundle")
+    # Forgetting it must not look like a backend that is fine and refuses every request.
+    monkeypatch.delenv("QURANP_BUNDLE")
+    with pytest.raises(ValidationError, match="bundle"):
+        Settings.load()
+    monkeypatch.setenv("QURANP_BUNDLE", "none")
     monkeypatch.delenv("S3_BUCKET")
     with pytest.raises(ValidationError, match="bucket") as missing:
         Settings.load()
