@@ -118,14 +118,14 @@ backend/
 │   │   ├─ api/                  HTTP only: routes, authentication, request and response models, errors, safe repeats
 │   │   ├─ wiring.py             builds the adapters and the services from the settings; knows every module
 │   │   ├─ guests/               module: guest identities, tokens, operator keys; later limits
-│   │   ├─ requests/             (later) module: request states, following their jobs, failed list, reruns, time records, catching up
+│   │   ├─ requests/             module: request states, following their jobs, failed list, reruns, time records, catching up
 │   │   ├─ files/                module: registration, upload links, confirmation, audio identities
 │   │   │   ├─ service.py        its operations, one function each; the only file other code imports
 │   │   │   ├─ rules.py          its rules as plain functions: states, what may change; no database, no I/O
 │   │   │   ├─ store.py          reading and writing its tables inside the transaction it is given; never commits
 │   │   │   └─ tables.py         its tables (SQLAlchemy), in its own Postgres schema
 │   │   ├─ diagnostics/          module: the echo, which goes the whole way of a job; the smoke test after a deployment
-│   │   ├─ translations/         (later) module: sources, translating, stored translations
+│   │   ├─ translations/         module: sources, translating, stored translations
 │   │   └─ platform/             plumbing shared by the modules, knowing none: the unit of work, the storage adapter, the clock, IDs, errors, the caller, kept answers, settings, health, telemetry
 │   ├─ migrations/               Alembic, one history; each module's tables in its own Postgres schema
 │   └─ tests/

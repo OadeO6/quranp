@@ -1,0 +1,8 @@
+# Added by `just dev` when QURAN_ENGINE_BUNDLE names the folder of the engine's bundle, which isn't
+# in the repository (docs/engine.md). Without it everything starts, but no request can be made,
+# because each needs a translation.
+services:
+  backend:
+    environment:
+      QURANP_BUNDLE: /bundle
+    volumes: ["${QURAN_ENGINE_BUNDLE:?}:/bundle:ro"]

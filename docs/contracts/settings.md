@@ -24,6 +24,7 @@
 | time limit of one Modal call | job | 5 min plus about a third of the recording's length | as the engine does today | [queues](../queues.md#time-limits) |
 | tries | processing job | 2; a lost machine doesn't count the first time | proposed | [queues](../queues.md#tries) |
 | tries, and the waits between them | `extract` job | 3; 10 s, then 1 min | proposed | [queues](../queues.md#tries) |
+| time limit | processing job | 4 h | engineering: only against a job that makes marks for ever; an hour of audio takes about half an hour on a CPU | [queues](../queues.md#time-limits) |
 | time limit | `extract` job | 3 min: 2 min plus 1 s per minute of the longest recording accepted | proposed; 0.4 s per minute measured (F31), the rest is fetching. One value for all, because Jobline's limits belong to a kind | [queues](../queues.md#time-limits) |
 | jobs at a time | background worker | 4 | proposed | [queues](../queues.md#kinds-of-job) |
 | longest recording accepted | system | 60 min | proposed; 58 min is the longest measured (F11) | [requests](../requests.md#extraction-and-identity) |
@@ -38,10 +39,11 @@
 | an answer is kept for its `Idempotency-Key` for | call | 24 hours, as long as an upload link | engineering (0075) | [api](api.md#asking-twice) |
 | the backend isn't ready while a job has waited for Jobline for | system | 1 min | engineering | [operations](../operations.md#monitoring) |
 | a link to read a file works for | file | 1 hour | proposed | [operations](../operations.md#access-and-secrets) |
-| when to ask again (`poll_after`) | request | 2 s while processing, 10 s while queued | proposed | [api](api.md#state-and-progress) |
+| when to ask again (`poll_after`) | request | 2 s while processing, 10 s while queued, otherwise 1 s | proposed | [api](api.md#state-and-progress) |
 | limits per guest | guest | 60 calls a minute, 20 requests waiting, 2 GB uploaded a day | proposed, against abuse and mistakes; not built yet. Waiting: never over 100 ([0105](../decisions.md#the-job-system)) | [requests](../requests.md#who-is-calling) |
 | new guest identities | network address | 10 an hour | proposed | [requests](../requests.md#who-is-calling) |
 | GPU spending a day, all Modal accounts together | system | $2 (about 200 short jobs at low traffic); resets at midnight UTC | owner's rule (0070); the amount is proposed, change it at will | [queues](../queues.md#the-daily-gpu-spending-limit) |
+| nothing heard of a request's job: ask Jobline after | request | every 10 min | engineering; the events repeat by themselves, this is the net behind them | [requests](../requests.md#catching-up) |
 | (later) webhooks repeated for | outside client | 1 day | proposed | [api](api.md#being-told-instead-of-asking-later) |
 | alert: oldest waiting job | queue | CPU 15 min, GPU 2 min | proposed | [operations](../operations.md#monitoring) |
 | switch a kind to the broker at | kind | about 100 jobs a second sustained | engineering; M7 will refine it | [job-system](../job-system.md#a-broker-only-where-a-kind-needs-it) |
