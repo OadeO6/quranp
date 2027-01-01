@@ -23,6 +23,7 @@ text   = Translator(bundle).translate(done.recitation.captions, "yusuf_ali")   #
 * Everything it needs is passed in; everything it makes is returned. An engine gets **one work folder when it is loaded**, for itself alone, and empties it after every recording, also after one that failed or was stopped.
 * **An engine takes one recording at a time**, because the core keeps what it knows of a recording in its modules. Two at a time are two processes.
 * **Failures come back as clear kinds:** unusable audio, too long for the memory this engine may ever use, out of memory just now, cancelled, internal error. What the caller's own functions raise comes back unchanged.
+* **A model without room is an error, never a weaker result.** The core would go on without its third model, which needs 3 GB for a while, and what it finds then would be kept for good. `process` stops it with "out of memory just now", and so it does for a lack of memory in any other model; the recording is tried again. An engine on a CPU doesn't even start where there are less than 10 GB, because there the third model would never have room ([0123](decisions.md#the-engine)).
 * **What a stopped recording leaves behind is dropped.** The core allows its third model a certain time for each recording and forgets it only when the recording is finished: without this, one that was stopped and started again could get other captions.
 * What `process` returns is in [contracts/result](contracts/result.md), but for `made_by`: the build, the mode and the processor are known to the worker, which adds them.
 * **An error holds nothing of the recording.** Python's errors keep every function they came through, with all it had in hand; `process` empties these before it raises, or what an error holds could leave the next recording too little room for the third model.
@@ -116,8 +117,8 @@ Today's 133 environment variables become a handful ([the full sorted list](#the-
 |---|---|
 | `device` | `cpu` or `gpu`. It sets the number format of every model together, so untested mixtures can't happen |
 | `threads` | default: one per physical core, for every engine process, so a job running alone has the whole machine |
-| `third_model` | on; off to save memory isn't offered yet, because it changes captions and nothing in the result would say so |
-| `memory_limit` | default: what the machine has |
+| `third_model` | always on. Off to save memory isn't offered, because it changes captions ([0123](decisions.md#the-engine)) |
+| `memory_limit` | default: what the machine has. On a CPU at least 10 GB |
 | `precompile` | on (default) or off, for a single run. Only a CPU uses it, and it needs a C++ compiler |
 
 **Why the tuned numbers become fixed:** they were found together, by testing on hundreds of recordings. Changing one from outside gives an engine nobody has checked, and the build wouldn't show it. To try another value, change the code: that makes a new build, compared with the old one like any other.

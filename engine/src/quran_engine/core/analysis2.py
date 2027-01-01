@@ -475,7 +475,7 @@ def enhance_fill(an0,k,lp,wav,feats,pv,cache):
     if cache.get('failed'): return an0
     try: return _enhance_fill(an0,k,lp,wav,feats,pv,cache)
     except Exception as e:
-        cache['failed']=True; sys.stderr.write(f'enhancement fallback failed ({type(e).__name__}: {str(e)[:120]}): first analysis kept\n'); return an0
+        marks.failed(e); cache['failed']=True; sys.stderr.write(f'enhancement fallback failed ({type(e).__name__}: {str(e)[:120]}): first analysis kept\n'); return an0
 def _enhance_fill(an0,k,lp,wav,feats,pv,cache):
     """FALLBACK for a recording the first decode explains little of (a reverberant hall, loud background: a real recording with RT60 2 s returned NO caption).  When at least ENH_MIN_UNEXPLAINED_S seconds of sound and at
     least ENH_UNEXPLAINED_FRAC of all the sound are further than 0.3 s from every decoded word, the audio is dereverberated and denoised (enhance.py), decoded again (decode_pass, the same prior), and the runs of words
@@ -570,6 +570,7 @@ def _ear3(k,wav,lp=None):
         if st['dead'] or _EAR3_USED.get(k,0.0)+(t1-t0)>EAR3_BUDGET_S*max(1.0,_EAR3_DUR.get(k,0.0)/600.0): return None          # (the budget grows with the recording: no cap per recording)
         if 'm' not in E3._S and not MG.third_ear_room():          # optional: never loaded when the memory for it is not there (the JSON says so)
             if k not in _EAR3_SKIPPED: print('third ear skipped: not enough free memory to load it',file=sys.stderr); _EAR3_SKIPPED.add(k)
+            marks.failed(MemoryError('there is no room for the third model just now'))
             return None
         _EAR3_USED[k]=_EAR3_USED.get(k,0.0)+(t1-t0)+2.0
         try: return E3.logprobs(k,wav,t0,t1)

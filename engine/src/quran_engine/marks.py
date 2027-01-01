@@ -33,6 +33,9 @@ class Listener(Protocol):
     def alive(self) -> None:
         """Take note that a small step is done, one of very many."""
 
+    def failed(self, error: Exception) -> None:
+        """Take note of an error that the core goes on after, with what it has without it."""
+
 
 _listener: ContextVar[Listener | None] = ContextVar("listener", default=None)
 
@@ -71,6 +74,23 @@ def alive() -> None:
         listener.alive()
 
 
+def failed(error: Exception) -> None:
+    """Say that something failed which the core goes on without. Its result will be weaker and look
+    like any other, so a listener may prefer to stop the work."""
+    if listener := _listener.get():
+        listener.failed(error)
+
+
+@contextlib.contextmanager
+def failures_told() -> Iterator[None]:
+    """Say so when what runs in here fails, whoever catches it. For everything that uses a model."""
+    try:
+        yield
+    except Exception as error:
+        failed(error)
+        raise
+
+
 class Over(BaseException):
     """Ends a helper of the core, which like the core itself would catch any `Exception`."""
 
@@ -83,6 +103,7 @@ class _Until:
 
     def begins(self, part: str) -> None: ...
     def within(self, begin: float, end: float) -> None: ...
+    def failed(self, error: Exception) -> None: ...  # the core does itself what a helper didn't
 
     def reached(self, done: int, total: int) -> None:  # noqa: ARG002  # as `Listener` has it
         self.alive()

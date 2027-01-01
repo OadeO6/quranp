@@ -13,6 +13,7 @@ class Listener:
     def begins(self,part): pass
     def within(self,begin,end): pass
     def reached(self,done,total): pass
+    def failed(self,error): pass
     def alive(self):
         self.heard+=1
         if self.heard==self.stop_at: raise Stop

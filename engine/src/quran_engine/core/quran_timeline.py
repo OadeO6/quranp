@@ -29,6 +29,7 @@ def get_ctc_model():
             import torch; torch.backends.quantized.engine=os.environ.get('QURAN_QENGINE','onednn')
             _CTC[0]=torch.quantization.quantize_dynamic(_CTC[0],{torch.nn.Linear},dtype=torch.qint8)
     return _CTC[0]
+@marks.failures_told()
 def ctc_logprobs(wav,threads=None):
     import torch,soundfile as sf; from quran_engine.core import threads as TH
     torch.set_num_threads(threads or TH.default_threads())

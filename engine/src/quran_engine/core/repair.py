@@ -303,6 +303,7 @@ _WSFX=('_e2fp32' if _os0.environ.get('QURAN_EAR2_DEVICE','cpu').startswith('cuda
 _CROOT=_os0.environ.get('QURAN_WHISPER_CACHE',WORK)     # cache folders whisper_regions/ and whisper_u1/ live here (default: work/)
 WSTAT=dict(calls=0,sec=0.0,audio=0.0,calls_u=0,calls_w=0)                                  # cache MISSES only: how many Whisper calls / seconds / audio seconds were really run
 _WCACHE={}
+@marks.failures_told()
 def whisper_text(k,wav,a,b,full=False):
     """Whisper's text of [a,b].  full=True: never cut off at the decoder's token limit (analyze_video.whisper_read) - for a caller that takes a word's absence from the text as a reason to DELETE it (pass_Q).  The callers
     that nominate or add words keep the plain reading they were calibrated on (docs/ISSUES.md Round 24: re-reading their long speech windows in pieces captioned look-alike verses in place of a quoted one)"""
@@ -529,6 +530,7 @@ def _dump_unit_cache(fn,d):
     _os.makedirs(_os.path.dirname(fn),exist_ok=True); tmp=f'{fn}.{_os.getpid()}.tmp'
     with open(tmp,'w') as fh: _j.dump(d,fh,ensure_ascii=False)
     _os.replace(tmp,fn)
+@marks.failures_told()
 def unit_text(k,wav,a,b):
     """The text of ONE sound unit (+-0.3 s), cached in work/whisper_u1/<id>.json under the unit bounds: Whisper (beam 1), or - for a unit shorter than FC_UNIT_S seconds in which the acoustic decode found a word, when the second model files are present and its transcript has at least FC_MIN_RATE letters per second of the unit - the second model's own transcript (key prefix 'fc:'; same cache file: both depend on the machine).  A sparser transcript means the second model dropped words: Whisper reads the unit."""
     import json as _j,os as _os
@@ -546,6 +548,7 @@ def unit_text(k,wav,a,b):
                 ahead=_PREFETCH.get(k,{}).pop(fk,None)          # on a GPU the unit may already have been read on the idle CPU cores (pipeline2._alongside): the same text
                 try: d[fk]=ahead.result() if ahead is not None else (_E2.read_text(seg) if len(seg)>=int(0.4*sr) else '')
                 except Exception as e:          # like the second ear's posteriors: a failure of the second model (memory, onnx runtime) never costs the recording its result - Whisper reads this unit (logged once)
+                    marks.failed(e)          # (one that was read ahead failed in another thread)
                     if not WSTAT.get('fc_fail'): import sys as _sys; _sys.stderr.write(f'second model failed to read a unit ({type(e).__name__}: {str(e)[:120]}): Whisper reads it\n')
                     WSTAT['fc_fail']=WSTAT.get('fc_fail',0)+1; d[fk]=None
                 if d[fk] is not None:
@@ -2465,7 +2468,7 @@ def _safe_pass(name,fn,words,diag):
     """the completion passes of round 23 (structure fill, skipped words) only ADD words; if one of them fails on some unforeseen input the recording keeps the words it had instead of being lost (the failure goes into diag)"""
     try: return fn()
     except Exception as e:
-        diag.append(dict(p=name+'-error',unit=(0,0),added=[],removed=[],whisper='',error=type(e).__name__+': '+str(e)[:160]))
+        marks.failed(e); diag.append(dict(p=name+'-error',unit=(0,0),added=[],removed=[],whisper='',error=type(e).__name__+': '+str(e)[:160]))
         return words
 def _last_passes(an,lp,words,diag,k,wav,P,T):
     """the passes that complete what the sound holds, after every pass that removes words: the time a pass-U word took from its neighbour returns (give_back), a run no sound supports where it stands is laid where the sound

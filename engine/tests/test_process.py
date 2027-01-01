@@ -5,6 +5,7 @@ The real one runs over recordings in the caption gate, and over noise in test_wh
 
 # ruff: noqa: SLF001  # what a caller can't see is asked directly
 
+import errno
 import gc
 import os
 import subprocess
@@ -34,6 +35,7 @@ from quran_engine.process import (
     Part,
     RecordingTooLongError,
     Settings,
+    TooLittleMemoryError,
     UnusableAudioError,
 )
 
@@ -315,6 +317,8 @@ class Counting:
     def within(self, begin: float, end: float) -> None: ...
     def reached(self, done: int, total: int) -> None: ...
 
+    def failed(self, error: Exception) -> None: ...
+
     def alive(self) -> None:
         self.heard += 1
         if self.heard == self.stop_at:
@@ -456,8 +460,12 @@ def test_audio_that_states_a_wrong_length_is_refused(
         RuntimeError("[enforce fail] DefaultCPUAllocator: can't allocate memory: you tried ..."),
         RuntimeError("CUDA failed with error out of memory"),
         RuntimeError("std::bad_alloc"),
+        RuntimeError("BFCArena::AllocateRawInternal Failed to allocate memory for requested ..."),
+        RuntimeError("unable to mmap 2400000086 bytes from file <..>: Cannot allocate memory (12)"),
+        OSError(errno.ENOMEM, os.strerror(errno.ENOMEM)),
+        RuntimeError("cuBLAS failed with status CUBLAS_STATUS_ALLOC_FAILED"),
     ],
-    ids=["python", "torch", "gpu", "library"],
+    ids=["python", "torch", "gpu", "library", "onnx", "a model's file", "linux", "gpu's library"],
 )
 def test_a_lack_of_memory_has_its_own_name(
     engine: Engine, core: PretendCore, audio: Path, error: Exception
@@ -466,6 +474,43 @@ def test_a_lack_of_memory_has_its_own_name(
     with pytest.raises(OutOfMemoryError):
         engine.process(audio)
     assert core.forgot == 1
+
+
+def without(error: Exception) -> None:
+    """Goes on without what failed, as the core does when one of its models fails."""
+    try:
+        with marks.failures_told():
+            raise error
+    except Exception:  # noqa: BLE001, S110  # as the core does
+        pass
+
+
+def test_a_model_without_room_ends_in_an_error_and_never_in_a_weaker_result(
+    engine: Engine, core: PretendCore, audio: Path
+) -> None:
+    """That one would be kept for good, and look like any other."""
+    lack = MemoryError("there is no room for the third model")
+    core.work = lambda: without(lack)
+    with pytest.raises(OutOfMemoryError, match="third model") as error:
+        engine.process(audio)
+    assert error.value.__cause__ is lack
+    assert (core.finished, core.forgot) == (0, 1)
+    core.work = lambda: None
+    assert engine.process(audio).recitation.duration == 2.0
+
+
+def test_the_core_goes_on_after_any_other_failure_of_a_model(
+    engine: Engine, core: PretendCore, audio: Path
+) -> None:
+    core.work = lambda: without(RuntimeError("the stretch is too short"))
+    assert engine.process(audio).recitation.duration == 2.0
+
+
+def test_a_failure_is_raised_as_it_was_when_nobody_listens() -> None:
+    lack = MemoryError()
+    with pytest.raises(MemoryError) as error, marks.failures_told():
+        raise lack
+    assert error.value is lack
 
 
 @pytest.mark.parametrize(
@@ -512,6 +557,18 @@ def test_switches_that_no_setting_names_have_no_effect(
     }  # fmt: skip
     assert (os.environ["PATH"], os.environ["HF_HUB_OFFLINE"]) == ("/bin", "1")
     assert os.environ["MKL_ENABLE_INSTRUCTIONS"] == "AVX512"
+
+
+def test_an_engine_that_never_has_room_for_all_models_does_not_start(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """It would fail every recording that needs the third one, after minutes of work."""
+    monkeypatch.setattr(os, "environ", dict(os.environ))
+    monkeypatch.setattr(process._LoadedCore, "_is_there", False)
+    with pytest.raises(TooLittleMemoryError, match=r"8\.0 GB"):
+        Engine.load(tmp_path / "bundle", tmp_path / "work", Settings(memory_limit=8))
+    monkeypatch.setenv("QURAN_MEM_LIMIT_GB", "10")
+    process._check_room_for_all_models()
 
 
 def test_a_process_about_to_run_out_of_memory_says_so_and_ends() -> None:

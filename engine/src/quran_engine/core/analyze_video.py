@@ -81,6 +81,7 @@ def second_read(x,sr=16000):
     while len(y)-cuts[-1]>SECOND_PIECE_S*sr: cuts.append(_quiet_cut(y,sr,cuts[-1]+(SECOND_PIECE_S-4)*sr,4*sr))
     cuts.append(len(y))
     return ' '.join(E2.read_text(y[a:b]) for a,b in zip(cuts,cuts[1:]) if b-a>=int(0.2*sr)).strip()
+@marks.failures_told()
 def whisper_read(x,sr=16000,beam_size=1,_depth=0,plain=None):
     """the text of the audio x (any length), complete: see WHISPER_FULL.  plain: a list that receives the one plain reading of x (what a caller without this function gets), at no extra cost"""
     segs=list(whisper_model().transcribe(x,language='ar',beam_size=beam_size,condition_on_previous_text=False)[0])
@@ -94,6 +95,7 @@ def whisper_read(x,sr=16000,beam_size=1,_depth=0,plain=None):
         a=int(sk*sr//100); b=int(seeks[i+1]*sr//100) if i+1<len(seeks) else len(y)          # (a segment's seek counts 10 ms feature frames)
         out.append(_in_pieces(y[a:b],sr,beam_size,_depth) if b-a>=2*WHISPER_MIN_S*sr else ' '.join(s.text for s in segs if s.seek==sk))
     return ' '.join(out)
+@marks.failures_told()
 def whisper_verses(k,regions,wav=None):
     import soundfile as sf; from quran_engine.core import qpass as QP
     from quran_engine.core import repair as _RP

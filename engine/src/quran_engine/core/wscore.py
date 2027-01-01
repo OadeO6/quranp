@@ -4,6 +4,7 @@ A decoder (transcribe) is unreliable on 0.3-2 s fragments (it garbles, or hears 
 (random Quran word strings of the same length) as the yardstick - the same relative-evidence principle as the CTC z-scores, from an INDEPENDENT model.
  score(audio, texts) -> [(sum_logp, n_tokens), ...]       rel(audio, text, nulls) -> (z, delta_to_null_mean, logp)"""
 import os,sys,numpy as np
+from quran_engine import marks
 _TK=[None]
 def _model():
     from quran_engine.core import analyze_video as AV
@@ -13,6 +14,7 @@ def _tokenizer(m):
         from faster_whisper.tokenizer import Tokenizer
         _TK[0]=Tokenizer(m.hf_tokenizer,m.model.is_multilingual,task='transcribe',language='ar')
     return _TK[0]
+@marks.failures_told()
 def score(audio,texts,m=None,ctx=''):
     """audio: float32 mono 16 kHz (the stretch; <= 30 s).  texts: list of strings (diacritized Arabic, Imlaei script).  ctx: text that is ALREADY in the audio (the words before the candidate): it is
     fed to the decoder first and only the tokens AFTER it are scored (the probability of the candidate given what was recited).  Returns [(sum_logp, n_tokens)] of the candidate tokens"""

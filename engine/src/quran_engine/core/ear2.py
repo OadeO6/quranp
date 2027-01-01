@@ -105,6 +105,7 @@ def engine_spelling(text):
         w=w.replace('\u0621\u064e\u0627','\u0622')
         out.append(w)
     return ' '.join(out)
+@marks.failures_told()
 def read_text(seg):
     """the second model's own transcript (greedy CTC, Uthmani spelling with the wasla alef written as alef) of ONE short audio stretch (<= 30 s, 16 kHz float32): it reads the short units that Whisper would otherwise be asked about (repair.unit_text)"""
     sess=_session(); f=_feats(np.asarray(seg,np.float32))[None].astype(np.float32)
@@ -113,6 +114,7 @@ def read_text(seg):
         if i!=prev and i!=blank: out.append(V[i])
         prev=i
     return ' '.join(''.join(out).replace('\u0671','\u0627').split())
+@marks.failures_told()
 def logprobs(k,wav,n20):
     """engine-vocabulary log-probabilities on the 20 ms grid, n20 frames; cached by audio key"""
     f=f'{CACHE}/{k}{variant()}.npy'

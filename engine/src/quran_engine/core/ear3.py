@@ -123,6 +123,7 @@ def release():
         import torch
         if torch.cuda.is_available(): torch.cuda.empty_cache()
     except Exception: pass
+@marks.failures_told()
 def logprobs(k,wav,t0,t1):
     """(lp, a0): the engine-vocabulary posteriors of the stretch [t0-MARGIN, t1+MARGIN] (cut to the audio) and the time a0 (s) of its first 20 ms frame; cached under work/ear3 by audio key, stretch and model.  A first run
     and a replay give identical numbers (the array is rounded to float16 before it is returned, as ear2 does); an unwritable or corrupt cache costs the recomputation, never the result"""

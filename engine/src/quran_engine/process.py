@@ -41,7 +41,8 @@ class Settings:
     threads: int | None = None
     """For the models; by itself one for each physical core."""
     memory_limit: float | None = None
-    """GB that this process may use; by itself all that the machine or container has."""
+    """GB that this process may use; by itself all that the machine or container has. On a CPU it
+    takes 10 for all models to have room."""
     precompile: bool = True
     """On a CPU: spend a minute or two at the first start for a main model that is faster
     afterwards. It needs a C++ compiler; without one the model works as it is."""
@@ -95,7 +96,10 @@ class RecordingTooLongError(ProcessingError):
 
 
 class OutOfMemoryError(ProcessingError):
-    """There isn't enough memory at the moment. Another try, or another machine, may do it."""
+    """There isn't enough memory at the moment. Another try, or another machine, may do it.
+
+    Also when the core could have gone on without the model that had no room: what it finds then is
+    weaker, and would be kept for good."""
 
 
 class CancelledError(ProcessingError):
@@ -108,6 +112,11 @@ class InternalError(ProcessingError):
 
 class NoGpuError(Exception):
     """The engine was told to run on a GPU and can't use one."""
+
+
+class TooLittleMemoryError(Exception):
+    """This machine or container, or what the engine is allowed of it, never has room for all its
+    models."""
 
 
 MEMORY_EXIT = 86
@@ -326,6 +335,13 @@ class _Progress:
     def alive(self) -> None:
         self._look_up()
 
+    def failed(self, error: Exception) -> None:
+        # The core would go on without the model or the pass that had no room.
+        if _is_lack_of_memory(error):
+            reason = OutOfMemoryError(_said(error))
+            reason.__cause__ = error
+            raise _Stopped(reason) from reason
+
     def _look_up(self, *, seconds: float | None = None, at_once: bool = False) -> None:
         try:
             if self._cancel():
@@ -358,6 +374,8 @@ class _LoadedCore:
         self.scratch.mkdir(parents=True)
         self._on_gpu = settings.device is Device.GPU
         _set_environment(settings, prepared=work / "prepared")
+        if not self._on_gpu:  # there they are all loaded now, and it shows at once
+            _check_room_for_all_models()
         # The core puts copies of a recording into the folder for temporary files.
         tempfile.tempdir = str(self.scratch)
         places.use(data=bundle, work=self.scratch)
@@ -430,6 +448,16 @@ class _LoadedCore:
             shutil.rmtree(left) if left.is_dir() else left.unlink()
 
 
+def _check_room_for_all_models() -> None:
+    """Refuse to start where every recording that needs the third model would fail."""
+    from quran_engine.core import memguard  # noqa: PLC0415  # the core only comes with an engine
+
+    limit = memguard.limit_gb()
+    if limit is not None and limit < memguard.EAR3_MIN_LIMIT_GB:
+        message = f"there are {limit:.1f} GB, and it takes {memguard.EAR3_MIN_LIMIT_GB:.0f}"
+        raise TooLittleMemoryError(message)
+
+
 def _lack_of_memory(error: Exception, wav: Path) -> ProcessingError | None:
     """Say which lack of memory an error is about, if it is about one."""
     from quran_engine.core import memguard  # noqa: PLC0415  # the core only comes with an engine
@@ -441,19 +469,28 @@ def _lack_of_memory(error: Exception, wav: Path) -> ProcessingError | None:
         if limit is not None and needed > limit:
             return RecordingTooLongError(str(error))
         return OutOfMemoryError(str(error))
+    return OutOfMemoryError(_said(error)) if _is_lack_of_memory(error) else None
+
+
+def _is_lack_of_memory(error: Exception) -> bool:
     # The libraries of the models have no common error for it, only words.
     said = f"{type(error).__name__}: {error}".lower()
-    if isinstance(error, MemoryError) or any(words in said for words in _NO_MEMORY):
-        return OutOfMemoryError(str(error) or "out of memory")
-    return None
+    return isinstance(error, MemoryError) or any(words in said for words in _NO_MEMORY)
+
+
+def _said(error: Exception) -> str:
+    return str(error) or "out of memory"
 
 
 _NO_MEMORY = (
     "outofmemory",
     "out of memory",
     "can't allocate memory",
+    "cannot allocate memory",
+    "failed to allocate memory",
     "bad_alloc",
     "bad allocation",
+    "alloc_failed",
 )
 
 
