@@ -1,0 +1,21 @@
+# Only for the final check of milestone 2: the images of our programs, to be loaded on the server.
+name: images-for-the-check
+on: { push: { branches: ['ci/a-images'] } }
+permissions: { contents: read }
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy: { matrix: { target: [jobline, backend, extract-worker, cpu-agent] } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: build
+        env: { TARGET: "${{ matrix.target }}" }
+        run: |
+          if [ "$TARGET" = jobline ]; then where=(jobline/server)
+          else where=(-f deploy/images/python.Dockerfile --target "$TARGET" .); fi
+          docker build --build-arg BUILD=a0550d6 -t "quranp-final/$TARGET" "${where[@]}"
+          docker save "quranp-final/$TARGET" | gzip -1 > "$TARGET.tar.gz"
+          ls -l "$TARGET.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with: { name: "${{ matrix.target }}", path: "${{ matrix.target }}.tar.gz", retention-days: 1, compression-level: 0 }
