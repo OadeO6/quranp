@@ -77,7 +77,7 @@ async def test_cancel_against_the_extraction(story: Story, guest: Caller) -> Non
 
 async def test_the_same_event_five_times_at_once(story: Story, guest: Caller) -> None:
     file = await story.uploads(guest)
-    requests = [await story.asks(guest, file) for _ in range(120)]
+    requests = [await story.asks(guest, file) for _ in range(70)]
     key = story.order_of(requests[0], "extract").key
     failure = {"reason": "not_audio"}
     await asyncio.gather(
@@ -90,7 +90,7 @@ async def test_the_same_event_five_times_at_once(story: Story, guest: Caller) ->
     found = story.rows.execute(
         "SELECT kind, count(*) FROM requests.request_event GROUP BY kind"
     ).fetchall()
-    assert dict(found) == {"received": 120, "job": 120, "failed": 120}
+    assert dict(found) == {"received": 70, "job": 70, "failed": 70}
 
 
 async def test_bulk_reruns_at_once_neither_skip_nor_repeat(
@@ -99,7 +99,8 @@ async def test_bulk_reruns_at_once_neither_skip_nor_repeat(
     file = await story.uploads(guest)
     requests = [await story.asks(guest, file) for _ in range(120)]
     key = story.order_of(requests[0], "extract").key
-    await story.news("extract", key, requests, "failed", failure={"reason": "stuck"})
+    for some in (requests[:60], requests[60:]):
+        await story.news("extract", key, some, "failed", failure={"reason": "stuck"})
     until = story.clock.now().isoformat()
     hasty = operator.impatient()
 

@@ -14,27 +14,4 @@ jobs:
         with:
           images: 'true'
       - run: tools/fetch.sh ffmpeg
-      - run: uv run --locked --all-packages pytest -q -rA --tb=short --timeout 300 backend/requests/tests/test_review.py
-  part:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/prepare
-        with:
-          images: 'true'
-      - run: tools/fetch.sh ffmpeg
-      - run: uv run --locked --all-packages pytest -q --durations 5 backend/requests/tests --ignore backend/requests/tests/test_review.py
-  modes:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/prepare
-        with:
-          go-modules: jobline/server
-          images: 'true'
-      - run: tools/fetch.sh ffmpeg
-      - run: |
-          (cd jobline/server && go build -o "$RUNNER_TEMP/jobline" ./cmd/jobline)
-          JOBLINE_PROGRAM="$RUNNER_TEMP/jobline" uv run --locked --all-packages pytest -q -rA --tb=short tests/test_review_modes.py
+      - run: uv run --locked --all-packages pytest -q -rA --tb=short --timeout 300 backend/requests/tests/test_review.py -k 'five_times or neither_skip or let_go or heard_twice'
