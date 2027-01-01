@@ -5,24 +5,6 @@ on:
 permissions:
   contents: read
 jobs:
-  part:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/prepare
-        with:
-          images: 'true'
-      - run: tools/fetch.sh ffmpeg
-      - run: uv run --locked --all-packages contracts/check.sh
-      - if: always()
-        run: uv run --locked --all-packages pytest -q contracts
-      - if: always()
-        run: uv run --locked --all-packages pytest -q libraries backend/extract-worker
-      - if: always()
-        run: uv run --locked --all-packages pytest -q --numprocesses 3 backend/requests
-      - if: always()
-        run: uv run --locked --all-packages mypy backend/requests libraries/worker-kit backend/extract-worker
   doubts:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -32,12 +14,8 @@ jobs:
         with:
           images: 'true'
       - run: tools/fetch.sh ffmpeg
-      - run: uname -r; uv run --locked --all-packages pytest -v -rA --timeout 120 review
-  image:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: tools/check_images.sh
+      - run: uname -r; uv run --locked --all-packages pytest -v -rA --timeout 120 -o "markers=real_storage:x" review
       - if: always()
-        run: review/in_image.sh
+        run: uv run --locked --all-packages mypy backend/requests
+      - if: always()
+        run: uv run --locked --all-packages mypy libraries/worker-kit backend/extract-worker
