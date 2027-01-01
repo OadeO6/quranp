@@ -107,15 +107,6 @@ func (q *Queries) DueEvents(ctx context.Context, arg DueEventsParams) ([]Outbox,
 	return items, nil
 }
 
-const eventArrived = `-- name: EventArrived :exec
-DELETE FROM outbox WHERE id = $1
-`
-
-func (q *Queries) EventArrived(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, eventArrived, id)
-	return err
-}
-
 const eventFailed = `-- name: EventFailed :exec
 UPDATE outbox SET next_try_at = $3, tries = tries + CASE WHEN id = $1 THEN 1 ELSE 0 END
 WHERE job_id = $2
@@ -129,6 +120,15 @@ type EventFailedParams struct {
 
 func (q *Queries) EventFailed(ctx context.Context, arg EventFailedParams) error {
 	_, err := q.db.Exec(ctx, eventFailed, arg.ID, arg.JobID, arg.NextTryAt)
+	return err
+}
+
+const eventsArrived = `-- name: EventsArrived :exec
+DELETE FROM outbox WHERE id = ANY ($1::bigint[])
+`
+
+func (q *Queries) EventsArrived(ctx context.Context, ids []int64) error {
+	_, err := q.db.Exec(ctx, eventsArrived, ids)
 	return err
 }
 

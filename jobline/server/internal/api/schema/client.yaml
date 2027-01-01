@@ -68,6 +68,23 @@ paths:
               schema: { $ref: '#/components/schemas/Job' }
         default: { $ref: './common.yaml#/components/responses/Problem' }
 
+  /v1/release:
+    post:
+      operationId: releaseByKey
+      summary: A holder no longer needs the job it asked for
+      description: >-
+        The same as releasing a job by its ID, for a client that doesn't know the ID yet. It names the
+        kind, key and holder of the enqueue. If this holder never asked for such a job, nothing
+        happens; so a client that sends both must see its enqueue answered before it sends this.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReleaseByKey' }
+      responses:
+        '204': { description: The holder doesn't hold such a job any more. }
+        default: { $ref: './common.yaml#/components/responses/Problem' }
+
   /v1/jobs/{job}:
     parameters:
       - $ref: '#/components/parameters/JobId'
@@ -112,7 +129,8 @@ paths:
       operationId: rerunJob
       summary: Put a failed job back in its queue
       description: >-
-        Its tries start again, and an expiry it had no longer counts. A job that isn't failed, or
+        Its tries start again, and an expiry it had no longer counts. Whoever still needs it is taken
+        to want it in the pool it is put in now, whatever they asked for at first. A job that isn't failed, or
         failed after `failed_until`, is returned as it is. If another job with the same kind and key
         is active, or nobody holds this one any more, it stays failed.
       requestBody:
@@ -234,7 +252,11 @@ components:
           description: 'Handed to the worker as it is; at most 64 KiB, nested at most 100 levels deep, and without numbers of more than 100 digits.'
         pool:
           type: string
-          description: Needed only when the kind may run in more than one pool.
+          description: >-
+            Where this holder wants the job to run; needed only when the kind may run in more than one
+            pool. A job that waits elsewhere for others moves here if the configuration allows it, or
+            if no worker there can take it, but only once this pool has a usable worker. If the pool can't work, this holder alone is told
+            that its job failed with `pool_unavailable`, and the job goes on for the others.
         fairness_key:
           type: string
           minLength: 1
@@ -321,6 +343,14 @@ components:
       properties:
         holder: { type: string, minLength: 1, maxLength: 200 }
 
+    ReleaseByKey:
+      type: object
+      required: [kind, key, holder]
+      properties:
+        kind: { type: string, minLength: 1, maxLength: 100 }
+        key: { type: string, minLength: 1, maxLength: 500 }
+        holder: { type: string, minLength: 1, maxLength: 200 }
+
     Rerun:
       type: object
       required: [by, failed_until]
@@ -394,7 +424,8 @@ components:
           items: { type: string }
           description: >-
             Whom the event is for: everyone who needs the job, or, once nobody does, the last to let
-            go.
+            go. What it says holds for them alone: `failed` with `pool_unavailable` can come to those
+            who asked for a pool that can't work, while the job goes on for others.
         sequence:
           type: integer
           minimum: 1

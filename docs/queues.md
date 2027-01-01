@@ -50,10 +50,11 @@ When a place asks for work, the placer chooses:
 
 Requests of that mode **fail with a clear error**: `gpu_unavailable` or `cpu_unavailable`.
 
-* "Can't work" means no usable worker of that mode for longer than a grace period (2 min to start): every Modal account paused, out of credit or failing, or no CPU node alive.
+* "Can't work" means no usable worker of that mode for longer than a grace period (2 min to start). A usable worker is alive, runs the right build, and takes a recording of this length (in pools that look at sizes, which `extract` doesn't); one that is busy is usable. So a recording too long for every worker of its mode fails too, instead of waiting for ever. After a restart of Jobline the period begins anew, because until then no worker could be heard.
+* **Not covered yet:** a worker that is alive but takes nothing, because its Modal account is paused or out of credit, or a CPU node is short of memory. Jobline can't see that; the worker protocol has no word for it. Open for the GPU milestone.
 * Jobs already waiting in that mode fail with the same reason; jobs already running carry on.
 * When all workers are merely **busy**, jobs wait as usual.
-* **Nobody's request suffers for somebody else's choice** ([0089](decisions.md#the-job-system)): whoever asked for a mode that can't work fails, and only they. A GPU request for audio that already waits for the CPU doesn't take that job along: it fails alone, and the CPU job stays where it is.
+* **Nobody's request suffers for somebody else's choice** ([0089](decisions.md#the-job-system)): whoever asked for a mode that can't work fails, and only they. A GPU request for audio that already waits for the CPU doesn't take that job along: it fails alone, and the CPU job stays where it is. Jobline remembers for each holder which pool it asked for, and settles a waiting job by one rule. Whoever asked for a pool that can't work fails, and hears about that pool. If others are left, the job waits where one of them asked for it: when the last who wanted it on the GPU cancels, it goes back to the CPU. While somebody still wants it where it waits, it moves to another pool only when that has a worker for it, and leaves one whose workers have gone, without waiting for the grace period, if somebody asked for another that has one. The same choice is made when a job comes back from a worker, because its holders may have changed while it was there.
 * **A request never switches mode by itself.** The caller decides whether to rerun later or send it in the other mode. The one exception is the owner's limited CPU-to-GPU moves below.
 * Failed requests are kept for rerun ([requests](requests.md#failed-requests-and-reruns)).
 
@@ -79,7 +80,7 @@ When too many jobs wait for the CPU servers and the GPU side has nothing to do, 
 2. **The GPU side is completely idle:** no GPU job waiting **or running** (owner, confirmed 2026-12-23).
 3. **The limit is not used up:** at most 20 minutes of audio moved in any 60 minutes, and the day's GPU spending limit not reached.
 
-* A moved job **becomes a GPU job**. Nothing ever runs in CPU mode on Modal. The result records that it was moved.
+* A moved job **becomes a GPU job**. Nothing ever runs in CPU mode on Modal. The result will record that it was moved; the field comes with the moves.
 * **The ones next in line move**, because a job at the front holds up everyone behind it. A recording longer than 20 minutes can never move.
 * **Normal GPU jobs stay unaffected.** A moved job never shares a container with a GPU job (true by itself while each container takes one job). Moved jobs never take the last GPUs of an account: some are always left free. An account can be allowed to take moved jobs or not.
 * **The cost:** with the limit fully used, about 80 s of container time an hour, about 3 cents (*estimate*).

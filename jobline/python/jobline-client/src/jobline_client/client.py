@@ -15,6 +15,7 @@ from jobline_client.api_models import (
     NewJob,
     Problem,
     Release,
+    ReleaseByKey,
     Reran,
     Rerun,
     RerunMany,
@@ -86,10 +87,7 @@ class JoblineClient:
         return _read(_OnlyItsID, await self._enqueue(body, traceparent)).id
 
     async def _enqueue(self, body: str, traceparent: str | None) -> httpx.Response:
-        headers = {"Content-Type": "application/json"}
-        if traceparent:
-            headers["traceparent"] = traceparent
-        return await self._call("POST", "/v1/jobs", content=body, headers=headers)
+        return await self._call("POST", "/v1/jobs", content=body, headers=_headers(traceparent))
 
     async def get(self, job: str) -> Job:
         """Look at a job."""
@@ -99,6 +97,20 @@ class JoblineClient:
         """Say that a holder no longer needs a job."""
         path = f"/v1/jobs/{quote(job, safe='')}/release"
         return await self._post(path, Release(holder=holder), Job)
+
+    async def release_by_key(self, release: ReleaseByKey) -> None:
+        """Say that a holder no longer needs what it asked for, without knowing the job's ID."""
+        await self.release_saved(release.model_dump_json())
+
+    async def release_saved(self, body: str, *, traceparent: str | None = None) -> None:
+        """Let go of a job as it was saved in the outbox."""
+        answer = await self._call(
+            "POST", "/v1/release", content=body, headers=_headers(traceparent)
+        )
+        if answer.status_code != HTTPStatus.NO_CONTENT:
+            # Something else answers in Jobline's place, such as a proxy with a friendly page.
+            message = f"POST /v1/release: {answer.status_code} isn't Jobline's answer"
+            raise JoblineUnavailableError(message)
 
     async def rerun(self, job: str, rerun: Rerun) -> Job:
         """Put a failed job back in its queue."""
@@ -168,6 +180,11 @@ class JoblineClient:
 
 class _OnlyItsID(BaseModel):
     id: str
+
+
+def _headers(traceparent: str | None) -> dict[str, str]:
+    headers = {"Content-Type": "application/json"}
+    return headers | {"traceparent": traceparent} if traceparent else headers
 
 
 def _read[M: BaseModel](into: type[M], answer: httpx.Response) -> M:

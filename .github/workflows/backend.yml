@@ -10,7 +10,7 @@ on:
       - contracts/api/**
       - deploy/images/python.Dockerfile*
       - dev/seaweedfs/**
-      - jobline/python/jobline-client/**
+      - jobline/python/**
       - tools/**
       - justfile
       - pyproject.toml

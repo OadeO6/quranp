@@ -89,7 +89,7 @@ func (m *Metrics) Claim(pool string, took time.Duration) {
 	m.claims.WithLabelValues(pool).Observe(took.Seconds())
 }
 
-// Sweep notes one round of the timers.
+// Sweep notes one look of one of the timers.
 func (m *Metrics) Sweep(err error) {
 	m.sweeps.Inc()
 	if err != nil {

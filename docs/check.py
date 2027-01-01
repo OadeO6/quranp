@@ -71,6 +71,13 @@ for p, t in text.items():
         if w in low:
             problems.append(f'avoided word  {p}: "{w}"')
 
+# the job system's placer sees the first 1,000 jobs of one turn, and a guest is a turn (0105)
+waiting = re.search(r'^\| limits per guest \|.*?\b([\d,]+) requests waiting\b', text['contracts/settings.md'], re.M)
+if not waiting:
+    problems.append('contracts/settings.md no longer says how many requests a guest may have waiting (0105)')
+elif int(waiting[1].replace(',', '')) > 100:
+    problems.append(f'a guest may have {waiting[1]} requests waiting: too many for one turn (0105)')
+
 words = sum(len(t.split()) for t in text.values())
 print('\n'.join(problems) or 'no problems')
 print(f'{len(pages)} pages, {words} words')

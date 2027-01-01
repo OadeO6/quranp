@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Jobline's configuration",
-  "description": "What a project declares: its pools, its kinds of job, and their rules. Checked when the server starts. Addresses and secrets are not here; they come from the environment. The server also checks what a schema can't say: every pool a kind names exists, a move is between two different pools of its kind, lost_after is at least 3 times report_every, and longest_wait is no shorter than first_wait.",
+  "description": "What a project declares: its pools, its kinds of job, and their rules. Checked when the server starts. Addresses and secrets are not here; they come from the environment. The server also checks what a schema can't say: every pool a kind names exists, a move is between two different pools of its kind and no moves lead in a circle, lost_after is at least 3 times report_every, unavailable_after is longer than lost_after, and longest_wait is no shorter than first_wait.",
   "type": "object",
   "required": ["pools", "kinds"],
   "additionalProperties": false,
@@ -34,7 +34,8 @@
         "additionalProperties": false,
         "properties": {
           "dispatch": { "enum": ["direct", "placed"], "description": "direct: the first free slot takes the oldest job. placed: the placer decides, in fair turns." },
-          "build": { "type": "string", "minLength": 1, "description": "Only workers running this build get work from a placed pool." }
+          "build": { "type": "string", "minLength": 1, "description": "Only workers running this build get work from a placed pool." },
+          "unavailable_after": { "$ref": "#/$defs/duration", "description": "With no usable worker for this long, the pool can't work: whoever asked for it is told that their job failed. A usable worker is alive, serves the pool, runs its build and, in a placed pool, takes a job of this size; one that is busy, or holds back for reasons of its own, counts too. Without this setting jobs wait however long it takes." }
         },
         "if": { "properties": { "dispatch": { "const": "direct" } } },
         "then": { "not": { "required": ["build"] } }
@@ -52,7 +53,7 @@
           "pools": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/name" }, "description": "Where its jobs may run." },
           "moves": {
             "type": "array",
-            "description": "A waiting job moves when another holder asks for the same key in the other pool.",
+            "description": "A waiting job moves when another holder asks for the same key in the other pool, as soon as that pool has a usable worker. Without an entry here it moves only if its present pool has none.",
             "items": {
               "type": "object",
               "required": ["from", "to"],

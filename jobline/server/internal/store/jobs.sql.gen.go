@@ -11,7 +11,14 @@ import (
 )
 
 const activeKindsAndPools = `-- name: ActiveKindsAndPools :many
-SELECT kind, pool, count(*) AS jobs FROM job_active GROUP BY kind, pool ORDER BY kind, pool
+SELECT kind, pool, sum(jobs)::bigint AS jobs FROM (
+    SELECT kind, pool, count(*) AS jobs FROM job_active GROUP BY kind, pool
+    UNION ALL
+    SELECT kind::text, pool::text, count(DISTINCT job_id) FROM job_holder
+    WHERE released_at IS NULL AND pool <> waits_in
+    GROUP BY kind, pool
+) AS used
+GROUP BY kind, pool ORDER BY kind, pool
 `
 
 type ActiveKindsAndPoolsRow struct {
@@ -20,7 +27,10 @@ type ActiveKindsAndPoolsRow struct {
 	Jobs int64
 }
 
-// What the configuration must still know.
+// What the configuration must still know: where jobs are, and where somebody
+// wants them. The server can't start before this is answered, however many jobs
+// wait, so it reads each job and each holder once, and joins nothing: whoever wants a
+// job where it is adds nothing to that.
 func (q *Queries) ActiveKindsAndPools(ctx context.Context) ([]ActiveKindsAndPoolsRow, error) {
 	rows, err := q.db.Query(ctx, activeKindsAndPools)
 	if err != nil {
@@ -64,8 +74,17 @@ func (q *Queries) AddEvent(ctx context.Context, arg AddEventParams) error {
 	return err
 }
 
+type AddEventsParams struct {
+	JobID   int64
+	Attempt int
+	Kind    string
+	At      time.Time
+	Data    []byte
+}
+
 const addHolder = `-- name: AddHolder :exec
-INSERT INTO job_holder (job_id, holder, since, released_at) VALUES ($1, $2, $3, $4)
+INSERT INTO job_holder (job_id, holder, since, released_at, pool, waits_in, kind, size)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 `
 
 type AddHolderParams struct {
@@ -73,6 +92,10 @@ type AddHolderParams struct {
 	Holder     string
 	Since      time.Time
 	ReleasedAt *time.Time
+	Pool       *string
+	WaitsIn    *string
+	Kind       *string
+	Size       *float64
 }
 
 func (q *Queries) AddHolder(ctx context.Context, arg AddHolderParams) error {
@@ -81,6 +104,10 @@ func (q *Queries) AddHolder(ctx context.Context, arg AddHolderParams) error {
 		arg.Holder,
 		arg.Since,
 		arg.ReleasedAt,
+		arg.Pool,
+		arg.WaitsIn,
+		arg.Kind,
+		arg.Size,
 	)
 	return err
 }
@@ -102,6 +129,41 @@ func (q *Queries) AddLateHolder(ctx context.Context, arg AddLateHolderParams) er
 		arg.FinishedAt,
 		arg.Holder,
 		arg.Since,
+	)
+	return err
+}
+
+const addManyToOutbox = `-- name: AddManyToOutbox :exec
+INSERT INTO outbox (event_id, job_id, body, traceparent, created_at, next_try_at)
+SELECT
+    added.event_id, added.job_id, added.body::json, nullif(added.traceparent, ''), $1::timestamptz,
+    greatest($1::timestamptz, (SELECT max(before.next_try_at) FROM outbox AS before WHERE before.job_id = added.job_id))
+FROM (
+    SELECT
+        unnest($2::text[]) AS event_id, unnest($3::bigint[]) AS job_id,
+        unnest($4::text[]) AS body, unnest($5::text[]) AS traceparent,
+        generate_subscripts($2::text[], 1) AS number
+) AS added
+ORDER BY added.number
+`
+
+type AddManyToOutboxParams struct {
+	CreatedAt    time.Time
+	EventIds     []string
+	JobIds       []int64
+	Bodies       []string
+	Traceparents []string
+}
+
+// The same for many events, which leave in the order given here. One that belongs to no
+// trace has an empty traceparent.
+func (q *Queries) AddManyToOutbox(ctx context.Context, arg AddManyToOutboxParams) error {
+	_, err := q.db.Exec(ctx, addManyToOutbox,
+		arg.CreatedAt,
+		arg.EventIds,
+		arg.JobIds,
+		arg.Bodies,
+		arg.Traceparents,
 	)
 	return err
 }
@@ -191,6 +253,40 @@ func (q *Queries) Attempts(ctx context.Context, jobID int64) ([]JobAttempt, erro
 	return items, nil
 }
 
+const attemptsOf = `-- name: AttemptsOf :many
+SELECT job_id, number, worker, state, given_at, started_at, ended_at, failure_reason, failure_message FROM job_attempt WHERE job_id = ANY ($1::bigint[]) ORDER BY job_id, number
+`
+
+func (q *Queries) AttemptsOf(ctx context.Context, jobIds []int64) ([]JobAttempt, error) {
+	rows, err := q.db.Query(ctx, attemptsOf, jobIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []JobAttempt{}
+	for rows.Next() {
+		var i JobAttempt
+		if err := rows.Scan(
+			&i.JobID,
+			&i.Number,
+			&i.Worker,
+			&i.State,
+			&i.GivenAt,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.FailureReason,
+			&i.FailureMessage,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countReuse = `-- name: CountReuse :one
 UPDATE job_history SET sequence = sequence + 1 WHERE id = $1 AND finished_at = $2 RETURNING sequence
 `
@@ -213,6 +309,15 @@ DELETE FROM job_active WHERE id = $1
 
 func (q *Queries) DeleteActive(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, deleteActive, id)
+	return err
+}
+
+const deleteActives = `-- name: DeleteActives :exec
+DELETE FROM job_active WHERE id = ANY ($1::bigint[])
+`
+
+func (q *Queries) DeleteActives(ctx context.Context, ids []int64) error {
+	_, err := q.db.Exec(ctx, deleteActives, ids)
 	return err
 }
 
@@ -259,6 +364,22 @@ func (q *Queries) Events(ctx context.Context, jobID int64) ([]JobEvent, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const everHeld = `-- name: EverHeld :one
+SELECT EXISTS (SELECT FROM job_holder WHERE job_id = $1 AND holder = $2)
+`
+
+type EverHeldParams struct {
+	JobID  int64
+	Holder string
+}
+
+func (q *Queries) EverHeld(ctx context.Context, arg EverHeldParams) (bool, error) {
+	row := q.db.QueryRow(ctx, everHeld, arg.JobID, arg.Holder)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const findActive = `-- name: FindActive :one
@@ -431,8 +552,50 @@ func (q *Queries) FindHistoryHeldBy(ctx context.Context, arg FindHistoryHeldByPa
 	return i, err
 }
 
+const firstHolders = `-- name: FirstHolders :many
+SELECT one.job_id, one.holder, one.since, one.released_at, one.pool, one.waits_in, one.kind, one.size FROM unnest($1::bigint[]) AS wanted (id) CROSS JOIN LATERAL (
+    SELECT job_id, holder, since, released_at, pool, waits_in, kind, size FROM job_holder WHERE job_holder.job_id = wanted.id LIMIT $2::integer
+) AS one
+ORDER BY one.job_id, one.since, one.holder
+`
+
+type FirstHoldersParams struct {
+	JobIds []int64
+	OfEach int
+}
+
+// The holders of many jobs, of each at most so many: with fewer, these are all.
+func (q *Queries) FirstHolders(ctx context.Context, arg FirstHoldersParams) ([]JobHolder, error) {
+	rows, err := q.db.Query(ctx, firstHolders, arg.JobIds, arg.OfEach)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []JobHolder{}
+	for rows.Next() {
+		var i JobHolder
+		if err := rows.Scan(
+			&i.JobID,
+			&i.Holder,
+			&i.Since,
+			&i.ReleasedAt,
+			&i.Pool,
+			&i.WaitsIn,
+			&i.Kind,
+			&i.Size,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const holders = `-- name: Holders :many
-SELECT job_id, holder, since, released_at FROM job_holder WHERE job_id = $1 ORDER BY since, holder
+SELECT job_id, holder, since, released_at, pool, waits_in, kind, size FROM job_holder WHERE job_id = $1 ORDER BY since, holder
 `
 
 func (q *Queries) Holders(ctx context.Context, jobID int64) ([]JobHolder, error) {
@@ -449,6 +612,10 @@ func (q *Queries) Holders(ctx context.Context, jobID int64) ([]JobHolder, error)
 			&i.Holder,
 			&i.Since,
 			&i.ReleasedAt,
+			&i.Pool,
+			&i.WaitsIn,
+			&i.Kind,
+			&i.Size,
 		); err != nil {
 			return nil, err
 		}
@@ -528,6 +695,33 @@ func (q *Queries) InsertActive(ctx context.Context, arg InsertActiveParams) (Job
 	return i, err
 }
 
+type InsertHistoriesParams struct {
+	ID             int64
+	PublicID       string
+	Kind           string
+	Key            string
+	State          State
+	Pool           string
+	FairnessKey    *string
+	Size           *float64
+	Input          []byte
+	Result         []byte
+	FailureReason  *string
+	FailureMessage *string
+	Progress       []byte
+	Holders        []string
+	Released       []string
+	Attempts       []byte
+	Attempt        int
+	Sequence       int
+	Traceparent    *string
+	CreatedAt      time.Time
+	QueuedAt       time.Time
+	GivenAt        *time.Time
+	StartedAt      *time.Time
+	FinishedAt     time.Time
+}
+
 const insertHistory = `-- name: InsertHistory :exec
 INSERT INTO job_history (
     id, public_id, kind, key, state, pool, fairness_key, size, input, result, failure_reason,
@@ -592,6 +786,30 @@ func (q *Queries) InsertHistory(ctx context.Context, arg InsertHistoryParams) er
 		arg.GivenAt,
 		arg.StartedAt,
 		arg.FinishedAt,
+	)
+	return err
+}
+
+const keepWishes = `-- name: KeepWishes :exec
+UPDATE job_holder SET pool = $4::text, kind = $2, size = $3
+WHERE job_id = $1 AND pool IS NULL AND released_at IS NULL
+`
+
+type KeepWishesParams struct {
+	JobID int64
+	Kind  *string
+	Size  *float64
+	Here  string
+}
+
+// Before a job moves: holders from before wishes were kept want it where it is until
+// now. That it waits elsewhere then, the database notes with each holder by itself.
+func (q *Queries) KeepWishes(ctx context.Context, arg KeepWishesParams) error {
+	_, err := q.db.Exec(ctx, keepWishes,
+		arg.JobID,
+		arg.Kind,
+		arg.Size,
+		arg.Here,
 	)
 	return err
 }
@@ -796,6 +1014,67 @@ func (q *Queries) LockKey(ctx context.Context, arg LockKeyParams) error {
 	return err
 }
 
+const lockWaiting = `-- name: LockWaiting :many
+WITH named AS MATERIALIZED (
+    SELECT id, kind, key FROM job_active WHERE public_id = ANY ($1::text[])
+), mine AS MATERIALIZED (
+    SELECT id FROM named WHERE pg_try_advisory_xact_lock(hashtextextended(kind || chr(31) || key, 0))
+)
+SELECT job.id, job.public_id, job.kind, job.key, job.state, job.pool, job.fairness_key, job.size, job.input, job.traceparent, job.created_at, job.queued_at, job.expires_at, job.next_try_at, job.tries, job.lost_free_used, job.sequence, job.attempt, job.session_id, job.given_at, job.started_at, job.last_mark_at, job.last_mark_number, job.progress, job.stop_reason, job.stop_asked_at FROM job_active AS job JOIN mine ON mine.id = job.id
+WHERE job.state = 'waiting'
+ORDER BY job.id
+FOR UPDATE OF job SKIP LOCKED
+`
+
+// Locks the keys and the rows of some waiting jobs, in the order everything does. It
+// waits for nobody: a job whose key or row somebody else has at this moment is left out.
+func (q *Queries) LockWaiting(ctx context.Context, publicIds []string) ([]JobActive, error) {
+	rows, err := q.db.Query(ctx, lockWaiting, publicIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []JobActive{}
+	for rows.Next() {
+		var i JobActive
+		if err := rows.Scan(
+			&i.ID,
+			&i.PublicID,
+			&i.Kind,
+			&i.Key,
+			&i.State,
+			&i.Pool,
+			&i.FairnessKey,
+			&i.Size,
+			&i.Input,
+			&i.Traceparent,
+			&i.CreatedAt,
+			&i.QueuedAt,
+			&i.ExpiresAt,
+			&i.NextTryAt,
+			&i.Tries,
+			&i.LostFreeUsed,
+			&i.Sequence,
+			&i.Attempt,
+			&i.SessionID,
+			&i.GivenAt,
+			&i.StartedAt,
+			&i.LastMarkAt,
+			&i.LastMarkNumber,
+			&i.Progress,
+			&i.StopReason,
+			&i.StopAskedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const oldestFailed = `-- name: OldestFailed :many
 SELECT public_id, finished_at, id FROM job_history
 WHERE state = 'failed'
@@ -859,16 +1138,21 @@ func (q *Queries) OldestFailed(ctx context.Context, arg OldestFailedParams) ([]O
 }
 
 const releaseHolder = `-- name: ReleaseHolder :execrows
-UPDATE job_holder SET released_at = $3
-WHERE job_id = $1 AND holder = $2 AND released_at IS NULL
+UPDATE job_holder SET released_at = greatest(
+    $3::timestamptz,
+    (SELECT max(before.released_at) + interval '1 microsecond' FROM job_holder AS before WHERE before.job_id = $1)
+)
+WHERE job_holder.job_id = $1 AND job_holder.holder = $2 AND job_holder.released_at IS NULL
 `
 
 type ReleaseHolderParams struct {
 	JobID      int64
 	Holder     string
-	ReleasedAt *time.Time
+	ReleasedAt time.Time
 }
 
+// Who lets go later has the later time, also if it began to ask before the other:
+// the last to let go is the one who hears how the job ended.
 func (q *Queries) ReleaseHolder(ctx context.Context, arg ReleaseHolderParams) (int64, error) {
 	result, err := q.db.Exec(ctx, releaseHolder, arg.JobID, arg.Holder, arg.ReleasedAt)
 	if err != nil {
@@ -896,6 +1180,79 @@ func (q *Queries) ReleaseHolderFromHistory(ctx context.Context, arg ReleaseHolde
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const releaseHolders = `-- name: ReleaseHolders :exec
+UPDATE job_holder AS one SET released_at = gone.at
+FROM (
+    SELECT
+        unnest($1::bigint[]) AS job_id, unnest($2::text[]) AS holder,
+        unnest($3::timestamptz[]) AS at
+) AS gone
+WHERE one.job_id = gone.job_id AND one.holder = gone.holder
+`
+
+type ReleaseHoldersParams struct {
+	JobIds     []int64
+	Holders    []string
+	ReleasedAt []time.Time
+}
+
+// Lets go of these holders of many jobs, each at the time that belongs to it.
+func (q *Queries) ReleaseHolders(ctx context.Context, arg ReleaseHoldersParams) error {
+	_, err := q.db.Exec(ctx, releaseHolders, arg.JobIds, arg.Holders, arg.ReleasedAt)
+	return err
+}
+
+const releaseWishers = `-- name: ReleaseWishers :many
+WITH released AS (
+    UPDATE job_holder AS one SET released_at = greatest(
+        $2::timestamptz,
+        (SELECT max(before.released_at) + interval '1 microsecond' FROM job_holder AS before WHERE before.job_id = $1)
+    )
+    FROM (
+        SELECT job_id, holder FROM job_holder
+        WHERE job_id = $1 AND pool = $3::text AND released_at IS NULL
+        ORDER BY since, holder LIMIT $4::integer
+    ) AS failing
+    WHERE one.job_id = failing.job_id AND one.holder = failing.holder
+    RETURNING one.holder, one.since
+)
+SELECT holder FROM released ORDER BY since, holder
+`
+
+type ReleaseWishersParams struct {
+	JobID      int64
+	ReleasedAt time.Time
+	Pool       string
+	AtMost     int
+}
+
+// Lets go of those who want a job in a pool, whoever asked first before the others, at
+// most so many at once. As with ReleaseHolder, they let go later than all before them.
+func (q *Queries) ReleaseWishers(ctx context.Context, arg ReleaseWishersParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, releaseWishers,
+		arg.JobID,
+		arg.ReleasedAt,
+		arg.Pool,
+		arg.AtMost,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var holder string
+		if err := rows.Scan(&holder); err != nil {
+			return nil, err
+		}
+		items = append(items, holder)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const reviveActive = `-- name: ReviveActive :one
@@ -1087,4 +1444,80 @@ func (q *Queries) SaveMarks(ctx context.Context, arg SaveMarksParams) error {
 		arg.Progress,
 	)
 	return err
+}
+
+const saveWaiting = `-- name: SaveWaiting :exec
+UPDATE job_active AS job SET pool = changed.pool, sequence = changed.sequence
+FROM (
+    SELECT
+        unnest($1::bigint[]) AS id, unnest($2::text[]) AS pool,
+        unnest($3::integer[]) AS sequence
+) AS changed
+WHERE job.id = changed.id
+`
+
+type SaveWaitingParams struct {
+	Ids       []int64
+	Pools     []string
+	Sequences []int
+}
+
+// What changes of a job that goes on waiting, for many at once.
+func (q *Queries) SaveWaiting(ctx context.Context, arg SaveWaitingParams) error {
+	_, err := q.db.Exec(ctx, saveWaiting, arg.Ids, arg.Pools, arg.Sequences)
+	return err
+}
+
+const wishedPools = `-- name: WishedPools :many
+WITH RECURSIVE wished AS (
+    (
+        SELECT one.pool, one.since, one.holder FROM job_holder AS one
+        WHERE one.job_id = $1 AND one.released_at IS NULL AND one.pool IS NOT NULL
+        ORDER BY one.pool, one.since, one.holder LIMIT 1
+    )
+    UNION ALL
+    SELECT next.pool, next.since, next.holder FROM wished CROSS JOIN LATERAL (
+        SELECT one.pool, one.since, one.holder FROM job_holder AS one
+        WHERE one.job_id = $1 AND one.released_at IS NULL AND one.pool > wished.pool
+        ORDER BY one.pool, one.since, one.holder LIMIT 1
+    ) AS next
+)
+SELECT wish.pool::text AS pool FROM (
+    SELECT wished.pool, wished.since, wished.holder FROM wished
+    UNION ALL
+    -- holders from before wishes were kept, who want it where it is
+    (
+        SELECT $2::text, old.since, old.holder FROM job_holder AS old
+        WHERE old.job_id = $1 AND old.released_at IS NULL AND old.pool IS NULL
+        ORDER BY old.since, old.holder LIMIT 1
+    )
+) AS wish
+ORDER BY wish.since, wish.holder
+`
+
+type WishedPoolsParams struct {
+	JobID int64
+	Here  string
+}
+
+// The pools in which those who need a job want it, whoever asked first before the
+// others. From one pool it goes on to the next, however many want the same.
+func (q *Queries) WishedPools(ctx context.Context, arg WishedPoolsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, wishedPools, arg.JobID, arg.Here)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var pool string
+		if err := rows.Scan(&pool); err != nil {
+			return nil, err
+		}
+		items = append(items, pool)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

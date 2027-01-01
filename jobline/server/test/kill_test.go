@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,7 +28,7 @@ func TestReadinessFollowsTheDatabase(t *testing.T) {
 	container, url := storetest.StartPostgres(t)
 	s := newSite(t, url)
 	p := s.serve(freeAddress(t))
-	eventually(t, 10*time.Second, "ready", p.ready)
+	eventually(t, inTheEnd, "ready", p.ready)
 	job := enqueue(t, p.address, "echo", "before")
 	if status, body := p.get("/readyz", clientKey); status != http.StatusOK || !strings.Contains(body, `"database":{"ok":true`) {
 		t.Errorf("%d %s", status, body)
@@ -53,7 +52,7 @@ func TestReadinessFollowsTheDatabase(t *testing.T) {
 	}
 
 	start()
-	eventually(t, 15*time.Second, "ready again", p.ready)
+	eventually(t, inTheEnd, "ready again", p.ready)
 	if status, _ := p.get("/v1/jobs/"+job.Id, clientKey); status != http.StatusOK {
 		t.Errorf("the job from before: %d", status)
 	}
@@ -153,12 +152,13 @@ func (s *site) silenceable() *silencer {
 // One connection dies without a word while a loop waits for its answer; all
 // others are fine, so nothing else notices.
 func TestOneDeadConnectionDoesntStopALoop(t *testing.T) {
-	for _, query := range []string{"name: ClaimOldest", "name: JobsUnderTimeLimits", "name: DueEvents"} {
+	for _, query := range []string{"name: ClaimOldest", "name: LoseSilentSessions", "name: JobsWithWorkers", "name: DueEvents"} {
 		t.Run(query, func(t *testing.T) {
 			s := newSiteOnSharedPostgres(t)
-			s.silenceable().only.Store(&query)
+			between := s.silenceable()
+			between.only.Store(&query)
 			p := s.serve(freeAddress(t))
-			eventually(t, 10*time.Second, "ready", p.ready)
+			eventually(t, inTheEnd, "ready", p.ready)
 			hello(t, p.address, session, "echo")
 			// One attempt that never starts, for the timers; then one that is done.
 			job := enqueue(t, p.address, "echo", "a")
@@ -166,23 +166,29 @@ func TestOneDeadConnectionDoesntStopALoop(t *testing.T) {
 			attempt := 0
 			for attempt < 2 {
 				var given worker.Given
-				if _, err := post(t.Context(), p.address, "/v1/worker/ask", workerKey, worker.Ask{Session: session, Free: 1, Holding: []worker.AttemptRef{{Job: job.Id, Attempt: 1}}}, &given); err != nil {
+				// A dead hand-out holds the session until Postgres gives it up. Who asks meanwhile
+				// is told to come again, and does, as every worker.
+				status, err := post(t.Context(), p.address, "/v1/worker/ask", workerKey, worker.Ask{Session: session, Free: 1, Holding: []worker.AttemptRef{{Job: job.Id, Attempt: 1}}}, &given)
+				if err != nil && status != http.StatusServiceUnavailable {
 					t.Fatal(err)
 				}
 				if len(given.Jobs) > 0 {
 					attempt = given.Jobs[0].Attempt
 				}
-				if time.Since(began) > 25*time.Second {
+				if time.Since(began) > inTheEnd { // the network would notice after a quarter of an hour
 					t.Fatalf("after %s only attempt %d was given out", time.Since(began), attempt)
 				}
 			}
 			if _, err := post(t.Context(), p.address, "/v1/worker/finish", workerKey, worker.Finish{Session: session, Job: job.Id, Attempt: 2, Outcome: worker.Done}, nil); err != nil {
 				t.Fatal(err)
 			}
-			eventually(t, 10*time.Second, "the project hears the end", func() bool {
+			eventually(t, inTheEnd, "the project hears the end", func() bool {
 				told := s.project.of(job.Id)
 				return len(told) > 0 && told[len(told)-1].To == client.Done
 			})
+			if between.only.Load() != nil {
+				t.Error("no connection died: the server doesn't ask this any more")
+			}
 		})
 	}
 }
@@ -192,14 +198,12 @@ func TestOneDeadConnectionDoesntStopALoop(t *testing.T) {
 func TestAReportOfThousandsOfMarksGetsThrough(t *testing.T) {
 	s := newSiteOnSharedPostgres(t)
 	// With the race detector on a busy machine, a report this large may take longer
-	// than the other tests let a worker be silent. In earnest it has 30 seconds, too.
-	patient := strings.Replace(configuration, "lost_after: 2s", "lost_after: 30s", 1)
-	if err := os.WriteFile(s.config, []byte(patient), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	// than the other tests let a worker be silent, or a job run.
+	s.configure("lost_after: 2s", "lost_after: 5m")
+	s.configure("run: 30s", "run: 5m")
 	between := s.silenceable()
 	p := s.serve(freeAddress(t))
-	eventually(t, 10*time.Second, "ready", p.ready)
+	eventually(t, inTheEnd, "ready", p.ready)
 	hello(t, p.address, session, "echo")
 	job := enqueue(t, p.address, "echo", "a")
 	var given worker.Given
@@ -218,10 +222,19 @@ func TestAReportOfThousandsOfMarksGetsThrough(t *testing.T) {
 	}
 	report := worker.Report{Session: session, Attempts: []worker.AttemptReport{{Job: job.Id, Attempt: 1, Marks: marks}}}
 	for range 2 { // the second time as if the first answer had been lost
-		var verdicts worker.Verdicts
-		if _, err := post(t.Context(), p.address, "/v1/worker/report", workerKey, report, &verdicts); err != nil || verdicts.Attempts[0].Verdict != worker.GoOn {
-			t.Fatalf("%+v, %v", verdicts, err)
-		}
+		// Like a worker, it asks again when the server is too busy. A report that never
+		// fits into the time of one step wouldn't get through that way either.
+		eventually(t, inTheEnd, "the report gets through", func() bool {
+			var verdicts worker.Verdicts
+			status, err := post(t.Context(), p.address, "/v1/worker/report", workerKey, report, &verdicts)
+			if status == http.StatusServiceUnavailable {
+				return false
+			}
+			if err != nil || verdicts.Attempts[0].Verdict != worker.GoOn {
+				t.Fatalf("%+v, %v", verdicts, err)
+			}
+			return true
+		})
 	}
 	var saved, last, order int
 	err := storetest.Open(t, s.database).QueryRow(t.Context(), `
@@ -240,7 +253,7 @@ func TestADatabaseThatFallsSilentHoldsNobodyUp(t *testing.T) {
 	between := s.silenceable()
 
 	p := s.serve(freeAddress(t))
-	eventually(t, 10*time.Second, "ready", p.ready)
+	eventually(t, inTheEnd, "ready", p.ready)
 	enqueue(t, p.address, "echo", "before")
 
 	between.silent.Store(true)
@@ -269,10 +282,12 @@ func TestADatabaseThatFallsSilentHoldsNobodyUp(t *testing.T) {
 
 func TestTheSpareTakesOverAndRunningJobsGoOn(t *testing.T) {
 	s := newSiteOnSharedPostgres(t)
+	s.configure("lost_after: 2s", "lost_after: 5m") // this worker gives no signs of life
+	s.configure("run: 30s", "run: 5m")
 	active := s.serve(freeAddress(t))
-	eventually(t, 10*time.Second, "the first is ready", active.ready)
+	eventually(t, inTheEnd, "the first is ready", active.ready)
 	spare := s.serve(freeAddress(t))
-	eventually(t, 10*time.Second, "the spare says that it is one", func() bool {
+	eventually(t, inTheEnd, "the spare says that it is one", func() bool {
 		status, body := spare.get("/readyz", clientKey)
 		return status == http.StatusServiceUnavailable && strings.Contains(body, "another copy is active") && strings.Contains(body, `"database":{"ok":true`)
 	})
@@ -296,7 +311,7 @@ func TestTheSpareTakesOverAndRunningJobsGoOn(t *testing.T) {
 	if _, err := post(t.Context(), spare.address, "/v1/worker/finish", workerKey, finish, nil); err != nil {
 		t.Errorf("the job's end wasn't taken by the new active copy: %v", err)
 	}
-	eventually(t, 5*time.Second, "the project hears of it", func() bool {
+	eventually(t, inTheEnd, "the project hears of it", func() bool {
 		told := s.project.of(job.Id)
 		return len(told) > 0 && told[len(told)-1].To == client.Done
 	})
@@ -306,13 +321,13 @@ func TestEventsAreRepeatedInOrderUntilTheyArrive(t *testing.T) {
 	s := newSiteOnSharedPostgres(t)
 	s.project.refuse = 4
 	p := s.serve(freeAddress(t))
-	eventually(t, 10*time.Second, "ready", p.ready)
+	eventually(t, inTheEnd, "ready", p.ready)
 	job := enqueue(t, p.address, "echo", "a")
 	release := client.Release{Holder: "h-a"}
 	if _, err := post(t.Context(), p.address, "/v1/jobs/"+job.Id+"/release", clientKey, release, nil); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, 10*time.Second, "both events arrive", func() bool { return len(s.project.of(job.Id)) == 2 })
+	eventually(t, inTheEnd, "both events arrive", func() bool { return len(s.project.of(job.Id)) == 2 })
 	if told := s.project.of(job.Id); told[0].Sequence != 1 || told[1].To != client.Cancelled {
 		t.Errorf("told %+v", told)
 	}
@@ -442,7 +457,13 @@ func TestKillingAtRandomLosesNothingAndRunsNothingTwice(t *testing.T) {
 	var copies atomic.Int64
 	copies.Store(2)
 	address := func() string { return addresses[turn.Add(1)%copies.Load()] }
-	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	// All of this takes a minute, and on a busy machine with the race detector over
+	// ten. It has as long as go test allows, but for the time to say what is missing.
+	limit := 30 * time.Minute
+	if deadline, ok := t.Deadline(); ok {
+		limit = min(limit, time.Until(deadline)-time.Minute)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), limit)
 	defer cancel()
 
 	db := storetest.Open(t, s.database)
@@ -466,6 +487,13 @@ func TestKillingAtRandomLosesNothingAndRunsNothingTwice(t *testing.T) {
 		servers.Go(func() {
 			for chaos.Err() == nil {
 				p := s.serve(at)
+				if rand.IntN(4) > 0 {
+					// Mostly it dies at work, and not while it still starts, which on a busy
+					// machine takes longer than such a life.
+					for chaos.Err() == nil && !p.answers() {
+						time.Sleep(20 * time.Millisecond)
+					}
+				}
 				life := 500*time.Millisecond + rand.N(2*time.Second)
 				if rand.IntN(3) == 0 {
 					life = 5 * time.Second // long enough to find workers silent
@@ -523,7 +551,7 @@ func TestKillingAtRandomLosesNothingAndRunsNothingTwice(t *testing.T) {
 	servers.Wait()
 	last := s.serve(addresses[0])
 	copies.Store(1)
-	eventually(t, 10*time.Second, "the last copy is ready", last.ready)
+	eventually(t, inTheEnd, "the last copy is ready", last.ready)
 	// This copy lives long enough to find a silent worker lost, for sure.
 	book.oneSilence.Store(true)
 	for i := range 3 {
@@ -539,7 +567,7 @@ func TestKillingAtRandomLosesNothingAndRunsNothingTwice(t *testing.T) {
 	total := 0
 	ids.Range(func(key, id any) bool {
 		total++
-		eventually(t, 40*time.Second, fmt.Sprintf("the project hears the end of %v", key), func() bool {
+		eventually(t, inTheEnd, fmt.Sprintf("the project hears the end of %v", key), func() bool {
 			told := s.project.of(id.(string)) //nolint:errcheck,forcetypeassert // only strings were stored
 			return len(told) > 0 && told[len(told)-1].To == client.Done
 		})

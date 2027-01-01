@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"net"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -31,6 +32,13 @@ var migrations embed.FS
 // died without a word would otherwise hold a call, or a loop, for ever.
 const StepTimeout = 6 * time.Second
 
+// goneAfter is when Postgres gives up a transaction whose program doesn't go on with it, or
+// doesn't take its answer. If the connection died without a word, nothing else ends it: the
+// limit for a statement doesn't count while an answer is being sent. Until then it holds
+// what it locked, such as the sessions of workers, whose signs of life wait for that. So
+// this has to be over well before a worker counts as lost.
+const goneAfter = 10 * time.Second
+
 // Limited returns a context for one step of work with the database.
 func Limited(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeoutCause(ctx, StepTimeout, errors.New("the database didn't answer in time"))
@@ -43,16 +51,34 @@ const PartitionsAhead = 2
 // Open connects to the database with the limits a queue needs: short
 // statements, and no transaction left open and forgotten.
 func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
+	return open(ctx, url, func(*pgxpool.Config) {})
+}
+
+// pulseConnections are enough for steps that take a moment and wait for nobody.
+const pulseConnections = 3
+
+// OpenPulse opens a few more connections to the same database, for what mustn't wait
+// until other work gives one back: the workers' signs of life, and the look for workers
+// that give none.
+func OpenPulse(ctx context.Context, url string) (*pgxpool.Pool, error) {
+	return open(ctx, url, func(settings *pgxpool.Config) {
+		settings.MaxConns, settings.MinConns, settings.MinIdleConns = pulseConnections, 0, 0
+	})
+}
+
+func open(ctx context.Context, url string, adjust func(*pgxpool.Config)) (*pgxpool.Pool, error) {
 	settings, err := pgxpool.ParseConfig(url)
 	if err != nil {
 		return nil, fmt.Errorf("read the database address: %w", err)
 	}
+	adjust(settings)
 	parameters := settings.ConnConfig.RuntimeParams
 	parameters["application_name"] = "jobline"
 	parameters["timezone"] = "UTC"
 	parameters["statement_timeout"] = "5s"
 	parameters["lock_timeout"] = "3s"
-	parameters["idle_in_transaction_session_timeout"] = "10s"
+	parameters["idle_in_transaction_session_timeout"] = strconv.FormatInt(goneAfter.Milliseconds(), 10)
+	parameters["tcp_user_timeout"] = strconv.FormatInt(goneAfter.Milliseconds(), 10)
 	settings.ConnConfig.ConnectTimeout = 5 * time.Second
 	settings.PingTimeout = 2 * time.Second
 	settings.AfterConnect = func(_ context.Context, conn *pgx.Conn) error {
@@ -69,9 +95,34 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	return pool, nil
 }
 
+const (
+	// migrateTries is how often Migrate begins again when it got in the way of the version
+	// that is still at work, or that one in its, and migrateAgain how long it waits before.
+	migrateTries = 40
+	migrateAgain = time.Second
+)
+
 // Migrate brings the layout up to date. Several copies may call it at once; one
 // does the work and the others wait for it.
+//
+// The version before may be at work meanwhile. A migration waits only shortly for its
+// locks, because everybody else then waits behind it. It is all or nothing, so if it
+// didn't get them it can begin again.
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
+	for tries := 1; ; tries++ {
+		err := migrate(ctx, pool)
+		if err == nil || tries == migrateTries || !Unavailable(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(migrateAgain):
+		}
+	}
+}
+
+func migrate(ctx context.Context, pool *pgxpool.Pool) error {
 	locker, err := lock.NewPostgresSessionLocker()
 	if err != nil {
 		return fmt.Errorf("prepare the migration lock: %w", err)
@@ -151,6 +202,12 @@ func Unavailable(err error) bool {
 	_, connecting := errors.AsType[*pgconn.ConnectError](err)
 	_, network := errors.AsType[net.Error](err)
 	return connecting || network || pgconn.Timeout(err) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF)
+}
+
+// OutOfTime says whether an error means that a step took longer than it may.
+func OutOfTime(err error) bool {
+	refused, ok := errors.AsType[*pgconn.PgError](err)
+	return ok && refused.Code == "57014" || pgconn.Timeout(err) // the limit of Postgres for a statement, or ours for the step
 }
 
 // InTx runs do in one transaction: all of it is saved, or nothing. The context

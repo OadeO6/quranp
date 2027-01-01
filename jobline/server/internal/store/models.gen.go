@@ -6,6 +6,8 @@ package store
 
 import (
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type Credential struct {
@@ -105,6 +107,10 @@ type JobHolder struct {
 	Holder     string
 	Since      time.Time
 	ReleasedAt *time.Time
+	Pool       *string
+	WaitsIn    *string
+	Kind       *string
+	Size       *float64
 }
 
 type Outbox struct {
@@ -123,6 +129,21 @@ type Turn struct {
 	FairnessKey string
 	Served      int64
 	ServedAt    time.Time
+}
+
+type TurnChanged struct {
+	ByTransaction pgtype.Uint64
+	Pool          string
+	Turn          string
+}
+
+type TurnWaiting struct {
+	Pool     string
+	Turn     string
+	Since    time.Time
+	Served   int64
+	First    int64
+	Smallest float64
 }
 
 type WorkerSession struct {

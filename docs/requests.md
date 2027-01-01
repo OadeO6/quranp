@@ -15,7 +15,7 @@ The API faces the internet, so it needs to know who is calling before accounts e
 * **The guest identity is the turn key.** The backend sets it on every job; a client can't send its own, so nobody gets extra turns by inventing keys ([queues](queues.md#turns)).
 * **Tokens are long random strings, stored only as hashes**, not JWTs: looking one up costs one indexed read, and withdrawing one is deleting a row.
 * **Accounts come later** and attach to the guest identity, so a person who signs in keeps their requests.
-* **Limits against abuse and mistakes:** per guest and per network address, on requests per minute, jobs waiting at once and bytes uploaded a day; new guest identities are limited per address. Floods from one address are stopped first by rules at the Cloudflare proxy; the per-guest counts live in Postgres. No Redis. Checking that a call comes from a genuine copy of the app comes later.
+* **Limits against abuse and mistakes:** per guest and per network address, on requests per minute, jobs waiting at once ([20](contracts/settings.md), and never over 100: [0105](decisions.md#the-job-system)) and bytes uploaded a day; new guest identities are limited per address. Floods from one address are stopped first by rules at the Cloudflare proxy; the per-guest counts live in Postgres. No Redis. Checking that a call comes from a genuine copy of the app comes later.
 
 ## What a caller says
 

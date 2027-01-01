@@ -31,6 +31,9 @@ import (
 const (
 	// atOnce is how many events are on their way at the same time.
 	atOnce = 16
+	// aheadOf is how many that are due are read from the outbox at once. When very many
+	// wait, looking for each by itself would take longer than sending it.
+	aheadOf = 200
 	// lookEvery is how often the outbox is looked at without being woken.
 	lookEvery = time.Second
 
@@ -104,80 +107,151 @@ func (d *Deliverer) EventsWaiting() {
 // Run delivers events until ctx ends. Each of the places for an event on its way
 // is filled again as soon as it is free, so one that hangs holds up only the
 // events of its own job.
+//
+// What is read from the outbox, and what is taken off it, goes many at a time as soon as
+// there are many. An event that arrived and isn't taken off when this ends is sent again.
 func (d *Deliverer) Run(ctx context.Context) {
 	ticker := time.NewTicker(lookEvery)
 	defer ticker.Stop()
-	onTheirWay := make(map[int64]bool) // by job
-	done := make(chan int64)
+	var (
+		due        []store.Outbox         // read, and not yet sent
+		busy       = make(map[int64]bool) // the jobs whose first event is due, on its way, or not yet noted
+		onTheirWay int                    // how many are being sent
+		ended      = make(chan sent, atOnce)
+		arrived    []store.Outbox // still to be taken off the outbox
+		noting     bool           // some are being taken off
+		noted      = make(chan takenOff, 1)
+		look       = true
+	)
 	for {
-		if err := d.send(ctx, onTheirWay, done); err != nil && ctx.Err() == nil {
-			d.log.WarnContext(ctx, "couldn't look at the outbox, trying again", "error", err)
+		if look && len(due) == 0 && onTheirWay < atOnce {
+			var err error
+			if due, err = d.look(ctx, busy); err != nil && ctx.Err() == nil {
+				d.log.WarnContext(ctx, "couldn't look at the outbox, trying again", "error", err)
+			}
+			look = len(due) == aheadOf // or else there is nothing more until something happens
+		}
+		for len(due) > 0 && onTheirWay < atOnce && ctx.Err() == nil {
+			event := due[0]
+			due = due[1:]
+			onTheirWay++
+			go func() { ended <- d.deliver(ctx, event) }()
+		}
+		if len(arrived) > 0 && !noting {
+			these := arrived
+			arrived, noting = nil, true
+			go func() { noted <- d.takeOff(ctx, these) }()
 		}
 		select {
 		case <-ctx.Done():
-			for range onTheirWay {
-				<-done
-			}
+			d.finish(ctx, onTheirWay, ended, arrived, noting, noted)
 			return
-		case job := <-done:
-			delete(onTheirWay, job)
+		case one := <-ended:
+			onTheirWay--
+			if one.arrived {
+				arrived = append(arrived, one.event)
+			} else {
+				delete(busy, one.event.JobID)
+				look = true
+			}
+		case these := <-noted:
+			noting = false
+			for _, event := range these.events {
+				delete(busy, event.JobID)
+			}
+			look = true // the next event of one of these jobs may be due
 		case <-d.wake:
+			look = true
 		case <-ticker.C:
+			look = true
 		}
 	}
 }
 
-// send starts as many events that are due as there are free places.
-func (d *Deliverer) send(ctx context.Context, onTheirWay map[int64]bool, done chan<- int64) error {
-	free := atOnce - len(onTheirWay)
-	if free == 0 {
-		return nil
-	}
-	// Never nil, which Postgres would take for "unknown" and find nothing.
-	busy := slices.AppendSeq([]int64{}, maps.Keys(onTheirWay))
-	looking, cancel := store.Limited(ctx)
-	defer cancel()
-	due, err := store.New(d.db).DueEvents(looking, store.DueEventsParams{Now: d.clock.Now(), Busy: busy, AtMost: free})
-	if err != nil {
-		return fmt.Errorf("look for due events: %w", err)
-	}
-	for _, event := range due {
-		onTheirWay[event.JobID] = true
-		go func() {
-			if err := d.deliver(ctx, event); err != nil && ctx.Err() == nil {
-				d.log.WarnContext(ctx, "couldn't note what became of an event; it is sent again", "event", event.EventID, "error", err)
-			}
-			done <- event.JobID
-		}()
-	}
-	return nil
+// sent is an event that was sent, and whether it arrived.
+type sent struct {
+	event   store.Outbox
+	arrived bool
 }
 
-// deliver sends one event, and notes whether it arrived or when to try again.
-func (d *Deliverer) deliver(ctx context.Context, event store.Outbox) error {
+// look reads the events that are due, of each job the first. Their jobs are busy from
+// here on.
+func (d *Deliverer) look(ctx context.Context, busy map[int64]bool) ([]store.Outbox, error) {
+	ctx, cancel := store.Limited(ctx)
+	defer cancel()
+	// Never nil, which Postgres would take for "unknown" and find nothing.
+	others := slices.AppendSeq([]int64{}, maps.Keys(busy))
+	due, err := store.New(d.db).DueEvents(ctx, store.DueEventsParams{Now: d.clock.Now(), Busy: others, AtMost: aheadOf})
+	if err != nil {
+		return nil, fmt.Errorf("look for due events: %w", err)
+	}
+	for _, event := range due {
+		busy[event.JobID] = true
+	}
+	return due, nil
+}
+
+// finish waits for what is still going on when the server stops, and takes a moment to
+// note what has arrived: or else all of that is sent again.
+func (d *Deliverer) finish(ctx context.Context, onTheirWay int, ended <-chan sent, arrived []store.Outbox, noting bool, noted <-chan takenOff) {
+	for range onTheirWay {
+		if one := <-ended; one.arrived {
+			arrived = append(arrived, one.event)
+		}
+	}
+	if noting {
+		if these := <-noted; !these.done {
+			arrived = append(arrived, these.events...)
+		}
+	}
+	if len(arrived) > 0 {
+		last, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		d.takeOff(last, arrived)
+	}
+}
+
+// takenOff are events that arrived, and whether they were taken off the outbox.
+type takenOff struct {
+	events []store.Outbox
+	done   bool
+}
+
+func (d *Deliverer) takeOff(ctx context.Context, arrived []store.Outbox) takenOff {
+	ids := make([]int64, 0, len(arrived))
+	for _, event := range arrived {
+		ids = append(ids, event.ID)
+	}
+	noting, cancel := store.Limited(ctx)
+	defer cancel()
+	err := store.New(d.db).EventsArrived(noting, ids)
+	if err != nil && !errors.Is(ctx.Err(), context.Canceled) {
+		d.log.WarnContext(ctx, "couldn't note that events arrived; they are sent again", "events", len(ids), "first", arrived[0].EventID, "error", err)
+	}
+	return takenOff{arrived, err == nil}
+}
+
+// deliver sends one event. If it doesn't arrive, it notes when to try again.
+func (d *Deliverer) deliver(ctx context.Context, event store.Outbox) sent {
 	if event.Traceparent != nil {
 		ctx = telemetry.Continue(ctx, *event.Traceparent)
 	}
-	queries := store.New(d.db)
 	problem := d.post(ctx, event)
-	noting, cancel := store.Limited(ctx)
-	defer cancel()
 	if problem == nil {
-		if err := queries.EventArrived(noting, event.ID); err != nil {
-			return fmt.Errorf("take an event off the outbox: %w", err)
-		}
-		return nil
+		return sent{event, true}
 	}
 	if ctx.Err() != nil {
-		return nil // the server is stopping: this says nothing about the receiver
+		return sent{event, false} // the server is stopping: this says nothing about the receiver
 	}
 	wait := d.waitAfter(event.Tries + 1)
 	d.log.WarnContext(ctx, "an event didn't arrive", "event", event.EventID, "tries", event.Tries+1, "next_in", wait.String(), "error", problem)
-	err := queries.EventFailed(noting, store.EventFailedParams{ID: event.ID, JobID: event.JobID, NextTryAt: d.clock.Now().Add(wait)})
-	if err != nil {
-		return fmt.Errorf("put an event off: %w", err)
+	noting, cancel := store.Limited(ctx)
+	defer cancel()
+	err := store.New(d.db).EventFailed(noting, store.EventFailedParams{ID: event.ID, JobID: event.JobID, NextTryAt: d.clock.Now().Add(wait)})
+	if err != nil && ctx.Err() == nil {
+		d.log.WarnContext(ctx, "couldn't put an event off; it is sent again", "event", event.EventID, "error", err)
 	}
-	return nil
+	return sent{event, false}
 }
 
 func (d *Deliverer) post(ctx context.Context, event store.Outbox) error {

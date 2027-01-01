@@ -23,7 +23,9 @@ From Python the enqueue is `jobs.enqueue(tx, kind, key, holder, input, …)` ins
 
 **Joining** keeps the job's input, size and fairness key; the later expiry counts, and none beats any. A job that was being stopped because nobody needed it is wanted again.
 
-**Joining in another pool.** When a new holder joins a job that is still waiting and names another pool, the job moves there if the kind's configuration allows it. quranp allows `cpu` → `gpu` only: a GPU request doesn't inherit a CPU wait.
+**Joining in another pool.** When a new holder joins a job that is still waiting and names another pool, the job moves there once that pool has a usable worker, if the kind's configuration allows it or the pool it waits in has none. quranp allows `cpu` → `gpu` only: a GPU request doesn't inherit a CPU wait.
+
+**When a pool can't work,** each holder that asked for it hears that its job `failed` with `pool_unavailable`. That holds for the `holders` the event names, up to 500 in one event; the same job may go on for others who asked for another pool ([0089](../decisions.md#the-job-system)). When nobody is left who asked for another, the job itself fails with that reason, and those who are still waiting hear it by the same `jobline.job_changed`: there is no second type of event for it.
 
 ## Events out
 

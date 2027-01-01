@@ -14,6 +14,8 @@ For people and coding agents. The design is in [docs/](docs/README.md), the main
 | `just codegen` | after changing a contract, Jobline's SQL or the public API |
 | `just fmt` | format, and fix what the linters can |
 
+On a slow machine, start one Postgres 18 yourself and set `TEST_POSTGRES=postgresql://user:password@127.0.0.1:port`: the backend's and Jobline's tests then use it instead of starting their own each time. Start it with `fsync=off` and `max_connections=300`. Each test drops its database, and each run those of runs that were killed.
+
 ## Borders
 
 * **`jobline/` knows nothing outside itself.** No import, no path, not even the host project's name (`tools/check_borders.py`). It will move to a repository of its own unchanged.

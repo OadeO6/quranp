@@ -12,8 +12,8 @@ WHERE next_try_at <= sqlc.arg(now)::timestamptz
 ORDER BY next_try_at, id
 LIMIT sqlc.arg(at_most)::integer;
 
--- name: EventArrived :exec
-DELETE FROM outbox WHERE id = $1;
+-- name: EventsArrived :exec
+DELETE FROM outbox WHERE id = ANY (sqlc.arg(ids)::bigint[]);
 
 -- name: EventFailed :exec
 UPDATE outbox SET next_try_at = $3, tries = tries + CASE WHEN id = $1 THEN 1 ELSE 0 END

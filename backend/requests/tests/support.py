@@ -1,14 +1,11 @@
 """What the tests share beside fixtures."""
 
 import base64
-import secrets
 from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
-import psycopg
 from fastapi import FastAPI
-from psycopg import sql
 from pydantic import SecretStr
 
 from quranp_backend.platform.settings import Config, Environment, Settings, StorageSettings
@@ -17,14 +14,6 @@ REPOSITORY = Path(__file__).parents[3]
 EVENTS_SECRET = "whsec_" + base64.b64encode(b"a secret of at least 24 bytes").decode()
 OPERATOR_KEY = "qo_" + "for-tests-only-" * 3
 NOWHERE = "http://127.0.0.1:9"  # the discard port: nobody answers
-
-
-def new_database(postgres: str, template: str = "template1") -> str:
-    name = f"test_{secrets.token_hex(6)}"
-    with psycopg.connect(f"{postgres}/test", autocommit=True) as connection:
-        create = sql.SQL("CREATE DATABASE {} TEMPLATE {}")
-        connection.execute(create.format(sql.Identifier(name), sql.Identifier(template)))
-    return f"{postgres}/{name}"
 
 
 def settings_for(database: str, *, jobline: str = NOWHERE) -> Settings:
