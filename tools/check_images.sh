@@ -39,8 +39,8 @@ import quranp_cpu_agent.main
 "
 echo "the CPU agent has its libraries"
 '
-# Two starts of an engine, with what the first one leaves in the scratch folder.
-for start in compiled kept; do
+# Starts of an engine, each with what the one before left in the scratch folder.
+for start in compiled kept again; do
   docker run --rm --cap-drop ALL --volume "$prepared:/scratch" --volume "$PWD/engine/tests:/tests:ro" \
     --entrypoint python quranp-check/cpu-agent /tests/compiling_in_the_image.py "$start"
 done

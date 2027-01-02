@@ -16,6 +16,7 @@ import traceback
 import weakref
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -584,3 +585,27 @@ time.sleep(60)
     ended = subprocess.run(call, capture_output=True, text=True, check=False)  # noqa: S603  # ours
     assert ended.returncode == process.MEMORY_EXIT
     assert "out of memory" in ended.stdout
+
+
+@pytest.mark.parametrize("whole", [True, False])
+def test_what_was_compiled_is_kept_only_if_the_start_got_to_its_end(
+    tmp_path: Path, whole: bool
+) -> None:
+    library = tmp_path / "prepared/a.so"
+    library.parent.mkdir()
+    library.write_bytes(b"perhaps only a part of it")
+    if whole:
+        (library.parent / process._FINISHED).touch()
+    process._open_prepared(library.parent)
+    assert library.exists() == whole
+
+
+def test_a_model_that_is_not_compiled_is_told_and_the_next_start_begins_anew(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    (tmp_path / process._FINISHED).touch()
+    plain = object()
+    process._close_prepared(tmp_path, SimpleNamespace(_CTC=[plain], _EAGER=[plain]))
+    assert "isn't compiled" in caplog.text
+    process._open_prepared(tmp_path)
+    assert not tmp_path.exists()
