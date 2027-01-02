@@ -45,7 +45,8 @@ class Settings:
     takes 10 for all models to have room."""
     precompile: bool = True
     """On a CPU: spend a minute or two at the first start for a main model that is faster
-    afterwards. It needs a C++ compiler; without one the model works as it is."""
+    afterwards. It needs a C++ compiler and the program `openssl`. If it fails, the model works as
+    it is, and the next start tries again."""
 
 
 @dataclass(frozen=True)
