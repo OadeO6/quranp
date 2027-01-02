@@ -3,6 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 must_fail() { if tools/check_images.sh; then echo "REVIEW: the check passed"; exit 1; else echo "REVIEW: the check failed, as it should"; fi; }
+# A guess at what else the image needs, so that the rest can be tried; `error` is the image as it is.
+[ "$1" = error ] || sed -i 's/ g++ openssl / g++ openssl libpython3-dev /' deploy/images/python.Dockerfile
 case "$1" in
   whole) tools/check_images.sh ;;
   no-openssl) sed -i 's/ g++ openssl / g++ /' deploy/images/python.Dockerfile; git diff --stat; must_fail ;;

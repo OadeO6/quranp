@@ -1,3 +1,5 @@
+# A reviewer's throwaway script, on a branch that is never merged.
+# ruff: noqa: ANN001, ANN002, ANN201, ANN202, PLC0415, S603, SLF001, TID251
 """Start an engine's main model as `_LoadedCore` does, and look at what the next start finds."""
 
 import os
@@ -19,9 +21,16 @@ def make_bundle():
 
     torch.manual_seed(0)
     small = Wav2Vec2Config(
-        vocab_size=8, hidden_size=32, num_hidden_layers=2, num_attention_heads=2,
-        intermediate_size=64, conv_dim=(32,) * 7, num_conv_pos_embeddings=16,
-        num_conv_pos_embedding_groups=2, do_stable_layer_norm=True, feat_extract_norm="layer",
+        vocab_size=8,
+        hidden_size=32,
+        num_hidden_layers=2,
+        num_attention_heads=2,
+        intermediate_size=64,
+        conv_dim=(32,) * 7,
+        num_conv_pos_embeddings=16,
+        num_conv_pos_embedding_groups=2,
+        do_stable_layer_norm=True,
+        feat_extract_norm="layer",
     )
     Wav2Vec2ForCTC(small).save_pretrained(BUNDLE / "models/w2v-quran-large")
     (BUNDLE / "quran.json").write_text("{}")
@@ -56,9 +65,15 @@ def start(name, longer):
             f"RESULT {name} {seconds} s of sound: took {time.monotonic() - began:.1f} s,"
             f" compiled={qt._CTC[0] is not qt._EAGER[0]}"
             f" aot={dict(c['aot_autograd'])} stats={dict(c['stats'])}"
-            f" breaks={len(c['graph_break'])}", flush=True,
+            f" breaks={len(c['graph_break'])}",
+            flush=True,
         )
 
+    if name == "error":
+        model = qt.get_ctc_model()
+        torch.set_num_threads(2)
+        with torch.inference_mode():
+            model(torch.zeros(1, 48000))
     listen(3)
     import torch._inductor.codecache as cc
 
@@ -111,6 +126,9 @@ match sys.argv[1]:
             so.unlink()
         subprocess.run(command("engine-1"), check=False)
         show("engine-1")
+    case "error":
+        make_bundle()
+        subprocess.run(command("error"), check=False)
     case "killed":
         make_bundle()
         killed_when("at-object", "*.o")
