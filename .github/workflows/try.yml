@@ -1,0 +1,18 @@
+name: try-to-compile
+on: { push: { branches: ['ci/a-compile-try'] } }
+permissions: { contents: read }
+jobs:
+  try:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy: { fail-fast: false, matrix: { more: ["openssl", "openssl python3-dev"] } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - env: { MORE: "${{ matrix.more }}" }
+        run: |
+          sed -i "s/ g++ openssl / g++ $MORE /" deploy/images/python.Dockerfile
+          docker build --quiet -f deploy/images/python.Dockerfile --target cpu-agent -t agent .
+          docker images agent
+          for start in compiled kept; do
+            docker run --rm --cap-drop ALL -v p:/scratch -v "$PWD/engine/tests:/tests:ro" --entrypoint python agent /tests/compiling_in_the_image.py "$start"
+          done
