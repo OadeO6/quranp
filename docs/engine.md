@@ -119,7 +119,7 @@ Today's 133 environment variables become a handful ([the full sorted list](#the-
 | `threads` | default: one per physical core, for every engine process, so a job running alone has the whole machine |
 | `third_model` | always on. Off to save memory isn't offered, because it changes captions ([0123](decisions.md#the-engine)) |
 | `memory_limit` | default: what the machine has. On a CPU at least 10 GB |
-| `precompile` | on (default) or off, for a single run. Only a CPU uses it, and it needs a C++ compiler |
+| `precompile` | on (default) or off, for a single run. Only a CPU uses it. It needs a C++ compiler, the program `openssl` and Python's headers. What is compiled is kept in the work folder for the next start, if the start got to its end; otherwise the next one begins anew. If compiling fails, the model works as it is, more slowly, and the log says so. After the start nothing is compiled any more: sounds of about a second and less, which the compiled model isn't for, go through the model as it is |
 
 **Why the tuned numbers become fixed:** they were found together, by testing on hundreds of recordings. Changing one from outside gives an engine nobody has checked, and the build wouldn't show it. To try another value, change the code: that makes a new build, compared with the old one like any other.
 
