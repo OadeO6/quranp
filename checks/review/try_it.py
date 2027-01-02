@@ -1,5 +1,5 @@
 # A reviewer's throwaway script, on a branch that is never merged.
-# ruff: noqa: ANN001, ANN002, ANN201, ANN202, PLC0415, S603, SLF001, TID251
+# ruff: noqa: ANN001, ANN002, ANN201, ANN202, BLE001, PLC0415, S603, SLF001, TID251
 """Start an engine's main model as `_LoadedCore` does, and look at what the next start finds."""
 
 import os
@@ -69,19 +69,24 @@ def start(name, longer):
             flush=True,
         )
 
-    if name == "error":
-        model = qt.get_ctc_model()
-        torch.set_num_threads(2)
-        with torch.inference_mode():
-            model(torch.zeros(1, 48000))
-    listen(3)
-    import torch._inductor.codecache as cc
-
-    print("header folder:", cc._HEADER_DIR, flush=True)
-    for left in scratch.iterdir():  # `forget`
-        shutil.rmtree(left) if left.is_dir() else left.unlink()
-    for seconds in longer:
+    def whole_error(seconds):
+        """What the core says of a failure is cut after 120 characters."""
         listen(seconds)
+        if qt._CTC[0] is qt._EAGER[0]:
+            model = torch.compile(qt._EAGER[0], dynamic=True)
+            try:
+                with torch.inference_mode():
+                    model(torch.zeros(1, int(seconds * 16000)))
+            except Exception as error:
+                print("WHOLE ERROR", str(error)[-1500:], flush=True)
+            qt._CTC[0] = torch.compile(qt._EAGER[0], dynamic=True)
+
+    whole_error(3)
+    if "emptied" in name:
+        for left in scratch.iterdir():  # `forget`
+            shutil.rmtree(left) if left.is_dir() else left.unlink()
+    for seconds in longer:
+        whole_error(seconds)
 
 
 def command(name, *longer):
@@ -126,11 +131,13 @@ match sys.argv[1]:
             so.unlink()
         subprocess.run(command("engine-1"), check=False)
         show("engine-1")
-    case "error":
+    case "emptied" | "left-alone" as how:
         make_bundle()
-        subprocess.run(command("error"), check=False)
+        os.environ["TORCH_LOGS"] = "recompiles"
+        for lengths in ((0.5,), (5, 20, 41, 1, 0.3, 30.01)):
+            for _ in range(2):
+                subprocess.run(command(f"{how}-{len(lengths)}", *lengths), check=False)
     case "killed":
         make_bundle()
-        killed_when("at-object", "*.o")
-        killed_when("at-library", "*.so")
-        killed_when("at-source", "*.cpp")
+        for name in ("kernel-1", "kernel-2"):
+            killed_when(name, "*.main.so")
