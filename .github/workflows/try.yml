@@ -5,16 +5,15 @@ jobs:
   try:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    strategy: { fail-fast: false, matrix: { more: ["openssl python3-dev"] } }
+    strategy: { fail-fast: false, matrix: { without: ["nothing", "beginning anew", "going on uncompiled"] } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - env: { MORE: "${{ matrix.more }}" }
+      - env: { WITHOUT: "${{ matrix.without }}" }
         run: |
-          sed -i "s/ g++ openssl / g++ $MORE /" deploy/images/python.Dockerfile
-          docker build --quiet -f deploy/images/python.Dockerfile --target cpu-agent -t agent .
-          docker images agent
-          for start in compiled kept; do
-            docker run --rm --cap-drop ALL -v prepared:/scratch -v "$PWD/engine/tests:/tests:ro" --entrypoint python agent /tests/why.py "$start" || echo FAILED
-            docker run --rm -v prepared:/scratch --entrypoint sh agent -c "cd /scratch; id; ls -la . bundle engine-1; find . -type f | head -60"
-          done
-          docker run --rm -v prepared:/scratch --entrypoint sh agent -c 'diff /scratch/key-compiled.txt /scratch/key-kept.txt && echo SAME-KEY-PARTS; cd /scratch/engine-1/prepared; ls; find . -type f | wc -l'
+          code=engine/src/quran_engine/process.py
+          case "$WITHOUT" in
+            "beginning anew") sed -i 's/        shutil.rmtree(prepared, ignore_errors=True)/        pass/' $code ;;
+            "going on uncompiled") sed -i 's/    torch.compiler.set_stance("eager_on_recompile")/    del torch/' $code ;;
+          esac
+          git diff --stat
+          tools/check_images.sh

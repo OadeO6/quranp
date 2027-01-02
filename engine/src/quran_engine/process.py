@@ -4,6 +4,7 @@ This needs the speech models and their libraries, 4 GB of memory and more. An `E
 once and then takes one recording after another; for two at a time, run two processes.
 """
 
+import logging
 import os
 import shutil
 import tempfile
@@ -45,8 +46,8 @@ class Settings:
     takes 10 for all models to have room."""
     precompile: bool = True
     """On a CPU: spend a minute or two at the first start for a main model that is faster
-    afterwards. It needs a C++ compiler and the program `openssl`. If it fails, the model works as
-    it is, and the next start tries again."""
+    afterwards. It needs a C++ compiler, the program `openssl` and Python's headers. If it fails,
+    the model works as it is, and the next start tries again."""
 
 
 @dataclass(frozen=True)
@@ -119,6 +120,10 @@ class TooLittleMemoryError(Exception):
     """This machine or container, or what the engine is allowed of it, never has room for all its
     models."""
 
+
+_LOG = logging.getLogger(__name__)
+_FINISHED = "finished"
+"""The file that says that all in the folder of what was compiled is whole."""
 
 MEMORY_EXIT = 86
 """How a process ends that `end_when_out_of_memory` has ended."""
@@ -374,6 +379,9 @@ class _LoadedCore:
         shutil.rmtree(self.scratch, ignore_errors=True)  # of a process that was killed
         self.scratch.mkdir(parents=True)
         self._on_gpu = settings.device is Device.GPU
+        compiles = settings.precompile and not self._on_gpu
+        if compiles:
+            _open_prepared(work / "prepared")
         _set_environment(settings, prepared=work / "prepared")
         if not self._on_gpu:  # there they are all loaded now, and it shows at once
             _check_room_for_all_models()
@@ -410,6 +418,8 @@ class _LoadedCore:
             if self._on_gpu:  # on a CPU it is loaded when needed, and its 2.4 GB given back
                 ear3._model()  # noqa: SLF001
             heard = self._warm_up(quran_timeline, analyze_video)
+            if compiles:
+                _close_prepared(work / "prepared", quran_timeline)
             # Compiling the decode takes 10 seconds and more, during which nobody could stop it.
             qdecode4.decode(qdecode2.Sub([(112, 1)]), heard)
         self.forget()
@@ -493,6 +503,34 @@ _NO_MEMORY = (
     "bad allocation",
     "alloc_failed",
 )
+
+
+def _open_prepared(prepared: Path) -> None:
+    """Begin anew unless a start before this one got to its end with everything compiled.
+
+    One that was ended while a library was being written leaves a part of it. PyTorch never makes a
+    file again that is there, so no later start could compile.
+    """
+    if not (prepared / _FINISHED).exists():
+        shutil.rmtree(prepared, ignore_errors=True)
+
+
+def _close_prepared(prepared: Path, first: Any) -> None:  # noqa: ANN401  # a module without types
+    """Keep what was compiled for the next start, and compile nothing from now on.
+
+    `first` is the core's module for the main model, which has heard something.
+    """
+    if first._CTC[0] is first._EAGER[0]:  # noqa: SLF001  # nothing else tells
+        (prepared / _FINISHED).unlink(missing_ok=True)
+        _LOG.error("the main model isn't compiled, see above. It works, but more slowly")
+        return
+    (prepared / _FINISHED).touch()
+    # Not at the top: the light parts of this package are used without it.
+    import torch  # type: ignore[import-not-found]  # noqa: PLC0415
+
+    # What was compiled doesn't hold for sounds of about a second and less. To compile for them in
+    # the middle of a job would take minutes without a mark; the model as it is does it at once.
+    torch.compiler.set_stance("eager_on_recompile")
 
 
 def _set_environment(settings: Settings, prepared: Path) -> None:
