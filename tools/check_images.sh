@@ -11,7 +11,8 @@ for target in backend extract-worker cpu-agent; do
 done
 
 scratch=$(docker volume create)
-trap 'docker volume rm "$scratch" >/dev/null' EXIT
+prepared=$(docker volume create)
+trap 'docker volume rm "$scratch" "$prepared" >/dev/null' EXIT
 docker run --rm --read-only --cap-drop ALL --volume "$scratch:/scratch" --entrypoint python \
   quranp-check/extract-worker -c '
 import asyncio, wave
@@ -32,10 +33,14 @@ print("the extract worker works in its image")
 '
 
 docker run --rm --entrypoint sh quranp-check/cpu-agent -c 'set -e
-g++ --version >/dev/null
 python -c "
 import ctranslate2, faster_whisper, numba, onnxruntime, torch, transformers
 import quranp_cpu_agent.main
 "
 echo "the CPU agent has its libraries"
 '
+# Two starts of an engine, with what the first one leaves in the scratch folder.
+for start in compiled kept; do
+  docker run --rm --cap-drop ALL --volume "$prepared:/scratch" --volume "$PWD/engine/tests:/tests:ro" \
+    --entrypoint python quranp-check/cpu-agent /tests/compiling_in_the_image.py "$start"
+done

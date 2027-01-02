@@ -68,7 +68,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # Without the models: their folder is mounted, and QURANP_BUNDLE names it.
 FROM ubuntu AS cpu-agent
 # At its first start an engine compiles its main model, which is faster from then on. What it made
-# stays in the scratch folder.
+# stays in the scratch folder. PyTorch needs a compiler for it, and the program openssl.
 RUN apt-get update \
   && apt-get install --yes --no-install-recommends g++ \
   && rm -rf /var/lib/apt/lists/* \
