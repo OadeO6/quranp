@@ -26,7 +26,7 @@ def make_bundle():
         num_hidden_layers=2,
         num_attention_heads=2,
         intermediate_size=64,
-        conv_dim=(32,) * 7,
+        conv_dim=(512,) * 7,
         num_conv_pos_embeddings=16,
         num_conv_pos_embedding_groups=2,
         do_stable_layer_norm=True,
@@ -134,9 +134,9 @@ match sys.argv[1]:
     case "emptied" | "left-alone" as how:
         make_bundle()
         os.environ["TORCH_LOGS"] = "recompiles"
-        for lengths in ((0.5,), (5, 20, 41, 1, 0.3, 30.01)):
+        for lengths in ((5, 20, 41, 1.5), (1.0,), (0.5,)):
             for _ in range(2):
-                subprocess.run(command(f"{how}-{len(lengths)}", *lengths), check=False)
+                subprocess.run(command(f"{how}-{lengths[0]}", *lengths), check=False)
     case "killed":
         make_bundle()
         for name in ("kernel-1", "kernel-2"):
