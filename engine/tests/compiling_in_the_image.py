@@ -47,7 +47,10 @@ def main() -> None:
     from quran_engine.core import quran_timeline  # noqa: PLC0415  # it reads its settings then
 
     quran_timeline.ctc_logprobs(str(wav))
-    if quran_timeline._CTC[0] is quran_timeline._EAGER[0]:  # noqa: SLF001  # nothing else tells
+    plain = quran_timeline._EAGER[0]  # noqa: SLF001  # nothing else tells
+    if quran_timeline._CTC[0] is plain:  # noqa: SLF001
+        # Once more without the core, which shows only the beginning of the error.
+        torch.compile(plain, dynamic=True)(torch.zeros(1, 3 * SAMPLE_RATE))
         sys.exit("the model wasn't compiled")
     found = torch._dynamo.utils.counters["aot_autograd"]["autograd_cache_hit"]  # noqa: SLF001
     if bool(found) != (sys.argv[1] == "kept"):

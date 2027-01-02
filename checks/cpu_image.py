@@ -24,7 +24,8 @@ def cpu_image() -> modal.Image:
                 "ENV PIP_BREAK_SYSTEM_PACKAGES=1",
             ],
         )
-        .apt_install("ffmpeg", "g++", "openssl")  # the main model is compiled at the first start
+        # The main model is compiled at the first start.
+        .apt_install("ffmpeg", "g++", "openssl", "python3-dev")
         .pip_install("uv==0.13.6")
     )
     # The lock file is the workspace's, so uv wants to see all its members.
